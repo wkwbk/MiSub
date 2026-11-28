@@ -18,6 +18,7 @@ import type {
   Env,
   ErrorReportEntry,
   GuestbookMessage,
+  ProtectiveCacheMeta,
   StorageAdapter,
 } from './types.js';
 import {
@@ -69,6 +70,13 @@ interface ProfileIdRow {
 interface CacheRow {
   key?: string;
   value: string;
+  expires_at?: number | string | null;
+}
+
+interface ProtectiveCacheMetaRow {
+  key?: string;
+  updated_at?: string | null;
+  node_count?: number | string | null;
   expires_at?: number | string | null;
 }
 
@@ -1526,6 +1534,42 @@ class D1StorageAdapter implements StorageAdapter {
       }
     } catch (error) {
       console.error('[D1] Failed to batch get cache entries:', error);
+    }
+    return result;
+  }
+
+  async getProtectiveCacheMetas(keys: string[] = [], now = Date.now()): Promise<Map<string, ProtectiveCacheMeta>> {
+    const uniqueKeys = Array.from(
+      new Set((Array.isArray(keys) ? keys : []).filter((key) => typeof key === 'string' && key.trim())),
+    );
+    const result = new Map<string, ProtectiveCacheMeta>();
+    if (uniqueKeys.length === 0) return result;
+
+    const CHUNK_SIZE = 90;
+    try {
+      for (let i = 0; i < uniqueKeys.length; i += CHUNK_SIZE) {
+        const chunk = uniqueKeys.slice(i, i + CHUNK_SIZE);
+        const placeholders = chunk.map(() => '?').join(',');
+        const queryResult = await this._prepare(
+          `SELECT key, json_extract(value, '$.updatedAt') AS updated_at, json_extract(value, '$.nodeCount') AS node_count, expires_at FROM cache WHERE key IN (${placeholders})`,
+        )
+          .bind(...chunk)
+          .all<ProtectiveCacheMetaRow>();
+        for (const row of queryResult?.results || []) {
+          if (!row?.key) continue;
+          const exp = row.expires_at;
+          if (exp !== null && exp !== undefined && Number(exp) <= now) {
+            continue;
+          }
+          const updatedAt = typeof row.updated_at === 'string' ? row.updated_at.trim() : '';
+          const nodeCount = Number(row.node_count);
+          if (updatedAt && Number.isFinite(Date.parse(updatedAt)) && Number.isInteger(nodeCount) && nodeCount > 0) {
+            result.set(row.key, { updatedAt, nodeCount });
+          }
+        }
+      }
+    } catch (error) {
+      console.error('[D1] Failed to batch get protective cache metas:', error);
     }
     return result;
   }

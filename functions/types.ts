@@ -71,6 +71,11 @@ export interface BatchCachePutEntry {
   expiresAt?: number | null;
 }
 
+export interface ProtectiveCacheMeta {
+  updatedAt: string;
+  nodeCount: number;
+}
+
 export interface BatchItemUpdate {
   id: string;
   updater: (item: MisubItem) => MisubItem | void;
@@ -135,6 +140,7 @@ export interface StorageAdapter {
   syncAllProfiles(items: ProfileConfig[]): Promise<boolean | { upserted: number; deleted: number }>;
   cleanupMaintenance?(options?: { now?: number }): Promise<{ removedExpiredCache: number }>;
   getManyCacheEntries(keys?: string[], now?: number): Promise<Map<string, unknown>>;
+  getProtectiveCacheMetas(keys?: string[], now?: number): Promise<Map<string, ProtectiveCacheMeta>>;
   putManyCacheEntries(entries?: BatchCachePutEntry[]): Promise<boolean>;
   deleteManyKeys(keys?: string[]): Promise<number>;
   batchUpdateItemsById(

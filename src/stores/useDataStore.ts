@@ -122,9 +122,11 @@ const COMMON_NON_PATCH_KEYS = [
   'downloadCount',
 ] as const;
 
+const MISUB_EPHEMERAL_KEYS = ['isUpdating', 'nodeCacheUpdatedAt', 'nodeCacheCount'] as const;
+
 const MISUB_NON_PATCH_KEYS = [
   ...COMMON_NON_PATCH_KEYS,
-  'isUpdating',
+  ...MISUB_EPHEMERAL_KEYS,
   'nodeCount',
   'lastGoodNodeCount',
   'userInfo',
@@ -173,9 +175,8 @@ function stripDisallowedKeys(obj: Record<string, unknown>, keys: readonly string
 }
 
 function serializeMisubPayload(item: Partial<StoreMisubItem>, forPatch = false): Record<string, unknown> {
-  const { isUpdating: _isUpdating, ...rest } = item;
-  const serialized = hydrateItemTags(rest as StoreMisubItem) as unknown as Record<string, unknown>;
-  return forPatch ? stripDisallowedKeys(serialized, MISUB_NON_PATCH_KEYS) : serialized;
+  const serialized = hydrateItemTags(item as StoreMisubItem) as unknown as Record<string, unknown>;
+  return stripDisallowedKeys(serialized, forPatch ? MISUB_NON_PATCH_KEYS : MISUB_EPHEMERAL_KEYS);
 }
 
 function serializeProfilePayload(profile: Partial<StoreProfileConfig>, forPatch = false): Record<string, unknown> {

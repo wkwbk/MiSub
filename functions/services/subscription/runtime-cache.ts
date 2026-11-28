@@ -6,6 +6,7 @@ import type { MisubItem, SubscriptionItem, SubscriptionUserInfo } from '@misub/c
 import type { BoundRequestContext, StorageAdapter } from '../../types.js';
 import { isRealProxyNode } from './airport-metadata.js';
 import { normalizeDisabledNodes } from '@misub/core/domain/disabled-nodes.js';
+import { isValidHttpUrlString } from '@misub/core/utils/url-validators.js';
 import { SubscriptionRepository } from '../../repositories/subscription-repository.js';
 
 export interface SubscriptionNodeCacheEntry {
@@ -182,4 +183,33 @@ export function recordCurrentRequestRuntimeInfo(
       : {};
   existing[key] = runtimeInfo;
   context.currentSubscriptionRuntimeInfo = existing;
+}
+
+/**
+ * 为开启了保护性节点缓存的 HTTP 订阅批量附加缓存时间与缓存节点数元数据。
+ */
+export async function attachProtectiveCacheMeta<T extends Partial<MisubItem>>(
+  storage: StorageAdapter,
+  items: T[],
+): Promise<T[]> {
+  const keyByIndex = new Map<number, string>();
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (item?.enableNodeCache === true && isValidHttpUrlString(item.url)) {
+      keyByIndex.set(i, buildSubscriptionNodeCacheKey(item as Partial<SubscriptionItem>));
+    }
+  }
+  if (keyByIndex.size === 0) return items;
+
+  const metaByKey = await storage.getProtectiveCacheMetas(Array.from(keyByIndex.values()));
+  return items.map((item, idx) => {
+    const cacheKey = keyByIndex.get(idx);
+    if (!cacheKey) return item;
+    const meta = metaByKey.get(cacheKey);
+    return {
+      ...item,
+      nodeCacheUpdatedAt: meta?.updatedAt ?? null,
+      nodeCacheCount: meta?.nodeCount ?? null,
+    };
+  });
 }

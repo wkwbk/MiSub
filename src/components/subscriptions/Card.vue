@@ -12,6 +12,9 @@ import {
   Pencil,
   QrCode,
   RefreshCw,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
 } from '@lucide/vue';
 import { formatBytes } from '@misub/core/utils/format-utils.js';
@@ -229,6 +232,73 @@ const noteWithoutUrl = computed(() => {
 });
 
 const hasFooterMeta = computed(() => Boolean(noteWithoutUrl.value || websiteUrl.value));
+
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+function padTwoDigits(num: number): string {
+  return String(num).padStart(2, '0');
+}
+
+const nodeCacheInfo = computed(() => {
+  if (props.misub.enableNodeCache !== true) return null;
+
+  const rawUpdatedAt = props.misub.nodeCacheUpdatedAt;
+  const parsedMs = typeof rawUpdatedAt === 'string' && rawUpdatedAt.trim() ? Date.parse(rawUpdatedAt) : Number.NaN;
+  if (!Number.isFinite(parsedMs)) {
+    return {
+      hasCache: false as const,
+      label: t('subscriptions.nodeCacheEmpty'),
+      isStale: false,
+      badgeClass: 'border-line bg-transparent text-fg-subtle',
+      tooltip: t('subscriptions.nodeCacheEmptyTooltip'),
+    };
+  }
+
+  const now = new Date();
+  const cacheDate = new Date(parsedMs);
+  const ageMs = now.getTime() - parsedMs;
+  const isStale = ageMs >= ONE_DAY_MS;
+  const timePart = `${padTwoDigits(cacheDate.getHours())}:${padTwoDigits(cacheDate.getMinutes())}`;
+
+  const todayStart = new Date(now);
+  todayStart.setHours(0, 0, 0, 0);
+  const cacheDayStart = new Date(cacheDate);
+  cacheDayStart.setHours(0, 0, 0, 0);
+  const calendarDayDiff = Math.round((todayStart.getTime() - cacheDayStart.getTime()) / ONE_DAY_MS);
+
+  let label = timePart;
+  if (calendarDayDiff === 1) {
+    label = `${t('subscriptions.nodeCacheYesterday')} ${timePart}`;
+  } else if (calendarDayDiff === 2) {
+    label = `${t('subscriptions.nodeCacheDayBeforeYesterday')} ${timePart}`;
+  } else if (calendarDayDiff >= 3 && calendarDayDiff <= 7) {
+    label = `${t('subscriptions.nodeCacheDaysAgo', { count: calendarDayDiff })} ${timePart}`;
+  } else if (calendarDayDiff > 7) {
+    const monthDay = `${padTwoDigits(cacheDate.getMonth() + 1)}-${padTwoDigits(cacheDate.getDate())} ${timePart}`;
+    label = cacheDate.getFullYear() === now.getFullYear() ? monthDay : `${cacheDate.getFullYear()}-${monthDay}`;
+  }
+
+  const fullDateTime = `${cacheDate.getFullYear()}-${padTwoDigits(cacheDate.getMonth() + 1)}-${padTwoDigits(cacheDate.getDate())} ${timePart}:${padTwoDigits(cacheDate.getSeconds())}`;
+  const statusLabel = isStale ? t('subscriptions.nodeCacheStaleStatus') : t('subscriptions.nodeCacheFreshStatus');
+  const count = props.misub.nodeCacheCount;
+  const countLabel =
+    typeof count === 'number' && Number.isFinite(count) && count > 0
+      ? t('subscriptions.nodeCacheTooltipCount', { count })
+      : '';
+  const tooltip = [t('subscriptions.nodeCacheTimeLabel'), fullDateTime, statusLabel, countLabel]
+    .filter(Boolean)
+    .join(' · ');
+
+  return {
+    hasCache: true as const,
+    label,
+    isStale,
+    badgeClass: isStale
+      ? 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+      : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+    tooltip,
+  };
+});
 </script>
 
 <template>
@@ -305,6 +375,19 @@ const hasFooterMeta = computed(() => Boolean(noteWithoutUrl.value || websiteUrl.
           >
             <span class="h-1.5 w-1.5 rounded-full shrink-0 bg-amber-400"></span>
             {{ t('subscriptions.autoUpdatePausedBadge') }}
+          </span>
+
+          <span
+            v-if="nodeCacheInfo"
+            :class="nodeCacheInfo.badgeClass"
+            :title="nodeCacheInfo.tooltip"
+            class="inline-flex h-5 items-center gap-1 shrink-0 rounded-md border px-2 text-xs font-mono leading-none"
+            data-testid="subscription-node-cache-badge"
+          >
+            <ShieldAlert v-if="nodeCacheInfo.hasCache && nodeCacheInfo.isStale" class="h-3 w-3 shrink-0" />
+            <ShieldCheck v-else-if="nodeCacheInfo.hasCache" class="h-3 w-3 shrink-0" />
+            <Shield v-else class="h-3 w-3 shrink-0" />
+            <span>{{ nodeCacheInfo.label }}</span>
           </span>
         </div>
 
@@ -429,24 +512,42 @@ const hasFooterMeta = computed(() => Boolean(noteWithoutUrl.value || websiteUrl.
         </button>
       </div>
 
-      <div v-if="trafficInfo" class="mb-2.5 grid gap-2 rounded-md border border-line bg-transparent px-3 py-2.5">
-        <div class="space-y-1.5">
-          <div class="flex items-end justify-between text-xs">
-            <span class="text-fg-muted"
-              >{{ t('subscriptions.usedTraffic') }}
-              <span class="font-mono font-semibold text-fg">{{ trafficInfo.used }}</span></span
-            >
-            <span class="font-mono text-fg-muted">{{ trafficInfo.total }}</span>
+      <div
+        :class="
+          trafficInfo
+            ? 'mb-2.5 flex flex-1 flex-col justify-center gap-2 rounded-md border border-line bg-transparent px-3 py-2.5'
+            : 'mb-2.5 flex flex-1 flex-col justify-center rounded-md border border-line/70 bg-transparent px-3 py-2 text-xs'
+        "
+      >
+        <template v-if="trafficInfo">
+          <div class="space-y-1.5">
+            <div class="flex items-end justify-between text-xs">
+              <span class="text-fg-muted"
+                >{{ t('subscriptions.usedTraffic') }}
+                <span class="font-mono font-semibold text-fg">{{ trafficInfo.used }}</span></span
+              >
+              <span class="font-mono text-fg-muted">{{ trafficInfo.total }}</span>
+            </div>
+            <div class="h-1 w-full overflow-hidden rounded-none bg-active">
+              <div
+                :style="{ width: trafficInfo.percentage + '%' }"
+                class="h-full bg-accent transition-all duration-500"
+              ></div>
+            </div>
           </div>
-          <div class="h-1 w-full overflow-hidden rounded-none bg-active">
-            <div
-              :style="{ width: trafficInfo.percentage + '%' }"
-              class="h-full bg-accent transition-all duration-500"
-            ></div>
+          <div class="flex items-center justify-between text-xs">
+            <span class="text-fg-muted">{{ t('subscriptions.nodeCountLabel') }}</span>
+            <span class="font-mono font-semibold text-fg">
+              {{
+                misub.isUpdating
+                  ? t('subscriptions.updating')
+                  : t('subscriptions.nodeCount', { count: misub.nodeCount || 0 })
+              }}
+            </span>
           </div>
-        </div>
-        <div class="flex items-center justify-between text-xs">
-          <span class="text-fg-muted">{{ t('subscriptions.nodeCountLabel') }}</span>
+        </template>
+        <div v-else class="flex items-center justify-between gap-2">
+          <span class="text-fg-subtle">{{ t('subscriptions.noTrafficData') }}</span>
           <span class="font-mono font-semibold text-fg">
             {{
               misub.isUpdating
@@ -455,19 +556,6 @@ const hasFooterMeta = computed(() => Boolean(noteWithoutUrl.value || websiteUrl.
             }}
           </span>
         </div>
-      </div>
-      <div
-        v-else
-        class="mb-2.5 flex items-center justify-between gap-2 rounded-md border border-line/70 bg-transparent px-3 py-2 text-xs"
-      >
-        <span class="text-fg-subtle">{{ t('subscriptions.noTrafficData') }}</span>
-        <span class="font-mono font-semibold text-fg">
-          {{
-            misub.isUpdating
-              ? t('subscriptions.updating')
-              : t('subscriptions.nodeCount', { count: misub.nodeCount || 0 })
-          }}
-        </span>
       </div>
 
       <div

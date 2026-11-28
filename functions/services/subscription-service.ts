@@ -37,6 +37,7 @@ import {
   parseSubscriptionUserInfoHeader,
 } from './subscription/airport-metadata.js';
 import {
+  attachProtectiveCacheMeta,
   buildSubscriptionFilterFingerprint,
   buildSubscriptionNodeCacheKey,
   readSubscriptionNodeCache,
@@ -113,6 +114,7 @@ export {
   isRealProxyNode,
   fetchAirportSiteTitle,
   parseSubscriptionUserInfoHeader,
+  attachProtectiveCacheMeta,
   buildSubscriptionNodeCacheKey,
   buildSubscriptionFilterFingerprint,
   readSubscriptionNodeCache,

@@ -58,6 +58,8 @@ export interface StoreMisubItem {
   lastTestedAt?: string | null;
   isUpdating?: boolean;
   enableNodeCache?: boolean;
+  nodeCacheUpdatedAt?: string | null;
+  nodeCacheCount?: number | null;
   excludeTraffic?: boolean;
   website?: string;
   description?: string;

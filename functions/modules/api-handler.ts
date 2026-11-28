@@ -3,7 +3,7 @@
  * 处理各种API请求
  */
 
-import type { MisubItem, ProfileConfig, ProfileSubscriptionRef } from '@misub/core/types.js';
+import type { MisubItem, ProfileConfig, ProfileSubscriptionRef, SubscriptionItem } from '@misub/core/types.js';
 import type { BoundRequestContext, Env } from '../types.js';
 import { STORAGE_TYPES } from '../storage-adapter.js';
 import { createRepositories } from '../repositories/index.js';
@@ -16,6 +16,7 @@ import {
 } from './utils.js';
 import { sendTgNotification } from './notifications.js';
 import { clearAllNodeCaches } from '../services/node-cache-service.js';
+import { attachProtectiveCacheMeta, buildSubscriptionNodeCacheKey } from '../services/subscription-service.js';
 import { WEBDAV_LAST_CHECKED_CACHE_KEY } from './scheduled-task-runner.js';
 
 import { DEFAULT_SETTINGS as defaultSettings } from './config.js';
@@ -361,6 +362,8 @@ export async function handleDataRequest(env: EnvLike, context: BoundRequestConte
       });
     }
     const profiles = rawList.map((p) => normalizeProfile(migratedLinkIds.get(p?.id) || ensureProfileLinkId(p)));
+    const enrichedMisubs = await attachProtectiveCacheMeta(storageAdapter, misubs);
+
     const config = redactSettingsForResponse(
       {
         ...defaultSettings,
@@ -369,7 +372,7 @@ export async function handleDataRequest(env: EnvLike, context: BoundRequestConte
       env,
       { scope: 'data' },
     );
-    return createJsonResponse({ misubs, profiles, config });
+    return createJsonResponse({ misubs: enrichedMisubs, profiles, config });
   } catch (e) {
     console.error('[API Error /data] Failed to read from storage', {
       error: getErrorMessage(e),
@@ -830,9 +833,13 @@ export async function handleSettingsSave(
     let telegramSync: unknown = null;
 
     if (!preferencesOnly) {
-      // 清除节点缓存（设置变更可能影响节点处理逻辑）
+      // 清除节点缓存（设置变更可能影响节点处理逻辑；保留开启保护性缓存的单源节点缓存）
       try {
-        await clearAllNodeCaches(storageAdapter);
+        const currentMisubs = await repos.subscriptions.getRemoteSubscriptions({ fresh: true });
+        const preserveKeys = (Array.isArray(currentMisubs) ? currentMisubs : [])
+          .filter((sub) => sub?.enableNodeCache === true)
+          .map((sub) => buildSubscriptionNodeCacheKey(sub as Partial<SubscriptionItem>));
+        await clearAllNodeCaches(storageAdapter, { preserveKeys });
       } catch (cacheError) {
         console.warn('[API] Failed to clear node caches:', getErrorMessage(cacheError));
       }

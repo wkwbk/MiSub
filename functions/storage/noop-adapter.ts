@@ -5,6 +5,7 @@ import type {
   BatchItemUpdate,
   ErrorReportEntry,
   GuestbookMessage,
+  ProtectiveCacheMeta,
   StorageAdapter,
 } from '../types.js';
 
@@ -158,6 +159,9 @@ export class NoopStorageAdapter implements StorageAdapter {
     return true;
   }
   async getManyCacheEntries(_keys?: string[], _now?: number): Promise<Map<string, unknown>> {
+    return new Map();
+  }
+  async getProtectiveCacheMetas(_keys?: string[], _now?: number): Promise<Map<string, ProtectiveCacheMeta>> {
     return new Map();
   }
   async putManyCacheEntries(_entries?: BatchCachePutEntry[]): Promise<boolean> {

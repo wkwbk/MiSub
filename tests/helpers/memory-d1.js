@@ -371,6 +371,27 @@ export function createMemoryD1(initial = {}, options = {}) {
           }
           return { results: rows };
         }
+        if (/SELECT key,\s*json_extract\(value,\s*'\$\.updatedAt'\)\s+AS updated_at/i.test(normalized)) {
+          return {
+            results: args
+              .filter((key) => tables.cache.has(key))
+              .map((key) => {
+                const rawValue = tables.cache.get(key);
+                let parsed = null;
+                try {
+                  parsed = typeof rawValue === 'string' ? JSON.parse(rawValue) : rawValue;
+                } catch {
+                  parsed = null;
+                }
+                return {
+                  key,
+                  updated_at: parsed && typeof parsed === 'object' ? (parsed.updatedAt ?? null) : null,
+                  node_count: parsed && typeof parsed === 'object' ? (parsed.nodeCount ?? null) : null,
+                  expires_at: cacheExpiresAt.get(key) ?? null,
+                };
+              }),
+          };
+        }
         if (/SELECT key,\s*value,\s*expires_at FROM cache WHERE key IN/i.test(normalized)) {
           return {
             results: args

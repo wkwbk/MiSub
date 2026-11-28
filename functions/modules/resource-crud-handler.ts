@@ -35,7 +35,7 @@ import { isManualNodeRecord } from '../storage/d1-schema.js';
 import { DEFAULT_SETTINGS as defaultSettings } from './config.js';
 import { checkAndNotify, type NotifiableSubscription, type NotificationSettings } from './notifications.js';
 import { clearAllNodeCaches } from '../services/node-cache-service.js';
-import { buildSubscriptionNodeCacheKey } from '../services/subscription-service.js';
+import { attachProtectiveCacheMeta, buildSubscriptionNodeCacheKey } from '../services/subscription-service.js';
 import { createJsonResponse, JSON_BODY_LIMITS, readJsonWithLimit } from './utils.js';
 import {
   getAffectedProfileIds,
@@ -949,7 +949,9 @@ async function patchMisubSingle(
       skipCachePreserveSubIds: urlChanged && desc.kind === 'subscription' ? [saved.id] : [],
     });
 
-    return createJsonResponse({ success: true, data: saved });
+    const [responseItem] =
+      desc.kind === 'subscription' ? await attachProtectiveCacheMeta(repos.storage, [saved]) : [saved];
+    return createJsonResponse({ success: true, data: responseItem });
   });
 }
 
@@ -1052,7 +1054,9 @@ async function tagsMisubBatchFromBody(
     });
   }
 
-  return createJsonResponse({ success: true, data: updatedItems });
+  const responseItems =
+    desc.kind === 'subscription' ? await attachProtectiveCacheMeta(repos.storage, updatedItems) : updatedItems;
+  return createJsonResponse({ success: true, data: responseItems });
 }
 
 async function reorderMisubFromBody(
@@ -1083,7 +1087,9 @@ async function reorderMisubFromBody(
     });
   }
 
-  return createJsonResponse({ success: true, data: reorderedItems });
+  const responseItems =
+    desc.kind === 'subscription' ? await attachProtectiveCacheMeta(repos.storage, reorderedItems) : reorderedItems;
+  return createJsonResponse({ success: true, data: responseItems });
 }
 
 async function toggleMisubBatchFromBody(
@@ -1117,7 +1123,9 @@ async function toggleMisubBatchFromBody(
     });
   }
 
-  return createJsonResponse({ success: true, data: updatedItems });
+  const responseItems =
+    desc.kind === 'subscription' ? await attachProtectiveCacheMeta(repos.storage, updatedItems) : updatedItems;
+  return createJsonResponse({ success: true, data: responseItems });
 }
 
 async function dispatchMisubBatch(
