@@ -1,6 +1,6 @@
-import { base64ToUtf8 } from '@misub/core/utils/base64.js';
 import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
 import { getItemTags } from '@/utils/tags.js';
+import { normalizeNodeUrlIdentity } from './node-identity.js';
 
 export type DedupNodeItem = StoreMisubItem & { __index: number };
 
@@ -10,90 +10,6 @@ export interface DedupPlan {
   removeCount: number;
   removeNodes: DedupNodeItem[];
 }
-
-const safeBase64Decode = (input: string): string => {
-  try {
-    return base64ToUtf8(input);
-  } catch {
-    return '';
-  }
-};
-
-const buildSortedQuery = (params: URLSearchParams): string => {
-  const items = Array.from(params.entries()).sort(([a], [b]) => a.localeCompare(b));
-  return items.length ? `?${items.map(([k, v]) => `${k}=${v}`).join('&')}` : '';
-};
-
-const normalizeUrlForDedup = (url: string): string => {
-  try {
-    const raw = String(url || '').trim();
-    if (!raw) return '';
-
-    if (raw.startsWith('vmess://')) {
-      const payload = raw.substring('vmess://'.length);
-      const decoded = safeBase64Decode(payload);
-      if (!decoded) return raw;
-      const nodeConfig = JSON.parse(decoded) as Record<string, unknown>;
-      delete nodeConfig.ps;
-      delete nodeConfig.remark;
-      delete nodeConfig.remarks;
-      delete nodeConfig.name;
-      const sorted = Object.keys(nodeConfig)
-        .sort()
-        .reduce<Record<string, unknown>>((obj, key) => {
-          obj[key] = nodeConfig[key];
-          return obj;
-        }, {});
-      return `vmess://${JSON.stringify(sorted)}`;
-    }
-
-    if (raw.startsWith('ssr://')) {
-      const payload = raw.substring('ssr://'.length);
-      const decoded = safeBase64Decode(payload);
-      if (!decoded) return raw.split('#')[0];
-      const parts = decoded.split('/?');
-      const base = parts[0] || decoded;
-      const query = parts[1] || '';
-      const params = new URLSearchParams(query);
-      params.delete('remarks');
-      params.delete('remark');
-      params.delete('group');
-      params.delete('name');
-      const normalizedQuery = buildSortedQuery(params).replace('?', '');
-      return normalizedQuery ? `ssr://${base}/?${normalizedQuery}` : `ssr://${base}`;
-    }
-
-    const hashIndex = raw.indexOf('#');
-    const withoutHash = hashIndex !== -1 ? raw.substring(0, hashIndex) : raw;
-
-    let parsed: URL;
-    try {
-      parsed = new URL(withoutHash);
-    } catch {
-      return withoutHash;
-    }
-
-    const params = new URLSearchParams(parsed.search);
-    params.delete('remarks');
-    params.delete('remark');
-    params.delete('name');
-    params.delete('ps');
-    params.delete('desc');
-
-    const protocol = parsed.protocol.toLowerCase();
-    const username = parsed.username ? decodeURIComponent(parsed.username) : '';
-    const password = parsed.password ? decodeURIComponent(parsed.password) : '';
-    const host = parsed.hostname;
-    const port = parsed.port || params.get('port') || '';
-    const path = parsed.pathname || '';
-    const query = buildSortedQuery(params);
-    const auth = username || password ? `${username}:${password}@` : '';
-
-    return `${protocol}//${auth}${host}${port ? `:${port}` : ''}${path}${query}`;
-  } catch {
-    return url;
-  }
-};
 
 const getNodePriorityScore = (node: StoreMisubItem): number => {
   let score = 0;
@@ -110,7 +26,7 @@ export function buildDedupPlan(nodes: StoreMisubItem[]): DedupPlan {
   const bucket = new Map<string, DedupNodeItem[]>();
 
   for (const node of enrichedNodes) {
-    const key = normalizeUrlForDedup(node.url);
+    const key = normalizeNodeUrlIdentity(node.url);
     if (!key) continue;
     const list = bucket.get(key) || [];
     list.push(node);

@@ -68,6 +68,12 @@ export interface BatchDeleteResultPayload {
   updatedProfiles?: StoreProfileConfig[];
 }
 
+export interface NodeRenameUpdate {
+  id: string;
+  name: string;
+  url: string;
+}
+
 export interface SubscriptionRuntimePatch {
   nodeCount?: number;
   lastGoodNodeCount?: number;
@@ -713,6 +719,42 @@ export const useDataStore = defineStore('data', () => {
     );
   }
 
+  async function batchRenameNodesRecord(
+    updates: NodeRenameUpdate[],
+    options: { silent?: boolean } = {},
+  ): Promise<MutationResult<StoreMisubItem[]>> {
+    if (!Array.isArray(updates) || updates.length === 0) {
+      return { ok: true, data: [] };
+    }
+    const prevMap = new Map(subscriptions.value.map((item) => [item.id, { name: item.name, url: item.url }]));
+    const updateMap = new Map(updates.map((u) => [u.id, { name: u.name, url: u.url }]));
+
+    subscriptions.value = subscriptions.value.map((item) => {
+      const next = updateMap.get(item.id);
+      return next ? normalizeMisubItem({ ...item, name: next.name, url: next.url }) : item;
+    });
+
+    return await runMutation(
+      async () => {
+        const response = await api.post(API_ENDPOINTS.NODES_BATCH_RENAME, { updates });
+        const updatedList = (unwrapApiData<StoreMisubItem[]>(response) || []).map(normalizeMisubItem);
+        const updatedById = new Map(updatedList.map((item) => [item.id, item]));
+        subscriptions.value = subscriptions.value.map((item) => updatedById.get(item.id) || item);
+        return updatedList;
+      },
+      {
+        silent: options.silent,
+        onRollback: () => {
+          subscriptions.value = subscriptions.value.map((item) => {
+            if (!updateMap.has(item.id)) return item;
+            const prev = prevMap.get(item.id);
+            return prev ? normalizeMisubItem({ ...item, name: prev.name, url: prev.url }) : item;
+          });
+        },
+      },
+    );
+  }
+
   async function reorderRecords<T extends { id: string; tags?: string[] }>(
     adapter: CollectionAdapter<T>,
     orderedIds: string[],
@@ -940,6 +982,7 @@ export const useDataStore = defineStore('data', () => {
     deleteNodeRecord: nodeActions.deleteRecord,
     batchDeleteNodesRecord: nodeActions.batchDelete,
     batchUpdateNodeTagsRecord: nodeActions.batchUpdateTags,
+    batchRenameNodesRecord,
     reorderNodesRecord: nodeActions.reorder,
 
     createProfile: profileActions.create,

@@ -46,7 +46,7 @@ const {
 } = useSubscriptions();
 const subscriptions = rawSubscriptions as unknown as Ref<SubscriptionItem[]>;
 
-const { manualNodes: rawManualNodes, addNodesFromBulk } = useManualNodes();
+const { manualNodes: rawManualNodes, addNodesFromBulk, batchRenameNodes } = useManualNodes();
 const manualNodes = rawManualNodes as unknown as Ref<ManualNodeItem[]>;
 
 const router = useRouter();
@@ -163,6 +163,7 @@ const handleStatNavigate = (path: string, query: Record<string, string> = {}) =>
 const { showModal: showBulkImportModal, handleBulkImport } = useBulkImportLogic({
   addSubscriptionsFromBulk,
   addNodesFromBulk,
+  batchRenameNodes,
 });
 
 const openBulkImportModal = () => {
@@ -543,6 +544,7 @@ const handleQRCode = (url: string, title: string) => {
 
       <ImportModal
         v-if="showBulkImportModal"
+        :batch-rename-nodes="batchRenameNodes"
         :show="showBulkImportModal"
         mode="bulk"
         @import="(txt, tag) => handleBulkImport(txt, tag)"

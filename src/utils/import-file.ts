@@ -163,6 +163,14 @@ export function downloadJsonFile(data: unknown, filename: string): void {
 }
 
 /**
+ * 将文本内容触发浏览器下载。
+ */
+export function downloadTextFile(content: string, filename: string, mimeType = 'text/plain;charset=utf-8'): void {
+  const blob = new Blob([content], { type: mimeType });
+  downloadBlobFile(blob, filename);
+}
+
+/**
  * 触发浏览器下载 DataURL 资源（如二维码 PNG）。
  */
 export function downloadDataUrlFile(dataUrl: string, filename: string): void {

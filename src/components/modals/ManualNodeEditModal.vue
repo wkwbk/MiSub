@@ -12,6 +12,8 @@ import { useDataStore } from '@/stores/useDataStore.js';
 import { useSubscriptions } from '@/composables/useSubscriptions.js';
 import { needsServerParsing, useBulkImportLogic } from '@/composables/useBulkImportLogic.js';
 import { useManualNodes } from '@/composables/useManualNodes.js';
+import { isManualNodeEntry } from '@/composables/manual-nodes/filters.js';
+import { hasExplicitNodeName, reconcileImportedManualNodes } from '@/composables/manual-nodes/node-identity.js';
 import { useI18n } from '@/i18n/index.js';
 import { parseQuantumultXConfig, parseSurgeConfig } from '@misub/core/protocols/index.js';
 import { IMPORT_FILE_ACCEPT, readFilesAsText } from '@/utils/import-file.js';
@@ -61,8 +63,8 @@ const dataStore = useDataStore();
 const { t } = useI18n();
 
 const { addSubscriptionsFromBulk } = useSubscriptions();
-const { addNodesFromBulk } = useManualNodes();
-const { handleBulkImport } = useBulkImportLogic({ addSubscriptionsFromBulk, addNodesFromBulk });
+const { addNodesFromBulk, batchRenameNodes } = useManualNodes();
+const { handleBulkImport } = useBulkImportLogic({ addSubscriptionsFromBulk, addNodesFromBulk, batchRenameNodes });
 
 // [文件导入] 新增节点时支持选择本地文件，内容直接填入编辑框，复用多行预览与批量导入流程
 const fileInputRef = ref<HTMLInputElement | null>(null);
@@ -139,10 +141,36 @@ const parsedNodes = computed(() => {
     .split('\n')
     .map((l) => cleanNodeUrl(l.trim()))
     .filter(Boolean);
+  const existingNodes = props.isNew ? (dataStore.subscriptions || []).filter(isManualNodeEntry) : [];
+  const reconciliation = props.isNew
+    ? reconcileImportedManualNodes(
+        existingNodes,
+        lines.map((line) => {
+          const explicit = hasExplicitNodeName(line);
+          return {
+            url: line,
+            name: explicit ? extractNodeName(line) : undefined,
+            hasExplicitName: explicit,
+            item: { url: line, name: extractNodeName(line) },
+          };
+        }),
+      )
+    : null;
+  const renameUrlSet = new Set((reconciliation?.renameUpdates || []).map((u) => u.url));
+  const newUrlSet = new Set((reconciliation?.newItems || []).map((item) => cleanNodeUrl(item.url)));
+
   return lines.map((line, index) => {
     const protocol = getProtocol(line);
     const name = extractNodeName(line) || `${t('common.node')} ${index + 1}`;
-    return { line, protocol, name, index };
+    let status: 'new' | 'rename' | 'exists' = 'new';
+    if (props.isNew && reconciliation) {
+      if (renameUrlSet.has(line)) {
+        status = 'rename';
+      } else if (!newUrlSet.has(line)) {
+        status = 'exists';
+      }
+    }
+    return { line, protocol, name, index, status };
   });
 });
 
@@ -395,6 +423,18 @@ const handleConfirm = async () => {
               </span>
               <span class="text-xs text-fg truncate flex-1">
                 {{ node.name }}
+              </span>
+              <span
+                v-if="node.status === 'rename'"
+                class="font-mono text-xs px-1.5 py-0.5 rounded-md border border-sky-500/40 bg-sky-500/10 text-sky-400 shrink-0"
+              >
+                {{ t('manualNodes.importStatusRename') }}
+              </span>
+              <span
+                v-else-if="node.status === 'exists'"
+                class="font-mono text-xs px-1.5 py-0.5 rounded-md border border-line bg-transparent text-fg-subtle shrink-0"
+              >
+                {{ t('manualNodes.importStatusExists') }}
               </span>
             </div>
             <div

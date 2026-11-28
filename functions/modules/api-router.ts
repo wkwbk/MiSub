@@ -65,6 +65,7 @@ import {
   handleNodePatch,
   handleNodesBatch,
   handleNodesBatchDelete,
+  handleNodesBatchRename,
   handleNodesBatchTags,
   handleNodesReorder,
   handleProfileCreate,
@@ -331,6 +332,10 @@ function createApiRouter() {
   apiApp.all('/nodes/batch-delete', () => createErrorResponse('Method Not Allowed', 405));
   apiApp.post('/nodes/batch-tags', (c) => handleNodesBatchTags(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)));
   apiApp.all('/nodes/batch-tags', () => createErrorResponse('Method Not Allowed', 405));
+  apiApp.post('/nodes/batch-rename', (c) =>
+    handleNodesBatchRename(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.all('/nodes/batch-rename', () => createErrorResponse('Method Not Allowed', 405));
   apiApp.post('/nodes/reorder', (c) => handleNodesReorder(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)));
   apiApp.all('/nodes/reorder', () => createErrorResponse('Method Not Allowed', 405));
   apiApp.post('/nodes', (c) => handleNodeCreate(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)));

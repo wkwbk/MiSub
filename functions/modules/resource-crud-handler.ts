@@ -13,6 +13,7 @@ import {
   isValidRemoteSubscriptionUrl,
 } from '@misub/core/utils/url-validators.js';
 import { generateNodeId, generateProfileId, generateSubscriptionId } from '@misub/core/utils/id.js';
+import { applyManualNodeName } from '@misub/core/node/node-cleaner.js';
 import {
   ensureProfileLinkId,
   normalizeProfileIdentifier,
@@ -418,6 +419,49 @@ function buildTagUpdatedItems<T extends { id: string; configVersion?: number }>(
     updated.push(next as T);
   }
   return updated;
+}
+
+function buildRenameUpdatedItems(
+  desc: MisubResourceDescriptor,
+  byId: Map<string, MisubItem>,
+  updates: unknown[],
+  timestamp: string,
+): { updatedItems: MisubItem[]; error?: string } {
+  const updatedItems: MisubItem[] = [];
+  for (const entry of updates) {
+    if (!isRecord(entry) || typeof entry.id !== 'string') continue;
+    const current = byId.get(entry.id.trim());
+    if (!current) continue;
+
+    const nextName = String(entry.name ?? '').trim();
+    if (!nextName) continue;
+
+    let nextUrl = current.url;
+    if (typeof entry.url === 'string' && entry.url.trim()) {
+      const candidateUrl = entry.url.trim();
+      if (!desc.validateUrl(candidateUrl)) {
+        return { updatedItems: [], error: desc.invalidUrlMessage };
+      }
+      nextUrl = candidateUrl;
+    } else {
+      nextUrl = applyManualNodeName(current.url, nextName);
+    }
+
+    if (nextName === current.name && nextUrl === current.url) {
+      continue;
+    }
+
+    const next: RecordObj = {
+      ...(current as RecordObj),
+      name: nextName,
+      url: nextUrl,
+      configVersion: bumpConfigVersion(current.configVersion),
+      updatedAt: timestamp,
+    };
+    delete next.version;
+    updatedItems.push(next as unknown as MisubItem);
+  }
+  return { updatedItems };
 }
 
 function buildReorderedItems<T extends { id: string; sortIndex?: number; configVersion?: number }>(
@@ -1059,6 +1103,43 @@ async function tagsMisubBatchFromBody(
   return createJsonResponse({ success: true, data: responseItems });
 }
 
+async function renameMisubBatchFromBody(
+  desc: MisubResourceDescriptor,
+  repos: Repositories,
+  body: RecordObj,
+): Promise<Response> {
+  if (!Array.isArray(body.updates)) {
+    return createJsonResponse({ success: false, message: 'updates 必须为数组' }, 400);
+  }
+  if (body.updates.length === 0) {
+    return createJsonResponse({ success: true, data: [] });
+  }
+
+  const [previousMisubs, existingProfiles] = await Promise.all([
+    repos.subscriptions.getAll({ fresh: true }),
+    repos.profiles.getAll({ fresh: true }),
+  ]);
+  const byId = new Map(previousMisubs.filter((item) => desc.matchesRecord(item)).map((item) => [item.id, item]));
+  const { updatedItems, error } = buildRenameUpdatedItems(desc, byId, body.updates, nowIso());
+  if (error) {
+    return createJsonResponse({ success: false, message: error }, 400);
+  }
+
+  if (updatedItems.length > 0) {
+    await desc.getRepo(repos).putMany(updatedItems);
+    const updatedMap = new Map(updatedItems.map((item) => [item.id, item]));
+    const finalMisubs = previousMisubs.map((item) => updatedMap.get(item.id) || item);
+    await invalidateNodeCachesIncremental(repos, {
+      previousMisubs,
+      finalMisubs,
+      previousProfiles: existingProfiles,
+      finalProfiles: existingProfiles,
+    });
+  }
+
+  return createJsonResponse({ success: true, data: updatedItems });
+}
+
 async function reorderMisubFromBody(
   desc: MisubResourceDescriptor,
   repos: Repositories,
@@ -1144,6 +1225,7 @@ async function dispatchMisubBatch(
     }
     if (action === 'delete') return await deleteMisubBatchFromBody(desc, repos, body);
     if (action === 'tags') return await tagsMisubBatchFromBody(desc, repos, body);
+    if (action === 'rename') return await renameMisubBatchFromBody(desc, repos, body);
     if (action === 'reorder') return await reorderMisubFromBody(desc, repos, body);
     return createJsonResponse({ success: false, message: '不支持的批量操作或缺少 items 参数' }, 400);
   });
@@ -1210,6 +1292,11 @@ export const handleNodesBatchDelete = (req: Request, env: EnvLike, ctx: BoundReq
 export const handleNodesBatchTags = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>
   withJsonWriteContext(req, env, ctx, JSON_BODY_LIMITS.large, (repos, body) =>
     tagsMisubBatchFromBody(NODE_DESCRIPTOR, repos, body),
+  );
+
+export const handleNodesBatchRename = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>
+  withJsonWriteContext(req, env, ctx, JSON_BODY_LIMITS.large, (repos, body) =>
+    renameMisubBatchFromBody(NODE_DESCRIPTOR, repos, body),
   );
 
 export const handleNodesReorder = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>

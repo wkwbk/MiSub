@@ -73,6 +73,7 @@ const {
   clearAttrFilters,
   batchUpdateTags,
   batchDeleteNodes,
+  batchRenameNodes,
   manualNodesPerPage,
   nodeInspectMap,
   isInspectingNodes,
@@ -234,6 +235,7 @@ const handleTagReorder = (newOrder: string[]) => {
       @toggle-network-filter="toggleNetworkFilter"
       @clear-attr-filters="clearAttrFilters"
       @batch-delete-nodes="handleBatchDeleteRequest"
+      @batch-rename-nodes="batchRenameNodes"
       @open-batch-tag-modal="handleOpenBatchTagModal"
       @manage-tags="handleOpenTagManagement"
       @ping-all="pingAllNodes"
@@ -300,6 +302,7 @@ const handleTagReorder = (newOrder: string[]) => {
 
     <ImportModal
       :add-nodes-from-bulk="addNodesFromBulk"
+      :batch-rename-nodes="batchRenameNodes"
       :show="showSubscriptionImportModal"
       :tags="manualNodeTags"
       mode="nodes"

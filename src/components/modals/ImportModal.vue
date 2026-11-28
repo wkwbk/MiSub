@@ -12,7 +12,9 @@ import FileImport from '@/components/modals/ImportModal/FileImport.vue';
 import ParseResult from '@/components/modals/ImportModal/ParseResult.vue';
 import { useManualNodes } from '@/composables/useManualNodes.js';
 import { extractSubscriptionTagNames } from '@/composables/useSubscriptionBulkImport.js';
-import { useDataStore } from '@/stores/useDataStore.js';
+import { isManualNodeEntry } from '@/composables/manual-nodes/filters.js';
+import { hasExplicitNodeName, reconcileImportedManualNodes } from '@/composables/manual-nodes/node-identity.js';
+import { useDataStore, type NodeRenameUpdate } from '@/stores/useDataStore.js';
 import { useToastStore, type ToastType } from '@/stores/useToastStore.js';
 import { useI18n } from '@/i18n/index.js';
 import { fetchExternalSubscriptionUrl, isApiError, parseSubscriptionContent } from '@/lib/api.js';
@@ -37,6 +39,8 @@ const props = withDefaults(
     show?: boolean;
     mode?: 'bulk' | 'nodes' | 'subscriptions';
     addNodesFromBulk?: ((nodes: ManualNodeItem[], tags?: string[]) => unknown | Promise<unknown>) | null;
+    batchRenameNodes?:
+      ((updates: NodeRenameUpdate[], options?: { silent?: boolean }) => unknown | Promise<unknown>) | null;
     tags?: string[] | null;
     initialTab?: string;
   }>(),
@@ -44,6 +48,7 @@ const props = withDefaults(
     show: false,
     mode: 'bulk',
     addNodesFromBulk: null,
+    batchRenameNodes: null,
     tags: null,
     initialTab: '',
   },
@@ -197,33 +202,83 @@ const commitParsedNodes = async (
   { applyTagsDirectly = false } = {},
 ): Promise<boolean> => {
   const normalizedTags = normalizeTagList(targetTags);
-  const { uniqueNodes, duplicateCount } = normalizeAndDedupeParsedNodes(
+  const { uniqueNodes, duplicateCount: intraBatchDuplicates } = normalizeAndDedupeParsedNodes(
     backendNodes,
     normalizedTags,
     applyTagsDirectly,
   );
   if (uniqueNodes.length === 0) return false;
 
-  if (typeof props.addNodesFromBulk === 'function') {
-    const outcome = await props.addNodesFromBulk(uniqueNodes, normalizedTags);
-    if (
-      outcome === false ||
-      (outcome && typeof outcome === 'object' && 'ok' in outcome && !(outcome as { ok?: boolean }).ok)
-    ) {
-      return false;
+  const existingManualNodes = (dataStore?.subscriptions || []).filter(isManualNodeEntry);
+  const unknownLabel = t('common.unknown');
+  const {
+    newItems,
+    renameUpdates,
+    duplicateCount: existingDuplicates,
+  } = reconcileImportedManualNodes(
+    existingManualNodes,
+    uniqueNodes.map((node) => ({
+      url: node.url,
+      name: node.name && node.name !== unknownLabel ? node.name : undefined,
+      hasExplicitName: Boolean(node.name && node.name !== unknownLabel) || hasExplicitNodeName(node.url),
+      item: node,
+    })),
+  );
+  const duplicateCount = intraBatchDuplicates + existingDuplicates;
+
+  if (newItems.length > 0) {
+    if (typeof props.addNodesFromBulk === 'function') {
+      const outcome = await props.addNodesFromBulk(newItems, normalizedTags);
+      if (
+        outcome === false ||
+        (outcome && typeof outcome === 'object' && 'ok' in outcome && !(outcome as { ok?: boolean }).ok)
+      ) {
+        return false;
+      }
+    }
+    emit('files-imported', newItems, normalizedTags);
+  }
+
+  if (renameUpdates.length > 0) {
+    const renamePayload: NodeRenameUpdate[] = renameUpdates.map(({ id, name, url }) => ({ id, name, url }));
+    const renameFn =
+      typeof props.batchRenameNodes === 'function' ? props.batchRenameNodes : dataStore?.batchRenameNodesRecord;
+    if (typeof renameFn === 'function') {
+      const outcome = await renameFn(renamePayload, { silent: true });
+      if (
+        outcome === false ||
+        (outcome && typeof outcome === 'object' && 'ok' in outcome && !(outcome as { ok?: boolean }).ok)
+      ) {
+        return false;
+      }
     }
   }
-  emit('files-imported', uniqueNodes, normalizedTags);
 
-  const successMsg =
-    t('importNodes.addedNodes', { count: uniqueNodes.length }) +
-    (normalizedTags.length > 0 ? t('importNodes.addedWithTags', { tags: normalizedTags.join(', ') }) : '') +
-    (duplicateCount > 0 ? t('importNodes.dedupedSuffix', { count: duplicateCount }) : '');
+  let successMsg = '';
+  let toastType: ToastType = 'success';
+  if (newItems.length > 0) {
+    successMsg =
+      t('importNodes.addedNodes', { count: newItems.length }) +
+      (normalizedTags.length > 0 ? t('importNodes.addedWithTags', { tags: normalizedTags.join(', ') }) : '') +
+      (renameUpdates.length > 0 ? `，${t('importNodes.renamedNodesSuffix', { count: renameUpdates.length })}` : '') +
+      (duplicateCount > 0 ? t('importNodes.dedupedSuffix', { count: duplicateCount }) : '');
+  } else if (renameUpdates.length > 0) {
+    successMsg =
+      t('importNodes.renamedOnly', { count: renameUpdates.length }) +
+      (duplicateCount > 0 ? t('importNodes.dedupedSuffix', { count: duplicateCount }) : '');
+  } else if (duplicateCount > 0) {
+    successMsg = t('bulkImport.allDuplicates', { count: duplicateCount });
+    toastType = 'info';
+  }
+
+  if (!successMsg) return false;
 
   successMessage.value = successMsg;
-  showToast(successMsg, 'success');
+  showToast(successMsg, toastType);
   if (isDev) {
-    console.debug(`[Import] ${sourceLabel}: ${uniqueNodes.length} unique nodes, ${duplicateCount} duplicates`);
+    console.debug(
+      `[Import] ${sourceLabel}: ${newItems.length} new nodes, ${renameUpdates.length} renamed, ${duplicateCount} duplicates`,
+    );
   }
 
   setTimeout(() => {

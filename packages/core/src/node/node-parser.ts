@@ -5,7 +5,7 @@
 import * as yaml from 'js-yaml';
 import type { ClashProxy, NodeMetadata, ParsedNodeInfo } from '../types.js';
 import { calculateRegionStats, parseNodeInfo } from './geo-utils.js';
-import { fixNodeUrlEncoding } from './node-cleaner.js';
+import { applyManualNodeName, fixNodeUrlEncoding } from './node-cleaner.js';
 import { extractNodeMetadata } from './metadata-extractor.js';
 import { NODE_PROTOCOL_REGEX } from '../protocols/constants.js';
 import { convertClashProxyToUrl } from '../protocols/clash-to-url.js';
@@ -43,11 +43,28 @@ export function extractValidNodes(text: string): string[] {
   let nodes: string[] = [];
 
   const trimmed = text.trim();
-  if (trimmed.startsWith('{')) {
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
       const jsonObj: unknown = JSON.parse(trimmed);
       if (isRecord(jsonObj) && Array.isArray(jsonObj.outbounds)) {
         nodes = extractSingboxNodes(jsonObj);
+        if (nodes.length > 0) return nodes;
+      }
+
+      const rawNodeList = Array.isArray(jsonObj)
+        ? jsonObj
+        : isRecord(jsonObj) && Array.isArray(jsonObj.nodes)
+          ? jsonObj.nodes
+          : null;
+      if (rawNodeList) {
+        for (const item of rawNodeList) {
+          if (!isRecord(item) || typeof item.url !== 'string') continue;
+          const rawUrl = item.url.trim();
+          if (!rawUrl) continue;
+          if (!NODE_PROTOCOL_REGEX.test(rawUrl) && !/^v2rayn:\/\//i.test(rawUrl)) continue;
+          const itemName = typeof item.name === 'string' ? item.name.trim() : '';
+          nodes.push(itemName ? applyManualNodeName(rawUrl, itemName) : rawUrl);
+        }
         if (nodes.length > 0) return nodes;
       }
     } catch (e) {

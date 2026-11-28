@@ -5,10 +5,14 @@ import BulkOperations from '@/components/nodes/ManualNodePanel/BulkOperations.vu
 import NodeActions from '@/components/nodes/ManualNodePanel/NodeActions.vue';
 import NodeTable from '@/components/nodes/ManualNodePanel/NodeTable.vue';
 import NodeDetailModal from '@/components/modals/NodeDetailModal.vue';
+import ManualNodeExportModal from '@/components/modals/ManualNodeExportModal.vue';
+import ManualNodeBatchRenameModal from '@/components/modals/ManualNodeBatchRenameModal.vue';
 import { DEFAULT_LIST_PAGE_SIZE } from '@/constants/pagination.js';
 import { useManualNodeSearchPagination } from '@/composables/manual-nodes/useManualNodeSearchPagination.js';
 import { collectNodeAttributeOptions, type NodeInspectMap } from '@/composables/manual-nodes/filters.js';
+import type { NodeExportScope } from '@/composables/manual-nodes/export.js';
 import type { PingResult } from '@/composables/useManualNodes.js';
+import type { NodeRenameUpdate } from '@/stores/useDataStore.js';
 
 interface NodeAttrFilters {
   protocol: string;
@@ -78,6 +82,7 @@ const emit = defineEmits<{
   'clear-attr-filters': [];
   'open-batch-tag-modal': [ids: string[]];
   'batch-delete-nodes': [ids: string[]];
+  'batch-rename-nodes': [updates: NodeRenameUpdate[]];
   ping: [id: string];
   'ping-all': [];
   'inspect-all': [];
@@ -184,6 +189,42 @@ const handleAutoSort = () => emit('autoSort');
 const handleDeduplicate = () => emit('deduplicate');
 const handleImport = () => emit('import');
 const handleDeleteAll = () => emit('deleteAll');
+
+const showExportModal = ref(false);
+const exportInitialScope = ref<NodeExportScope>('all');
+const showBatchRenameModal = ref(false);
+const renameInitialScope = ref<NodeExportScope>('all');
+
+const hasActiveFilters = computed(() =>
+  Boolean(
+    localSearchTerm.value.trim() ||
+    (props.activeTagFilters && props.activeTagFilters.length > 0) ||
+    props.attrFilters?.protocol ||
+    props.attrFilters?.country ||
+    props.attrFilters?.network,
+  ),
+);
+
+const resolveDefaultModalScope = (): NodeExportScope => {
+  if (selectedNodeIds.value.size > 0) return 'selected';
+  if (hasActiveFilters.value) return 'filtered';
+  return 'all';
+};
+
+const openExportModal = (preferredScope?: NodeExportScope) => {
+  exportInitialScope.value = preferredScope || resolveDefaultModalScope();
+  showExportModal.value = true;
+};
+
+const openBatchRenameModal = (preferredScope?: NodeExportScope) => {
+  renameInitialScope.value = preferredScope || resolveDefaultModalScope();
+  showBatchRenameModal.value = true;
+};
+
+const handleBatchRenameConfirm = (updates: NodeRenameUpdate[]) => {
+  emit('batch-rename-nodes', updates);
+  showBatchRenameModal.value = false;
+};
 </script>
 
 <template>
@@ -205,6 +246,8 @@ const handleDeleteAll = () => emit('deleteAll');
       @clear-attr-filters="emit('clear-attr-filters')"
       @deduplicate="handleDeduplicate"
       @import="handleImport"
+      @export="openExportModal()"
+      @batch-rename="openBatchRenameModal()"
       @update:search-term="handleSearchTermUpdate"
       @set-tag-filters="emit('set-tag-filters', $event)"
       @toggle-country-filter="emit('toggle-country-filter', $event)"
@@ -233,6 +276,8 @@ const handleDeleteAll = () => emit('deleteAll');
       "
       @toggle-select-all="toggleSelectAll"
       @batch-tag="handleBatchTag"
+      @batch-rename="openBatchRenameModal('selected')"
+      @batch-export="openExportModal('selected')"
       @batch-delete="handleBatchDelete"
     />
 
@@ -277,6 +322,28 @@ const handleDeleteAll = () => emit('deleteAll');
       v-model:show="showDetailModal"
       :inspect-info="detailNode ? nodeInspectMap[detailNode.id] : undefined"
       :node="detailNode!"
+    />
+
+    <ManualNodeExportModal
+      v-if="showExportModal"
+      v-model:show="showExportModal"
+      :filtered-nodes="filteredNodes"
+      :has-active-filters="hasActiveFilters"
+      :initial-scope="exportInitialScope"
+      :manual-nodes="manualNodes"
+      :selected-node-ids="selectedNodeIds"
+    />
+
+    <ManualNodeBatchRenameModal
+      v-if="showBatchRenameModal"
+      v-model:show="showBatchRenameModal"
+      :filtered-nodes="filteredNodes"
+      :has-active-filters="hasActiveFilters"
+      :initial-scope="renameInitialScope"
+      :manual-nodes="manualNodes"
+      :node-inspect-map="nodeInspectMap"
+      :selected-node-ids="selectedNodeIds"
+      @confirm="handleBatchRenameConfirm"
     />
   </div>
 </template>

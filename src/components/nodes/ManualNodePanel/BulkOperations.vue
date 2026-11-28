@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Tag, Trash2 } from '@lucide/vue';
+import { Download, PencilLine, Tag, Trash2 } from '@lucide/vue';
 import { useI18n } from '@/i18n/index.js';
 
 const { t } = useI18n();
@@ -19,6 +19,8 @@ withDefaults(
 const emit = defineEmits<{
   'toggle-select-all': [];
   'batch-tag': [];
+  'batch-rename': [];
+  'batch-export': [];
   'batch-delete': [];
   exit: [];
 }>();
@@ -51,13 +53,31 @@ const emit = defineEmits<{
           <span class="text-xs text-fg-subtle hidden sm:inline whitespace-nowrap shrink-0">{{
             t('manualNodes.bulkActionsLabel')
           }}</span>
-          <div class="flex items-center gap-3 sm:gap-2 w-full sm:w-auto">
+          <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full sm:w-auto">
             <button
               class="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-md border border-line-strong bg-active text-fg hover:bg-hover transition-colors whitespace-nowrap cursor-pointer"
               @click="emit('batch-tag')"
             >
               <Tag class="h-3.5 w-3.5 shrink-0" />
               {{ t('manualNodes.batchTag') }}
+            </button>
+            <button
+              :disabled="selectedCount === 0"
+              class="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-md border border-line bg-transparent text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer"
+              data-testid="bulk-rename-nodes-btn"
+              @click="emit('batch-rename')"
+            >
+              <PencilLine class="h-3.5 w-3.5 shrink-0" />
+              {{ t('actions.rename') }}
+            </button>
+            <button
+              :disabled="selectedCount === 0"
+              class="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-md border border-line bg-transparent text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer"
+              data-testid="bulk-export-nodes-btn"
+              @click="emit('batch-export')"
+            >
+              <Download class="h-3.5 w-3.5 shrink-0" />
+              {{ t('actions.export') }}
             </button>
           </div>
         </div>

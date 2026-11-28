@@ -50,6 +50,8 @@ const emit = defineEmits<{
   'clear-attr-filters': [];
   add: [];
   import: [];
+  export: [];
+  'batch-rename': [];
   'auto-sort': [];
   deduplicate: [];
   'toggle-sort': [];
@@ -181,6 +183,28 @@ const {
               "
             >
               {{ t('actions.importSubscription') }}
+            </button>
+            <button
+              :disabled="manualNodesCount === 0"
+              class="w-full text-left px-3 py-2 rounded text-xs text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              data-testid="export-manual-nodes-btn"
+              @click="
+                emit('export');
+                close();
+              "
+            >
+              {{ t('actions.exportNodes') }}
+            </button>
+            <button
+              :disabled="manualNodesCount === 0"
+              class="w-full text-left px-3 py-2 rounded text-xs text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              data-testid="batch-rename-manual-nodes-btn"
+              @click="
+                emit('batch-rename');
+                close();
+              "
+            >
+              {{ t('actions.batchRename') }}
             </button>
             <button
               v-if="manualNodeTags.length > 0"

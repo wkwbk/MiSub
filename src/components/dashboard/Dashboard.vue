@@ -168,6 +168,7 @@ const {
   clearAttrFilters,
   batchUpdateTags,
   batchDeleteNodes,
+  batchRenameNodes,
   buildDedupPlan,
   applyDedupPlan,
   manualNodeTags,
@@ -272,6 +273,7 @@ const {
 const { showModal: showBulkImportModal, handleBulkImport } = useBulkImportLogic({
   addSubscriptionsFromBulk,
   addNodesFromBulk,
+  batchRenameNodes,
 });
 
 const { showModal: showSubBulkImportModal, handleSubscriptionBulkImport } = useSubscriptionBulkImport({
@@ -752,6 +754,7 @@ const formattedTotalRemainingTraffic = computed(() => formatBytes(totalRemaining
           @toggle-network-filter="toggleNetworkFilter"
           @clear-attr-filters="clearAttrFilters"
           @batch-delete-nodes="handleBatchDeleteRequest"
+          @batch-rename-nodes="batchRenameNodes"
           @open-batch-tag-modal="handleOpenBatchTagModal"
           @manage-tags="handleOpenNodeTagManagement"
           @ping-all="pingAllNodes"
@@ -796,6 +799,7 @@ const formattedTotalRemainingTraffic = computed(() => formatBytes(totalRemaining
 
   <ImportModal
     v-model:show="showBulkImportModal"
+    :batch-rename-nodes="batchRenameNodes"
     mode="bulk"
     @import="(txt, tags) => handleBulkImport(txt, tags)"
     @files-imported="(nodes, tags) => addNodesFromBulk(nodes, tags)"
@@ -932,6 +936,7 @@ const formattedTotalRemainingTraffic = computed(() => formatBytes(totalRemaining
   />
   <ImportModal
     :add-nodes-from-bulk="addNodesFromBulk"
+    :batch-rename-nodes="batchRenameNodes"
     :show="showSubscriptionImportModal"
     :tags="manualNodeTags"
     mode="nodes"

@@ -112,6 +112,10 @@ const PROTOCOL_LABELS: Record<string, string> = {
   ssr: 'SSR',
   ss: 'SS',
   vmess: 'VMESS',
+  wireguard: 'WG',
+  juicity: 'Juicity',
+  mieru: 'Mieru',
+  ssh: 'SSH',
   socks5: 'SOCKS5',
   http: 'HTTP',
   snell: 'SNELL',
@@ -130,6 +134,10 @@ export function getManualNodeProtocol(url: string | null | undefined): string {
   if (lowerUrl.startsWith('vmess://')) return 'vmess';
   if (lowerUrl.startsWith('vless://')) return 'vless';
   if (lowerUrl.startsWith('trojan://')) return 'trojan';
+  if (lowerUrl.startsWith('wireguard://') || lowerUrl.startsWith('wg://')) return 'wireguard';
+  if (lowerUrl.startsWith('juicity://')) return 'juicity';
+  if (lowerUrl.startsWith('mieru://')) return 'mieru';
+  if (lowerUrl.startsWith('ssh://')) return 'ssh';
   if (lowerUrl.startsWith('socks5://') || lowerUrl.startsWith('socks://')) return 'socks5';
   if (lowerUrl.startsWith('snell://')) return 'snell';
   if (

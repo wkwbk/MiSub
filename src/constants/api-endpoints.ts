@@ -27,6 +27,7 @@ export const API_ENDPOINTS = {
   NODES_BATCH: '/api/nodes/batch',
   NODES_BATCH_DELETE: '/api/nodes/batch-delete',
   NODES_BATCH_TAGS: '/api/nodes/batch-tags',
+  NODES_BATCH_RENAME: '/api/nodes/batch-rename',
   NODES_REORDER: '/api/nodes/reorder',
 
   PROFILES: '/api/profiles',

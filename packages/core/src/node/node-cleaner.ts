@@ -233,9 +233,7 @@ export function fixNodeUrlEncoding(nodeUrl: string, options: { plusAsSpace?: boo
 /**
  * 判断代理是否指向本机/未指定地址
  */
-export function isLocalProxyEndpoint(
-  proxy: string | { server?: unknown; host?: unknown } | null | undefined,
-): boolean {
+export function isLocalProxyEndpoint(proxy: string | { server?: unknown; host?: unknown } | null | undefined): boolean {
   let host = '';
 
   if (proxy && typeof proxy === 'object') {
@@ -277,7 +275,14 @@ function updateSsrRemarks(link: string, updater: (name: string) => string): stri
     const decoded = base64ToUtf8(rawPayload);
     const queryMarker = '/?';
     const queryIndex = decoded.indexOf(queryMarker);
-    if (queryIndex === -1) return link;
+    if (queryIndex === -1) {
+      const newRemarks = updater('');
+      if (!newRemarks) return link;
+      const base = decoded.endsWith('/') ? decoded.slice(0, -1) : decoded;
+      const params = new URLSearchParams();
+      params.set('remarks', base64UrlSafeEncodeUtf8(newRemarks));
+      return `ssr://${base64UrlSafeEncodeUtf8(`${base}${queryMarker}${params.toString()}`)}`;
+    }
 
     const mainPart = decoded.substring(0, queryIndex + queryMarker.length);
     const params = new URLSearchParams(decoded.substring(queryIndex + queryMarker.length));
@@ -670,13 +675,22 @@ export function filterNodeObjects<T extends { protocol?: string; name?: string }
 /**
  * 将手动节点的自定义名称应用到节点链接中
  */
-export function applyManualNodeName(nodeUrl: string, customName: string): string {
+export function applyManualNodeName(
+  nodeUrl: string,
+  customName: string,
+  options: { decodeFragment?: boolean } = {},
+): string {
   if (!customName || !nodeUrl) return nodeUrl;
 
-  const encodedName = encodeURIComponent(customName);
+  const trimmedName = customName.replace(/[\r\n]+/g, ' ').trim();
+  if (!trimmedName) return nodeUrl;
 
   if (isV2raynUrl(nodeUrl)) {
-    return renameV2raynNodeUrl(nodeUrl, customName);
+    return renameV2raynNodeUrl(nodeUrl, trimmedName);
+  }
+
+  if (nodeUrl.toLowerCase().startsWith('ssr://')) {
+    return updateSsrRemarks(nodeUrl, () => trimmedName);
   }
 
   if (nodeUrl.startsWith('vmess://')) {
@@ -686,13 +700,22 @@ export function applyManualNodeName(nodeUrl: string, customName: string): string
       const jsonStr = base64ToUtf8(base64Part);
       const config = JSON.parse(jsonStr);
       if (config && typeof config === 'object') {
-        config.ps = customName;
+        config.ps = trimmedName;
         return 'vmess://' + utf8ToBase64(JSON.stringify(config));
       }
     } catch {
       // 解码失败时降级按通用 fragment 更新
     }
   }
+
+  if (options.decodeFragment) {
+    const safeFragment = trimmedName.replace(/#/g, ' ');
+    const hashIndex = nodeUrl.lastIndexOf('#');
+    const baseUrl = hashIndex === -1 ? nodeUrl : nodeUrl.substring(0, hashIndex);
+    return `${baseUrl}#${safeFragment}`;
+  }
+
+  const encodedName = encodeURIComponent(trimmedName);
 
   if (
     nodeUrl.startsWith('trojan://') ||

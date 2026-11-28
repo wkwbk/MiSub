@@ -1,6 +1,11 @@
 import { computed, ref } from 'vue';
 import { storeToRefs } from 'pinia';
-import { useDataStore, type MutationResult, type RecordPatchOptions } from '@/stores/useDataStore.js';
+import {
+  useDataStore,
+  type MutationResult,
+  type NodeRenameUpdate,
+  type RecordPatchOptions,
+} from '@/stores/useDataStore.js';
 import { useSettingsStore } from '@/stores/useSettingsStore.js';
 import { useToastStore } from '@/stores/useToastStore.js';
 import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
@@ -215,6 +220,21 @@ export function useManualNodes() {
     return res;
   }
 
+  async function batchRenameNodes(
+    updates: NodeRenameUpdate[],
+    options: { silent?: boolean } = {},
+  ): Promise<MutationResult<StoreMisubItem[]>> {
+    if (!Array.isArray(updates) || updates.length === 0) {
+      return { ok: true, data: [] };
+    }
+
+    const res = await dataStore.batchRenameNodesRecord(updates, options);
+    if (!options.silent && res.ok) {
+      showToast(t('manualNodes.batchRenamed', { count: updates.length }), 'success');
+    }
+    return res;
+  }
+
   async function addNode(node: StoreMisubItem): Promise<MutationResult<StoreMisubItem>> {
     const cleanedUrl = cleanNodeUrl(node.url);
     const normalizedNode = applyItemTags(
@@ -327,9 +347,7 @@ export function useManualNodes() {
 
   async function autoSortNodes(): Promise<MutationResult<StoreMisubItem[]>> {
     const mergedList = buildAutoSortedSubscriptions(allSubscriptions.value || [], manualNodes.value);
-    const orderedIds = mergedList
-      .filter((item) => item.url && !/^https?:\/\//i.test(item.url))
-      .map((item) => item.id);
+    const orderedIds = mergedList.filter((item) => item.url && !/^https?:\/\//i.test(item.url)).map((item) => item.id);
     const res = await dataStore.reorderNodesRecord(orderedIds, mergedList);
     if (res.ok) {
       manualNodesCurrentPage.value = 1;
@@ -837,6 +855,7 @@ export function useManualNodes() {
     toggleTagFilter,
     batchUpdateTags,
     batchDeleteNodes,
+    batchRenameNodes,
     manualNodesPerPage,
     nodeInspectMap,
     isInspectingNodes,

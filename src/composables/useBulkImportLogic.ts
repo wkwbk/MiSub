@@ -5,18 +5,25 @@ import {
   isValidRemoteSubscriptionUrl,
 } from '@misub/core/utils/url-validators.js';
 import { useToastStore } from '@/stores/useToastStore.js';
-import { useDataStore } from '@/stores/useDataStore.js';
+import { useDataStore, type NodeRenameUpdate } from '@/stores/useDataStore.js';
 import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
 import { cleanNodeUrl, extractNodeName } from '@/lib/utils.js';
 import { generateNodeId, generateSubscriptionId } from '@misub/core/utils/id.js';
 import { applyItemTags, normalizeTagList } from '@/utils/tags.js';
 import { parseQuantumultXConfig, parseSurgeConfig } from '@misub/core/protocols/index.js';
 import { parseSubscriptionContent } from '@/lib/api.js';
+import { isManualNodeEntry } from '@/composables/manual-nodes/filters.js';
+import {
+  hasExplicitNodeName,
+  reconcileImportedManualNodes,
+  type IncomingManualNodeEntry,
+} from '@/composables/manual-nodes/node-identity.js';
 import { t } from '@/i18n/index.js';
 
 export interface UseBulkImportLogicOptions {
   addSubscriptionsFromBulk: (subs: StoreMisubItem[]) => unknown | Promise<unknown>;
   addNodesFromBulk: (nodes: StoreMisubItem[], tags?: string[]) => unknown | Promise<unknown>;
+  batchRenameNodes?: (updates: NodeRenameUpdate[], options?: { silent?: boolean }) => unknown | Promise<unknown>;
 }
 
 function isBatchOutcomeOk(result: unknown): boolean {
@@ -31,11 +38,16 @@ export function needsServerParsing(text: string): boolean {
   if (/^v2rayn:\/\//im.test(text)) return true;
   if (/^\s*proxies\s*:/im.test(text)) return true;
   const trimmed = text.trim();
-  if (trimmed.startsWith('{') && /"outbounds"\s*:/.test(trimmed)) return true;
+  if (trimmed.startsWith('{') && (/"outbounds"\s*:/.test(trimmed) || /"nodes"\s*:/.test(trimmed))) return true;
+  if (trimmed.startsWith('[') && /"url"\s*:/.test(trimmed)) return true;
   return false;
 }
 
-export function useBulkImportLogic({ addSubscriptionsFromBulk, addNodesFromBulk }: UseBulkImportLogicOptions) {
+export function useBulkImportLogic({
+  addSubscriptionsFromBulk,
+  addNodesFromBulk,
+  batchRenameNodes,
+}: UseBulkImportLogicOptions) {
   const { showToast } = useToastStore();
   const dataStore = useDataStore();
   const showModal = ref(false);
@@ -70,7 +82,14 @@ export function useBulkImportLogic({ addSubscriptionsFromBulk, addNodesFromBulk 
         text = await convertViaServer(importText);
       }
 
-      const existingUrls = new Set((dataStore.subscriptions || []).map((s) => s.url).filter(Boolean));
+      const allExisting = dataStore.subscriptions || [];
+      const existingSubUrls = new Set(
+        allExisting
+          .filter((s) => !isManualNodeEntry(s))
+          .map((s) => s.url)
+          .filter(Boolean),
+      );
+      const existingManualNodes = allExisting.filter(isManualNodeEntry);
 
       const parsedClientNodes = [...parseSurgeConfig(text), ...parseQuantumultXConfig(text)];
 
@@ -79,33 +98,33 @@ export function useBulkImportLogic({ addSubscriptionsFromBulk, addNodesFromBulk 
         .map((line) => cleanNodeUrl(line.trim()))
         .filter(Boolean);
       const validSubs: StoreMisubItem[] = [];
-      const validNodes: StoreMisubItem[] = [];
-      let duplicateCount = 0;
+      const candidateNodeEntries: Array<IncomingManualNodeEntry<StoreMisubItem>> = [];
+      let subDuplicateCount = 0;
 
       if (parsedClientNodes.length > 0) {
         parsedClientNodes.forEach((node) => {
           const cleanedUrl = cleanNodeUrl(node.url);
-          if (!existingUrls.has(cleanedUrl)) {
-            validNodes.push(
-              applyItemTags<StoreMisubItem>(
-                {
-                  id: generateNodeId(),
-                  name: node.name || t('bulkImport.unnamed'),
-                  url: cleanedUrl,
-                  enabled: true,
-                  status: 'unchecked',
-                  colorTag: null,
-                  exclude: '',
-                  customUserAgent: '',
-                  notes: '',
-                  tags: [],
-                },
-                normalizedTags,
-              ),
-            );
-          } else {
-            duplicateCount++;
-          }
+          const item = applyItemTags<StoreMisubItem>(
+            {
+              id: generateNodeId(),
+              name: node.name || t('bulkImport.unnamed'),
+              url: cleanedUrl,
+              enabled: true,
+              status: 'unchecked',
+              colorTag: null,
+              exclude: '',
+              customUserAgent: '',
+              notes: '',
+              tags: [],
+            },
+            normalizedTags,
+          );
+          candidateNodeEntries.push({
+            url: cleanedUrl,
+            name: node.name || undefined,
+            hasExplicitName: Boolean(node.name && node.name.trim()),
+            item,
+          });
         });
       }
 
@@ -126,22 +145,30 @@ export function useBulkImportLogic({ addSubscriptionsFromBulk, addNodesFromBulk 
         );
 
         if (isValidRemoteSubscriptionUrl(line)) {
-          if (!existingUrls.has(line)) {
+          if (!existingSubUrls.has(line)) {
             validSubs.push({ ...baseItem, id: generateSubscriptionId() });
+            existingSubUrls.add(line);
           } else {
-            duplicateCount++;
+            subDuplicateCount++;
           }
         } else if (!/^v2rayn:\/\//i.test(line) && isValidManualNodeUrl(line)) {
-          const alreadyParsed = validNodes.some((n) => n.url === line);
-          if (!alreadyParsed) {
-            if (!existingUrls.has(line)) {
-              validNodes.push({ ...baseItem, id: generateNodeId() });
-            } else {
-              duplicateCount++;
-            }
-          }
+          const explicit = hasExplicitNodeName(line);
+          const explicitName = explicit ? extractNodeName(line) : undefined;
+          candidateNodeEntries.push({
+            url: line,
+            name: explicitName,
+            hasExplicitName: explicit,
+            item: { ...baseItem, id: generateNodeId() },
+          });
         }
       });
+
+      const {
+        newItems: validNodes,
+        renameUpdates,
+        duplicateCount: nodeDuplicateCount,
+      } = reconcileImportedManualNodes(existingManualNodes, candidateNodeEntries);
+      const duplicateCount = subDuplicateCount + nodeDuplicateCount;
 
       const messageParts: string[] = [];
       let hasFailure = false;
@@ -150,6 +177,18 @@ export function useBulkImportLogic({ addSubscriptionsFromBulk, addNodesFromBulk 
         const nodesOutcome = await addNodesFromBulk(validNodes, normalizedTags);
         if (isBatchOutcomeOk(nodesOutcome)) {
           messageParts.push(t('bulkImport.importedNodes', { count: validNodes.length }));
+        } else {
+          hasFailure = true;
+        }
+      }
+
+      if (renameUpdates.length > 0) {
+        const renamePayload: NodeRenameUpdate[] = renameUpdates.map(({ id, name, url }) => ({ id, name, url }));
+        const renameOutcome = batchRenameNodes
+          ? await batchRenameNodes(renamePayload, { silent: true })
+          : await dataStore.batchRenameNodesRecord(renamePayload, { silent: true });
+        if (isBatchOutcomeOk(renameOutcome)) {
+          messageParts.push(t('bulkImport.renamedNodes', { count: renamePayload.length }));
         } else {
           hasFailure = true;
         }

@@ -32,12 +32,12 @@ export const useVersionStore = defineStore('version', () => {
   const showUpdateNotice = ref(false);
   const upstreamRepo = 'wkwbk/MiSub';
 
-  // 当前版本本地更新日志 (v2.9.1)
-  const localChangelog = `🚀 **订阅防爬虫拦截、浏览器门户与 Mihomo 多端口 SOCKS5、细粒度持久化升级**
-- **IM 与链接预览爬虫拦截防护**：新增 \`blockCrawlerSubAccess\`（默认开启），自动拦截微信、QQ、企业微信、钉钉、飞书、Telegram、WhatsApp、Discord 等聊天软件内置浏览与链接预览爬虫，静默返回伪装页且不触发日志/Telegram 通知；主流代理客户端白名单无条件放行。
-- **订阅浏览器门户与 Mihomo 多端口 SOCKS5**：新增独立订阅详情门户页、自定义门户设计器与 Mihomo 多端口 SOCKS5 listeners 生成及端口映射表导出。
-- **D1 细粒度持久化与并发加固**：迁移至细粒度资源 CRUD 与行级 \`config_version\` 乐观并发控制（OCC），改用 \`schema_versions\` 表追踪 D1 迁移并解耦维护任务。
-- **体验与界面优化**：自定义公开页实时预览工作台、单节点二维码展示、设置页资源卡片默认折叠懒加载，以及删除二次确认、按钮高度与移动端标签换行等多项 UI 一致性修复。`;
+  // 当前版本本地更新日志 (v2.9.2)
+  const localChangelog = `✨ **节点多格式导出、批量重命名与智能同名识别、保存保护与界面一致性升级**
+- **节点多格式导出**：新增手动节点导出弹窗，支持按选中项、当前筛选结果或全部节点导出（可过滤仅启用节点），提供明文链接、\`Base64\`、\`Clash YAML\` 与 \`JSON\` 四种格式，支持同步节点名与保留明文备注名。
+- **批量重命名与导入同名识别**：新增查找替换（含正则与移除国旗 Emoji）、变量模板命名及逐行编辑三种批量重命名模式，配合原子批量更新接口；批量导入或外部编辑后重新导回时，同一节点仅名称不同将自动原地重命名。
+- **协议解析与保存保护增强**：补全 \`wireguard://\` / \`wg://\` / \`juicity://\` / \`mieru://\` / \`ssh://\` 协议识别及模板地区 Emoji 解析，并增强空节点异常快照保护与顶栏状态提示。
+- **弹窗布局与交互统一**：统一导出、批量重命名、批量导入编辑弹窗及设置项卡片开关的高度、间距与圆角风格。`;
 
   function normalizeVersion(version: string | number | null | undefined): string {
     return String(version || '')
@@ -45,7 +45,10 @@ export const useVersionStore = defineStore('version', () => {
       .replace(/^v/i, '');
   }
 
-  function compareVersions(left: string | number | null | undefined, right: string | number | null | undefined): number {
+  function compareVersions(
+    left: string | number | null | undefined,
+    right: string | number | null | undefined,
+  ): number {
     const a = normalizeVersion(left)
       .split('.')
       .map((n) => parseInt(n, 10) || 0);
