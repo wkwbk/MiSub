@@ -101,15 +101,15 @@ const setPositionInputRef = (el: unknown) => {
     v-if="layout === 'split' || modelValue.length > 0"
     :class="layout === 'split' ? 'flex flex-col min-h-0 h-full' : 'mt-3'"
   >
-    <div class="flex justify-between items-center gap-2 mb-1.5 min-h-6 shrink-0">
-      <h5 class="text-xs font-medium text-fg-muted truncate">
+    <div class="mb-2 flex h-7 items-center justify-between gap-2 shrink-0">
+      <h5 class="text-xs font-semibold text-fg truncate">
         {{ t('profileModal.selectedDrag', { count: modelValue.length }) }}
       </h5>
       <div v-if="modelValue.length > 1" class="flex items-center gap-1 shrink-0">
         <button
           :aria-label="t('profileModal.sortNameAsc')"
           :title="t('profileModal.sortNameAsc')"
-          class="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] text-fg-muted hover:text-fg bg-inset border border-line hover:border-line-strong rounded transition-colors cursor-pointer"
+          class="inline-flex h-6 items-center gap-1 rounded border border-line bg-inset px-1.5 text-[11px] font-medium text-fg-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-fg cursor-pointer"
           data-test="sort-asc"
           type="button"
           @click="sortByName('asc')"
@@ -120,7 +120,7 @@ const setPositionInputRef = (el: unknown) => {
         <button
           :aria-label="t('profileModal.sortNameDesc')"
           :title="t('profileModal.sortNameDesc')"
-          class="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] text-fg-muted hover:text-fg bg-inset border border-line hover:border-line-strong rounded transition-colors cursor-pointer"
+          class="inline-flex h-6 items-center gap-1 rounded border border-line bg-inset px-1.5 text-[11px] font-medium text-fg-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-fg cursor-pointer"
           data-test="sort-desc"
           type="button"
           @click="sortByName('desc')"
@@ -131,7 +131,7 @@ const setPositionInputRef = (el: unknown) => {
         <button
           :aria-label="t('profileModal.reverseOrder')"
           :title="t('profileModal.reverseOrder')"
-          class="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] text-fg-muted hover:text-fg bg-inset border border-line hover:border-line-strong rounded transition-colors cursor-pointer"
+          class="inline-flex h-6 items-center gap-1 rounded border border-line bg-inset px-1.5 text-[11px] font-medium text-fg-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-fg cursor-pointer"
           data-test="sort-reverse"
           type="button"
           @click="reverseOrder"

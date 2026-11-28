@@ -65,20 +65,27 @@ const orderedSelectedNodes = computed({
     :class="layout === 'split' ? 'grid grid-cols-1 lg:grid-cols-2 gap-4 lg:h-[460px]' : 'space-y-2'"
   >
     <div :class="layout === 'split' ? 'flex flex-col space-y-2 min-h-0' : 'space-y-2'">
-      <div class="flex justify-between items-center gap-2 h-6 shrink-0">
-        <h4 class="text-xs font-semibold text-fg-muted truncate">
-          {{ t('profileModal.selectNodes') }}
-        </h4>
-        <div class="space-x-2 shrink-0 whitespace-nowrap">
+      <div class="flex h-7 items-center justify-between gap-2 shrink-0">
+        <div class="flex min-w-0 items-center gap-1.5">
+          <h4 class="text-xs font-semibold text-fg truncate">
+            {{ t('profileModal.selectNodes') }}
+          </h4>
+          <span class="shrink-0 rounded border border-line bg-inset px-1.5 py-0.5 font-mono text-[11px] leading-none text-fg-muted">
+            {{ selectedIdSet.size }}/{{ nodes.length }}
+          </span>
+        </div>
+        <div class="flex items-center gap-1 shrink-0 whitespace-nowrap">
           <button
-            class="text-xs text-fg-muted hover:text-fg hover:underline transition-colors"
+            :disabled="filteredNodes.length === 0"
+            class="inline-flex h-6 items-center rounded border border-line bg-inset px-2 text-[11px] font-medium text-fg-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
             type="button"
             @click="emit('select-all')"
           >
             {{ t('profileModal.selectAll') }}
           </button>
           <button
-            class="text-xs text-fg-muted hover:text-fg hover:underline transition-colors"
+            :disabled="selectedIdSet.size === 0"
+            class="inline-flex h-6 items-center rounded border border-line bg-inset px-2 text-[11px] font-medium text-fg-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
             type="button"
             @click="emit('deselect-all')"
           >
