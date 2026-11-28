@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T extends Record<string, unknown>">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import type { Ref } from 'vue';
 import type {
   CustomVisualRulesConfig,
@@ -8,8 +8,9 @@ import type {
   SmartPreset,
   TransformMode,
 } from '@misub/core/types.js';
-import { ChevronDown, Info, Server, SlidersHorizontal, RotateCcw } from '@lucide/vue';
+import { Braces, Info, SlidersHorizontal, RotateCcw } from '@lucide/vue';
 import { getActivePinia, storeToRefs } from 'pinia';
+import TemplateVariablesModal from '@/components/forms/TemplateVariablesModal.vue';
 import TransformSelector from '@/components/forms/TransformSelector.vue';
 import VisualTransformCard from '@/components/settings/sections/ServiceSettings/VisualTransformCard.vue';
 import Select from '@/components/ui/Select.vue';
@@ -54,9 +55,11 @@ const props = withDefaults(
     scope: 'global' | 'profile';
     model: T;
     globalSettings?: Partial<AppSettingsConfig>;
+    hideModeTabs?: boolean;
   }>(),
   {
     globalSettings: () => ({}),
+    hideModeTabs: false,
   },
 );
 
@@ -240,17 +243,6 @@ const triStateOptions = computed(() => [
   { value: false, label: t('profileModal.off') },
 ]);
 
-const showVisualCustomize = ref(
-  smartPreset.value === 'custom' ||
-    (Array.isArray(customVisualRules.value.customRules) && customVisualRules.value.customRules.length > 0),
-);
-
-watch(smartPreset, (nextPreset) => {
-  if (nextPreset === 'custom') {
-    showVisualCustomize.value = true;
-  }
-});
-
 function patchCustomVisualRules(patch: Partial<CustomVisualRulesConfig>): void {
   const nextRules = {
     ...customVisualRules.value,
@@ -267,7 +259,6 @@ function patchCustomVisualRules(patch: Partial<CustomVisualRulesConfig>): void {
 }
 
 function syncVisualRulesFromGlobal(): void {
-  showVisualCustomize.value = true;
   const gPreset = globalSmartPreset.value;
   patchModel({
     transformMode: 'smart',
@@ -279,41 +270,9 @@ function syncVisualRulesFromGlobal(): void {
   });
 }
 
-const showRelayTooltip = ref(false);
-const relayTooltipRef = ref<HTMLElement | null>(null);
-
-function handleRelayTooltipOutsideClick(event: Event): void {
-  if (!showRelayTooltip.value) return;
-  const target = event.target as Node | null;
-  if (target && relayTooltipRef.value?.contains(target)) return;
-  showRelayTooltip.value = false;
-}
-
-function handleRelayTooltipKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') {
-    showRelayTooltip.value = false;
-  }
-}
-
-watch(showRelayTooltip, (open) => {
-  if (typeof document === 'undefined') return;
-  if (open) {
-    document.addEventListener('pointerdown', handleRelayTooltipOutsideClick);
-    document.addEventListener('keydown', handleRelayTooltipKeydown);
-  } else {
-    document.removeEventListener('pointerdown', handleRelayTooltipOutsideClick);
-    document.removeEventListener('keydown', handleRelayTooltipKeydown);
-  }
-});
-
-onBeforeUnmount(() => {
-  if (typeof document === 'undefined') return;
-  document.removeEventListener('pointerdown', handleRelayTooltipOutsideClick);
-  document.removeEventListener('keydown', handleRelayTooltipKeydown);
-});
-
-// 模板管理弹框
+// 模板管理与变量说明弹框
 const showRuleTemplateModal = ref(false);
+const showTemplateVariables = ref(false);
 function handleRuleTemplatesSaved(savedTemplateId: string): void {
   if (activeMode.value !== 'template' || !savedTemplateId) return;
   const current = String(props.model?.templateConfig || '').trim();
@@ -446,6 +405,7 @@ const globalSummaryLabel = computed(() => {
   <div class="space-y-4">
     <!-- 顶层单排互斥模式选择 -->
     <div
+      v-if="!hideModeTabs"
       :class="
         isGlobalScope
           ? 'grid w-full grid-cols-3 sm:inline-flex sm:w-auto'
@@ -486,11 +446,16 @@ const globalSummaryLabel = computed(() => {
 
     <!-- 2. 智能分流（内置） -->
     <div v-else-if="activeMode === 'smart'" class="space-y-4" data-testid="smart-mode-panel">
-      <div class="grid grid-cols-1 gap-4 md:grid-cols-2 md:items-end">
-        <div>
-          <label class="mb-1.5 block text-xs font-medium uppercase tracking-wider text-fg-muted">
+      <div>
+        <div class="mb-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <label class="text-xs font-semibold text-fg">
             {{ t('settings.transformSmartPresetLabel') }}
           </label>
+          <span class="text-xs leading-relaxed text-fg-subtle">
+            {{ t('settings.transformSmartHint') }}
+          </span>
+        </div>
+        <div class="w-full md:w-64">
           <Select
             v-model="smartPreset"
             :options="smartPresetOptions"
@@ -498,9 +463,6 @@ const globalSummaryLabel = computed(() => {
             :size="isGlobalScope ? 'md' : 'sm'"
           />
         </div>
-        <p class="text-xs leading-relaxed text-fg-muted">
-          {{ t('settings.transformSmartHint') }}
-        </p>
       </div>
 
       <!-- 智能分流功能开关区（全局） -->
@@ -522,36 +484,27 @@ const globalSummaryLabel = computed(() => {
           />
         </div>
         <div class="setting-switch-card">
-          <div
-            ref="relayTooltipRef"
-            class="relative group flex min-w-0 items-center gap-1"
-            @mouseleave="showRelayTooltip = false"
-          >
+          <div class="flex min-w-0 items-center gap-1">
             <span class="truncate text-xs font-medium text-fg-muted">{{
               t('settings.transformEnableRelayLabel')
             }}</span>
-            <button
-              :aria-expanded="showRelayTooltip"
-              :aria-label="t('settings.transformEnableRelayDesc')"
-              class="inline-flex shrink-0 items-center justify-center rounded-full p-0.5 text-fg-subtle transition-colors hover:text-fg focus-visible:text-fg focus-visible:outline-hidden"
-              data-testid="relay-info-trigger"
-              type="button"
-              @click.stop="showRelayTooltip = !showRelayTooltip"
-            >
-              <Info class="h-3.5 w-3.5" />
-            </button>
-            <div
-              :class="
-                showRelayTooltip
-                  ? 'opacity-100 visible pointer-events-auto'
-                  : 'opacity-0 invisible pointer-events-none group-hover:opacity-100 group-hover:visible group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:visible group-focus-within:pointer-events-auto'
-              "
-              class="popover-surface absolute left-0 top-full z-30 mt-2 w-64 max-w-[calc(100vw-4rem)] rounded-lg p-3 text-xs leading-relaxed text-fg-muted transition-opacity duration-150 sm:left-auto sm:right-0"
-              data-testid="relay-info-tooltip"
-              role="tooltip"
-            >
-              {{ t('settings.transformEnableRelayDesc') }}
-            </div>
+            <span class="relative group inline-flex shrink-0 items-center">
+              <button
+                :aria-label="t('settings.transformEnableRelayDesc')"
+                class="inline-flex shrink-0 items-center justify-center rounded-full p-0.5 text-fg-subtle transition-colors hover:text-fg focus-visible:text-fg focus-visible:outline-hidden"
+                data-testid="relay-info-trigger"
+                type="button"
+              >
+                <Info class="h-3.5 w-3.5" />
+              </button>
+              <div
+                class="popover-surface pointer-events-none invisible absolute bottom-full right-0 z-30 mb-2 w-64 max-w-[calc(100vw-4rem)] rounded-lg p-3 text-xs leading-relaxed text-fg-muted opacity-0 transition-opacity duration-150 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100"
+                data-testid="relay-info-tooltip"
+                role="tooltip"
+              >
+                {{ t('settings.transformEnableRelayDesc') }}
+              </div>
+            </span>
           </div>
           <Switch
             :model-value="Boolean(model?.enableRelay)"
@@ -565,36 +518,47 @@ const globalSummaryLabel = computed(() => {
 
     <!-- 3. 规则模板（内置本地渲染） -->
     <div v-else-if="activeMode === 'template'" class="space-y-2" data-testid="template-mode-panel">
-      <div class="flex items-center justify-between gap-2">
-        <label class="block text-xs font-medium uppercase tracking-wider text-fg-muted">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <label class="block text-xs font-semibold text-fg">
           {{ isGlobalScope ? t('settings.transformTemplateConfig') : t('profileModal.templateLabel') }}
         </label>
-        <button
-          class="inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg"
-          data-testid="open-rule-templates-modal"
-          type="button"
-          @click="showRuleTemplateModal = true"
-        >
-          <SlidersHorizontal class="h-3 w-3" />
-          <span>{{
-            ruleTemplateCount > 0
-              ? t('settings.ruleTemplatesManageWithCount', { count: ruleTemplateCount })
-              : t('settings.ruleTemplatesManage')
-          }}</span>
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            :aria-expanded="showTemplateVariables"
+            class="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-inset px-2.5 text-xs font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+            data-testid="open-template-variables"
+            type="button"
+            @click="showTemplateVariables = true"
+          >
+            <Braces class="h-3.5 w-3.5" />
+            <span>{{ t('transformSelector.templateVariablesTitle') }}</span>
+          </button>
+          <button
+            class="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-inset px-2.5 text-xs font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+            data-testid="open-rule-templates-modal"
+            type="button"
+            @click="showRuleTemplateModal = true"
+          >
+            <SlidersHorizontal class="h-3 w-3" />
+            <span>{{
+              ruleTemplateCount > 0
+                ? t('settings.ruleTemplatesManageWithCount', { count: ruleTemplateCount })
+                : t('settings.ruleTemplatesManage')
+            }}</span>
+          </button>
+        </div>
       </div>
       <TransformSelector
         :allowEmpty="false"
         :custom-placeholder="t('settings.transformRemotePlaceholder')"
         :exclude-builtin-assets="false"
+        :helper-text="t('settings.transformTemplateUnifiedHint')"
+        :hide-variables-button="true"
         :model-value="String(model?.templateConfig || '')"
         :placeholder="t('settings.transformPresetPlaceholder')"
         type="config"
         @update:model-value="patchModel({ templateConfig: String($event ?? '') })"
       />
-      <p class="text-xs leading-relaxed text-fg-muted">
-        {{ t('settings.transformTemplateUnifiedHint') }}
-      </p>
     </div>
 
     <!-- 4. 第三方后端 (Subconverter) -->
@@ -602,11 +566,21 @@ const globalSummaryLabel = computed(() => {
       <!-- 全局第三方配置 -->
       <template v-if="isGlobalScope">
         <div>
-          <div class="mb-1.5 flex items-center gap-2">
-            <Server class="h-3.5 w-3.5 text-fg-muted" />
-            <label class="block text-xs font-medium text-fg-muted">{{ t('settings.transformBackend') }}</label>
+          <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <label class="block text-xs font-semibold text-fg">{{ t('settings.transformBackend') }}</label>
+            <button
+              :aria-busy="isTestingBackend"
+              :disabled="isTestingBackend"
+              :title="t('settings.transformTestBackendHint')"
+              class="inline-flex h-7 items-center justify-center rounded-md border border-line bg-inset px-2.5 text-xs font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-60"
+              data-testid="test-subconverter-backend"
+              type="button"
+              @click="handleTestBackend"
+            >
+              {{ isTestingBackend ? t('settings.transformTesting') : t('settings.transformTestBackend') }}
+            </button>
           </div>
-          <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
             <Select
               :model-value="effectiveBackendUrl"
               :options="
@@ -615,37 +589,22 @@ const globalSummaryLabel = computed(() => {
                   label: `${t(backend.labelKey)} · ${backend.description}`,
                 }))
               "
-              size="sm"
+              size="md"
               trigger-class="font-mono"
               @update:model-value="patchExternalBackend({ url: String($event ?? '') })"
             />
             <input
               :aria-label="t('settings.transformCustomBackend')"
               :value="effectiveBackendUrl"
-              class="block w-full rounded-md border border-line bg-inset px-3 py-2 text-xs font-mono text-fg focus:border-line-strong focus-visible:ring-1 focus-visible:ring-line-strong"
+              class="block h-9 w-full rounded-md border border-line bg-inset px-3 text-xs font-mono text-fg focus:border-line-strong focus-visible:ring-1 focus-visible:ring-line-strong"
               placeholder="subapi.cmliussss.net"
               type="text"
               @input="patchExternalBackend({ url: ($event.target as HTMLInputElement).value })"
             />
           </div>
-          <p class="mt-2 text-xs leading-relaxed text-fg-muted">
+          <p class="mt-2 text-xs leading-relaxed text-fg-subtle">
             {{ t('settings.transformBackendHint') }}
           </p>
-          <div class="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
-            <button
-              :aria-busy="isTestingBackend"
-              :disabled="isTestingBackend"
-              class="inline-flex items-center justify-center rounded-md border border-line bg-transparent px-3.5 py-1.5 text-xs font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-60"
-              data-testid="test-subconverter-backend"
-              type="button"
-              @click="handleTestBackend"
-            >
-              {{ isTestingBackend ? t('settings.transformTesting') : t('settings.transformTestBackend') }}
-            </button>
-            <p class="text-xs leading-relaxed text-fg-muted">
-              {{ t('settings.transformTestBackendHint') }}
-            </p>
-          </div>
           <div
             v-if="backendTestStatus"
             :class="backendTestToneClass"
@@ -671,11 +630,11 @@ const globalSummaryLabel = computed(() => {
 
         <div class="space-y-2 border-t border-line pt-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <label class="block text-xs font-medium text-fg-muted">
+            <label class="block text-xs font-semibold text-fg">
               {{ t('settings.transformTemplateConfig') }}
             </label>
             <button
-              class="inline-flex items-center gap-1 rounded-md border border-line bg-inset px-2.5 py-1 text-xs font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+              class="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-inset px-2.5 text-xs font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg"
               data-testid="fill-misub-subconverter-url"
               type="button"
               @click="fillMisubSubconverterUrl"
@@ -687,24 +646,22 @@ const globalSummaryLabel = computed(() => {
             :allowEmpty="true"
             :custom-placeholder="t('settings.transformRemotePlaceholder')"
             :exclude-builtin-assets="true"
+            :helper-text="t('settings.transformTemplateExternalHint')"
             :model-value="String(externalRecord.templateUrl || '')"
             :placeholder="t('settings.transformPresetPlaceholder')"
             type="config"
             @update:model-value="patchExternalBackend({ templateUrl: String($event ?? '') })"
           />
-          <p class="text-xs leading-relaxed text-fg-muted">
-            {{ t('settings.transformTemplateExternalHint') }}
-          </p>
         </div>
 
         <div class="space-y-2.5 border-t border-line pt-4">
-          <p class="text-xs font-medium text-fg-muted">{{ t('settings.transformExternalExtraFlags') }}</p>
+          <p class="text-xs font-semibold text-fg">{{ t('settings.transformExternalExtraFlags') }}</p>
           <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <div v-for="flag in externalOnlyFlagOptions" :key="flag.key" class="setting-switch-card">
               <span :title="flag.label" class="truncate text-xs font-medium text-fg-muted">{{ flag.label }}</span>
               <Switch
                 :model-value="Boolean(externalRecord[flag.key])"
-                size="xs"
+                size="sm"
                 @update:model-value="patchExternalBackend({ [flag.key]: Boolean($event) })"
               />
             </div>
@@ -744,14 +701,12 @@ const globalSummaryLabel = computed(() => {
             :allowEmpty="true"
             :custom-placeholder="t('profileModal.remoteTemplatePlaceholder')"
             :exclude-builtin-assets="true"
+            :helper-text="t('profileModal.externalEngineHint')"
             :model-value="String(externalRecord.templateUrl || '')"
             :placeholder="t('profileModal.presetPlaceholder')"
             type="config"
             @update:model-value="patchExternalBackend({ templateUrl: String($event ?? '') })"
           />
-          <p class="text-xs leading-relaxed text-fg-muted">
-            {{ t('profileModal.externalEngineHint') }}
-          </p>
         </div>
 
         <div class="grid grid-cols-1 gap-4 border-t border-line pt-4 sm:grid-cols-3">
@@ -776,34 +731,25 @@ const globalSummaryLabel = computed(() => {
       data-testid="profile-node-flags-override"
     >
       <div v-if="showProfileRelayOverride" class="space-y-1.5">
-        <div
-          ref="relayTooltipRef"
-          class="relative group flex min-h-5 max-w-full items-center gap-1"
-          @mouseleave="showRelayTooltip = false"
-        >
+        <div class="flex min-h-5 max-w-full items-center gap-1">
           <label class="text-xs font-medium text-fg-muted">{{ t('settings.transformEnableRelayLabel') }}</label>
-          <button
-            :aria-expanded="showRelayTooltip"
-            :aria-label="t('settings.transformEnableRelayDesc')"
-            class="inline-flex shrink-0 items-center justify-center rounded-full p-0.5 text-fg-subtle transition-colors hover:text-fg focus-visible:text-fg focus-visible:outline-hidden"
-            data-testid="relay-info-trigger"
-            type="button"
-            @click.stop="showRelayTooltip = !showRelayTooltip"
-          >
-            <Info class="h-3.5 w-3.5" />
-          </button>
-          <div
-            :class="
-              showRelayTooltip
-                ? 'opacity-100 visible pointer-events-auto'
-                : 'opacity-0 invisible pointer-events-none group-hover:opacity-100 group-hover:visible group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:visible group-focus-within:pointer-events-auto'
-            "
-            class="popover-surface absolute left-0 top-full z-30 mt-2 w-64 max-w-[calc(100vw-4rem)] rounded-lg p-3 text-xs leading-relaxed text-fg-muted transition-opacity duration-150"
-            data-testid="relay-info-tooltip"
-            role="tooltip"
-          >
-            {{ t('settings.transformEnableRelayDesc') }}
-          </div>
+          <span class="relative group inline-flex shrink-0 items-center">
+            <button
+              :aria-label="t('settings.transformEnableRelayDesc')"
+              class="inline-flex shrink-0 items-center justify-center rounded-full p-0.5 text-fg-subtle transition-colors hover:text-fg focus-visible:text-fg focus-visible:outline-hidden"
+              data-testid="relay-info-trigger"
+              type="button"
+            >
+              <Info class="h-3.5 w-3.5" />
+            </button>
+            <div
+              class="popover-surface pointer-events-none invisible absolute bottom-full left-0 z-30 mb-2 w-64 max-w-[calc(100vw-4rem)] rounded-lg p-3 text-xs leading-relaxed text-fg-muted opacity-0 transition-opacity duration-150 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100"
+              data-testid="relay-info-tooltip"
+              role="tooltip"
+            >
+              {{ t('settings.transformEnableRelayDesc') }}
+            </div>
+          </span>
         </div>
         <Select
           :model-value="(model?.enableRelay as boolean | null | undefined) ?? null"
@@ -871,46 +817,25 @@ const globalSummaryLabel = computed(() => {
       </div>
     </div>
 
-    <!-- 折叠式可视化分类勾选与自定义规则 -->
-    <div v-if="activeMode === 'smart'" class="border-t border-line pt-3">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <button
-          class="flex items-center gap-2 rounded-md py-1 text-xs font-medium text-fg-muted transition-colors hover:text-fg"
-          data-testid="toggle-visual-customize"
-          type="button"
-          @click="showVisualCustomize = !showVisualCustomize"
-        >
-          <ChevronDown :class="{ 'rotate-180': showVisualCustomize }" class="h-4 w-4 transition-transform" />
-          <span>{{ t('settings.transformCustomizeRules') }}</span>
-          <span
-            v-if="
-              smartPreset === 'custom' || (customVisualRules.customRules && customVisualRules.customRules.length > 0)
-            "
-            class="rounded bg-accent/15 px-1.5 py-0.5 text-[11px] font-semibold text-accent"
+    <!-- 可视化分类勾选与自定义规则 -->
+    <div v-if="activeMode === 'smart'" class="border-t border-line pt-4" data-testid="visual-customize-section">
+      <VisualTransformCard
+        :custom-visual-rules="customVisualRules"
+        :smart-preset="effectiveSmartPresetSetting"
+        @update:custom-visual-rules="patchCustomVisualRules($event)"
+      >
+        <template v-if="!isGlobalScope" #rules-actions>
+          <button
+            class="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-inset px-2.5 text-xs font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+            data-testid="sync-global-visual-rules"
+            type="button"
+            @click="syncVisualRulesFromGlobal"
           >
-            {{ customVisualRules.selectedRules.length }}
-          </span>
-        </button>
-
-        <button
-          v-if="!isGlobalScope"
-          class="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg"
-          data-testid="sync-global-visual-rules"
-          type="button"
-          @click="syncVisualRulesFromGlobal"
-        >
-          <RotateCcw class="h-3 w-3" />
-          <span>{{ t('profileModal.syncGlobalVisualRules') }}</span>
-        </button>
-      </div>
-
-      <div v-if="showVisualCustomize" class="mt-4">
-        <VisualTransformCard
-          :custom-visual-rules="customVisualRules"
-          :smart-preset="effectiveSmartPresetSetting"
-          @update:custom-visual-rules="patchCustomVisualRules($event)"
-        />
-      </div>
+            <RotateCcw class="h-3 w-3" />
+            <span>{{ t('profileModal.syncGlobalVisualRules') }}</span>
+          </button>
+        </template>
+      </VisualTransformCard>
     </div>
 
     <RuleTemplateModal
@@ -918,5 +843,7 @@ const globalSummaryLabel = computed(() => {
       v-model:show="showRuleTemplateModal"
       @saved="handleRuleTemplatesSaved"
     />
+
+    <TemplateVariablesModal v-model:show="showTemplateVariables" />
   </div>
 </template>

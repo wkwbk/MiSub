@@ -53,6 +53,7 @@ const activeBadges = computed(() => {
 
     <SettingCard
       :description="t('settings.transformAdvancedDesc')"
+      :no-margin="!showAdvanced"
       :title="t('settings.transformAdvancedTitle')"
       data-testid="transform-advanced-card"
     >
@@ -71,7 +72,7 @@ const activeBadges = computed(() => {
           </span>
           <button
             :aria-expanded="showAdvanced"
-            class="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-line bg-inset px-2.5 py-1 text-xs font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+            class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-transparent px-3 py-1.5 text-xs font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg"
             data-testid="toggle-transform-advanced-btn"
             type="button"
             @click="showAdvanced = !showAdvanced"

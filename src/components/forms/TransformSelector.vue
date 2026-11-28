@@ -38,6 +38,8 @@ const props = withDefaults(
     allowEmpty?: boolean;
     customPlaceholder?: string;
     excludeBuiltinAssets?: boolean;
+    helperText?: string;
+    hideVariablesButton?: boolean;
   }>(),
   {
     modelValue: '',
@@ -48,6 +50,8 @@ const props = withDefaults(
     // 这里只留空字符串，真正的兜底文案交给下面的 resolvedCustomPlaceholder。
     customPlaceholder: '',
     excludeBuiltinAssets: false,
+    helperText: '',
+    hideVariablesButton: false,
   },
 );
 
@@ -215,7 +219,10 @@ const switchToSelect = () => {
   emit('update:modelValue', '');
 };
 
-const helperText = computed(() => {
+const resolvedHelperText = computed(() => {
+  if (props.helperText) {
+    return props.helperText;
+  }
   if (props.excludeBuiltinAssets) {
     return t('transformSelector.helperExcludeBuiltin');
   }
@@ -267,10 +274,13 @@ const helperText = computed(() => {
       ><span>{{ t('transformSelector.missingTemplateSuffix') }}</span>
     </div>
 
-    <div v-if="type === 'config'" class="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
-      <span class="leading-relaxed text-fg-muted">{{ helperText }}</span>
+    <div
+      v-if="type === 'config' && (resolvedHelperText || (!excludeBuiltinAssets && !hideVariablesButton))"
+      class="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs"
+    >
+      <span v-if="resolvedHelperText" class="leading-relaxed text-fg-subtle">{{ resolvedHelperText }}</span>
       <button
-        v-if="!excludeBuiltinAssets"
+        v-if="!excludeBuiltinAssets && !hideVariablesButton"
         :aria-expanded="showTemplateVariables"
         class="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg"
         data-testid="open-template-variables"

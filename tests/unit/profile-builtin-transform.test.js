@@ -288,7 +288,7 @@ describe('ProfileForm orthogonal 3+1 mode editor & tri-state node parameter over
     expect(state.profile.customVisualRules.selectedRules).toEqual(['private', 'cn_services', 'non_cn']);
     expect(state.profile.templateConfig).toBe('https://example.com/custom.ini');
     expect(wrapper.find('[data-testid="profile-override-relay"]').exists()).toBe(true);
-    expect(wrapper.find('[data-testid="toggle-visual-customize"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="visual-customize-section"]').exists()).toBe(true);
 
     const relaySelect = wrapper.get('[data-testid="profile-override-relay"]');
     await relaySelect.find('button[role="combobox"]').trigger('click');

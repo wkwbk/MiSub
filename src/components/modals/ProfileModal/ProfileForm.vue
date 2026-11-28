@@ -445,9 +445,9 @@ const subscriptionOverridePreviewUrl = computed(() => {
 
           <!-- 节点前缀设置 (合并) -->
           <div class="sm:col-span-2 space-y-3 pt-3 border-t border-line">
-            <label class="block text-xs font-semibold text-fg-muted uppercase tracking-wider">{{
+            <h3 class="text-xs font-semibold uppercase tracking-wider text-fg">{{
               t('profileModal.nodeNameVisibility')
-            }}</label>
+            }}</h3>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <!-- 手动节点文本前缀 -->
               <Input

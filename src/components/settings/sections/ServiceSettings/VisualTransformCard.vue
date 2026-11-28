@@ -201,9 +201,14 @@ function handleCustomRuleJsonInput(event: Event) {
   <div ref="rootRef" class="space-y-5" data-testid="visual-rules-editor">
     <!-- 规则勾选网格 -->
     <div class="space-y-3">
-      <div>
-        <h4 class="text-xs font-semibold text-fg">{{ t('settings.visualRulesTitle') }}</h4>
-        <p class="mt-0.5 text-xs text-fg-muted">{{ t('settings.visualRulesGridHint') }}</p>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 class="text-xs font-semibold text-fg">{{ t('settings.visualRulesTitle') }}</h4>
+          <p class="mt-0.5 text-xs text-fg-muted">{{ t('settings.visualRulesGridHint') }}</p>
+        </div>
+        <div v-if="$slots['rules-actions']" class="shrink-0">
+          <slot name="rules-actions" />
+        </div>
       </div>
 
       <div class="grid grid-cols-2 gap-2 lg:grid-cols-3">

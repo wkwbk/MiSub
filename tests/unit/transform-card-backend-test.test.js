@@ -172,22 +172,18 @@ describe('TransformCard orthogonal 3-mode selector, unified flags, backend test 
     expect(optionTexts.some((txt) => /relay/i.test(txt))).toBe(false);
 
     const relayInfoTrigger = wrapper.get('[data-testid="relay-info-trigger"]');
-    expect(relayInfoTrigger.attributes('aria-expanded')).toBe('false');
-    await relayInfoTrigger.trigger('click');
-    await nextTick();
-    expect(relayInfoTrigger.attributes('aria-expanded')).toBe('true');
+    expect(relayInfoTrigger.attributes('aria-expanded')).toBeUndefined();
     const relayTooltip = wrapper.get('[data-testid="relay-info-tooltip"]');
-    expect(relayTooltip.classes()).toContain('opacity-100');
+    expect(relayTooltip.classes()).toContain('group-hover:opacity-100');
+    expect(relayTooltip.classes()).toContain('bottom-full');
     expect(relayTooltip.text()).toContain('relay entry group');
-    await relayInfoTrigger.trigger('click');
-    await nextTick();
-    expect(relayInfoTrigger.attributes('aria-expanded')).toBe('false');
 
     await wrapper.get('[data-testid="toggle-enable-relay"] input').setValue(true);
     await nextTick();
     expect(wrapperState.settings.enableRelay).toBe(true);
     expect(wrapperState.settings.smartPreset).toBe('minimal');
-    expect(wrapper.find('[data-testid="toggle-visual-customize"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="toggle-visual-customize"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="visual-customize-section"]').exists()).toBe(true);
   });
 
   it('handles rejected backend probe tests cleanly', async () => {
@@ -263,9 +259,6 @@ describe('TransformCard orthogonal 3-mode selector, unified flags, backend test 
         smartPreset: 'balanced',
       }),
     );
-
-    await wrapper.get('[data-testid="toggle-visual-customize"]').trigger('click');
-    await nextTick();
 
     await wrapper.get('[data-testid="add-custom-rule-btn"]').trigger('click');
     await nextTick();
