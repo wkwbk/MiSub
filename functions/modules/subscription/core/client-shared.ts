@@ -1,6 +1,5 @@
 import type {
   AdvancedBaseConfig,
-  ClashProxy,
   CustomVisualRulesConfig,
   NodeIR,
   NodeIRBatchParseOptions,
@@ -26,19 +25,15 @@ import { cleanControlChars } from './name-utils.js';
 import { sanitizeIniNodeName, quoteIniValue } from './name-utils-ini.js';
 import { DEFAULT_TEST_URL, POLICY_GROUP_ICONS, QURE_ICON_REPO } from './constants-shared.js';
 import {
-  DEFAULT_RELAY_GROUP,
   DEFAULT_SELECT_GROUP,
-  FINAL_FALLBACK_GROUP,
   pruneProxyGroups,
   RELAY_CHAIN_GROUP,
   RELAY_ENTRY_GROUP,
   type BuiltinRuleEntry,
-  type ClashRuleProviderDefinition,
-  type SingboxRuleSetDefinition,
 } from '../templates/builtin-rules-provider.js';
 import { buildVisualPolicyGroups, type VisualRulesOptions } from './visual-rules-builder.js';
 import { normalizeAdvancedBaseConfig, normalizeCustomVisualRules } from '@misub/core/domain/visual-rules-catalog.js';
-import type { SingboxDnsConfig, SubscriptionDnsPolicyEntry } from '../security/safe-dns.js';
+import type { SubscriptionDnsPolicyEntry } from '../security/safe-dns.js';
 import { cloneSnifferConfig } from './sniffing-config.js';
 import type { RegionGroupNode, RegionPolicyGroup } from './region-groups.js';
 import type { RegionOverrideRule, TemplateProxy, UnifiedTemplateModel } from '../templates/template-model.js';
