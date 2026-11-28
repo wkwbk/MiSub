@@ -1,15 +1,21 @@
-import type { ClashProxy, MisubItem } from '@misub/core/types.js';
-import { urlsToClashProxies } from '@misub/core/protocols/url-to-clash.js';
+import type { ClashProxy, MisubItem, NodeIR } from '@misub/core/types.js';
+import { parseUrlsToNodeIRs } from '@misub/core/ir';
 import { extractNodeRegion } from '@misub/core/node/geo-utils.js';
 import { setNodeName } from '@misub/core/operators/node-transformer.js';
 
 export interface ShadowrocketProxyLike {
   name?: string;
   type?: string;
+  protocol?: string;
   server?: string;
   uuid?: string;
   password?: string;
   username?: string;
+  auth?: {
+    uuid?: string;
+    password?: string;
+    username?: string;
+  };
   [key: string]: unknown;
 }
 
@@ -107,13 +113,18 @@ export function shadowrocketProxyNames(
   return names;
 }
 
-function identity(proxy: ShadowrocketProxyLike | ClashProxy | null | undefined): string {
+function identity(proxy: ShadowrocketProxyLike | NodeIR | ClashProxy | null | undefined): string {
   if (!proxy || !proxy.server) return '';
+  const auth =
+    'auth' in proxy && proxy.auth && typeof proxy.auth === 'object'
+      ? (proxy.auth as { uuid?: string; password?: string; username?: string })
+      : undefined;
+  const proto = 'protocol' in proxy && proxy.protocol ? proxy.protocol : proxy.type;
   return JSON.stringify([
-    String(proxy.type || '').toLowerCase(),
+    String(proto || '').toLowerCase(),
     String(proxy.server).toLowerCase(),
-    proxy.uuid || proxy.password || '',
-    proxy.username || '',
+    auth?.uuid || auth?.password || proxy.uuid || proxy.password || '',
+    auth?.username || proxy.username || '',
   ]);
 }
 
@@ -130,7 +141,7 @@ export function manualProxyKeys(sources: ShadowrocketSourceItem[] = []): string[
     .sort(
       (a, b) => Number(/洛杉矶|los\s*angeles/i.test(b.name || '')) - Number(/洛杉矶|los\s*angeles/i.test(a.name || '')),
     )
-    .flatMap((source) => urlsToClashProxies([source.url], { addFlagEmoji: false }).map(identity))
+    .flatMap((source) => parseUrlsToNodeIRs([source.url], { addFlagEmoji: false }).map(identity))
     .filter(Boolean);
 }
 
@@ -169,8 +180,8 @@ export function sortShadowrocketNodeList(
     .split(/\r?\n/)
     .filter((line) => line.trim())
     .map((line) => {
-      const proxy = urlsToClashProxies([line], { addFlagEmoji: false })[0];
-      return { ...(proxy || { name: '', type: 'unknown' }), line };
+      const ir = parseUrlsToNodeIRs([line], { addFlagEmoji: false })[0];
+      return { ...(ir || { name: '', protocol: 'unknown' }), type: ir?.protocol || 'unknown', line };
     });
   const ordered = sortShadowrocketProxies(entries, preferredKeys);
   const names = compactNames

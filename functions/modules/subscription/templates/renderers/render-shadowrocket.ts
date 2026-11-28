@@ -1,4 +1,5 @@
-import type { ClashProxy } from '@misub/core/types.js';
+import type { ClashProxy, NodeIR } from '@misub/core/types.js';
+import { ensureNodeIR } from '@misub/core/ir';
 import { pinRemoteRuleUrl } from '../builtin-rules-provider.js';
 import {
   normalizeUnifiedTemplateModel,
@@ -10,9 +11,10 @@ import {
 import { applyMihomoChainProxy } from '../../core/mihomo-chain-proxy.js';
 import { shadowrocketProxyNames, sortShadowrocketProxies } from '../../core/shadowrocket-order.js';
 import { formatShadowrocketRuleBundle, type ShadowrocketRuleBundleEntry } from '../../core/shadowrocket-rule-bundle.js';
-import { buildIniWireGuardSection, stripInternalProxyFields } from '../../core/client-shared.js';
+import { resolveModelNodeIRs } from '../../core/client-shared.js';
+import { buildShadowrocketProxyFromIR, renderShadowrocketProxy } from '../../core/exporters/shadowrocket-exporter.js';
 
-export type { ShadowrocketClashGroup, ShadowrocketClashSource };
+export { renderShadowrocketProxy, type ShadowrocketClashGroup, type ShadowrocketClashSource };
 
 export interface RenderShadowrocketOptions {
   managedConfigUrl?: string;
@@ -29,10 +31,6 @@ interface ParsedShadowrocketRule {
   value: string;
   policy: string;
   extras: string[];
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
 const YOUTUBE_API_HOSTS = new Set([
@@ -58,182 +56,6 @@ function scalar(value: unknown): string {
 function policyName(value: unknown): string {
   const name = scalar(value);
   return name || 'Untitled';
-}
-
-function appendCommonTls(parts: string[], proxy: ClashProxy, defaultTls = false): void {
-  const hasTls = Boolean(proxy.tls || defaultTls);
-  if (hasTls) parts.push('tls=true');
-  const peer = proxy.sni || proxy.servername;
-  if (peer) parts.push(`peer=${scalar(peer)}`);
-  if (proxy['skip-cert-verify'] === true || proxy.skipCertVerify === true) {
-    parts.push('allowInsecure=1');
-  }
-  const alpn = Array.isArray(proxy.alpn) ? proxy.alpn[0] : proxy.alpn;
-  if (alpn) parts.push(`alpn=${scalar(alpn)}`);
-  if (proxy['client-fingerprint']) {
-    parts.push(`fp=${scalar(proxy['client-fingerprint'])}`);
-  }
-}
-
-export function renderShadowrocketProxy(
-  proxy: ClashProxy | null | undefined,
-  displayName: string | undefined = proxy?.name,
-): { proxyLine: string; wireguardSection?: string } | null {
-  if (!proxy || !proxy.server || !proxy.port) return null;
-  const type = String(proxy.type || '').toLowerCase();
-  const server = scalar(proxy.server);
-  const port = Number(proxy.port);
-  if (!server || !Number.isInteger(port) || port < 1 || port > 65535) return null;
-
-  const name = policyName(displayName);
-  const parts: string[] = [];
-
-  if (type === 'ss' || type === 'shadowsocks') {
-    if (!proxy.cipher || !proxy.password) return null;
-    parts.push('ss', server, String(port), `method=${scalar(proxy.cipher)}`, `password=${proxy.password}`);
-    const opts = asRecord(proxy['plugin-opts']) || asRecord(proxy.pluginOpts) || {};
-    if (proxy.plugin === 'obfs-local' || opts.mode === 'http' || opts.mode === 'tls' || proxy.obfs) {
-      const mode = opts.mode || proxy.obfs;
-      if (mode) parts.push(`obfs=${scalar(mode)}`);
-      const host = opts.host || proxy['obfs-host'];
-      if (host) parts.push(`obfs-host=${scalar(host)}`);
-      const uri = opts.uri || proxy['obfs-uri'];
-      if (uri) parts.push(`obfs-uri=${scalar(uri)}`);
-    } else if (proxy.plugin === 'v2ray-plugin' || opts.mode === 'websocket') {
-      parts.push('obfs=websocket');
-      if (opts.path) parts.push(`obfs-uri=${scalar(opts.path)}`);
-      if (opts.host) parts.push(`obfs-host=${scalar(opts.host)}`);
-      if (opts.tls || opts.mode === 'websocket-tls') parts.push('tls=true');
-    }
-  } else if (type === 'ssr') {
-    parts.push(
-      'ssr',
-      server,
-      String(port),
-      `protocol=${scalar(proxy.protocol || 'origin')}`,
-      `method=${scalar(proxy.cipher || 'aes-256-cfb')}`,
-      `obfs=${scalar(proxy.obfs || 'plain')}`,
-      `password=${proxy.password || ''}`,
-    );
-    if (proxy['protocol-param']) parts.push(`protocol-param=${scalar(proxy['protocol-param'])}`);
-    if (proxy['obfs-param']) parts.push(`obfs-param=${scalar(proxy['obfs-param'])}`);
-  } else if (type === 'vmess') {
-    if (!proxy.uuid) return null;
-    parts.push(
-      'vmess',
-      server,
-      String(port),
-      `method=${scalar(proxy.cipher || 'auto')}`,
-      `password=${proxy.uuid}`,
-      `alterId=${Number(proxy.alterId) || 0}`,
-    );
-    appendCommonTls(parts, proxy, false);
-    const network = proxy.network || 'tcp';
-    if (network === 'ws') {
-      const ws = asRecord(proxy['ws-opts']) || asRecord(proxy.wsOpts) || {};
-      const wsHeaders = asRecord(ws.headers);
-      parts.push('obfs=websocket', `obfs-uri=${scalar(ws.path || '/')}`);
-      if (wsHeaders?.Host) parts.push(`obfs-host=${scalar(wsHeaders.Host)}`);
-    } else if (network === 'grpc') {
-      const grpc = asRecord(proxy['grpc-opts']) || asRecord(proxy.grpcOpts) || {};
-      parts.push('obfs=grpc', `obfs-uri=${scalar(grpc['grpc-service-name'] || '')}`);
-    }
-  } else if (type === 'vless') {
-    if (!proxy.uuid) return null;
-    parts.push('vless', server, String(port), `password=${proxy.uuid}`);
-    appendCommonTls(parts, proxy, false);
-    if (proxy.flow === 'xtls-rprx-vision') {
-      parts.push('xtls=2');
-    }
-    const reality = asRecord(proxy['reality-opts']);
-    if (reality && reality['public-key']) {
-      parts.push(`pbk=${scalar(reality['public-key'])}`);
-      if (reality['short-id']) parts.push(`sid=${scalar(reality['short-id'])}`);
-      if (reality['spider-x']) parts.push(`spx=${scalar(reality['spider-x'])}`);
-    }
-    const network = proxy.network || 'tcp';
-    if (network === 'ws') {
-      const ws = asRecord(proxy['ws-opts']) || asRecord(proxy.wsOpts) || {};
-      const wsHeaders = asRecord(ws.headers);
-      parts.push('obfs=websocket', `obfs-uri=${scalar(ws.path || '/')}`);
-      if (wsHeaders?.Host) parts.push(`obfs-host=${scalar(wsHeaders.Host)}`);
-    } else if (network === 'grpc') {
-      const grpc = asRecord(proxy['grpc-opts']) || asRecord(proxy.grpcOpts) || {};
-      parts.push('obfs=grpc', `obfs-uri=${scalar(grpc['grpc-service-name'] || '')}`);
-    }
-  } else if (type === 'trojan') {
-    if (!proxy.password) return null;
-    parts.push('trojan', server, String(port), `password=${proxy.password}`);
-    appendCommonTls(parts, proxy, true);
-    const network = proxy.network || 'tcp';
-    if (network === 'ws') {
-      const ws = asRecord(proxy['ws-opts']) || asRecord(proxy.wsOpts) || {};
-      const wsHeaders = asRecord(ws.headers);
-      parts.push('obfs=websocket', `obfs-uri=${scalar(ws.path || '/')}`);
-      if (wsHeaders?.Host) parts.push(`obfs-host=${scalar(wsHeaders.Host)}`);
-    } else if (network === 'grpc') {
-      const grpc = asRecord(proxy['grpc-opts']) || asRecord(proxy.grpcOpts) || {};
-      parts.push('obfs=grpc', `obfs-uri=${scalar(grpc['grpc-service-name'] || '')}`);
-    }
-  } else if (type === 'hysteria2' || type === 'hy2') {
-    parts.push('hysteria2', server, String(port), `password=${proxy.password || ''}`);
-    appendCommonTls(parts, proxy, true);
-    if (String(proxy.obfs || '').toLowerCase() === 'salamander' && proxy['obfs-password']) {
-      parts.push(`obfs=salamander`, `obfs-password=${proxy['obfs-password']}`);
-    }
-    if (proxy.ports || proxy['port-hopping']) {
-      parts.push(`mport=${scalar(proxy.ports || proxy['port-hopping'])}`);
-    }
-    if (proxy.down) parts.push(`download-bandwidth=${scalar(proxy.down)}`);
-  } else if (type === 'tuic') {
-    parts.push('tuic', server, String(port));
-    if (proxy.uuid) {
-      parts.push(`uuid=${proxy.uuid}`);
-      if (proxy.password) parts.push(`password=${proxy.password}`);
-    } else if (proxy.token) {
-      parts.push(`token=${proxy.token}`);
-    } else if (proxy.password) {
-      parts.push(`password=${proxy.password}`);
-    }
-    appendCommonTls(parts, proxy, true);
-    if (proxy['congestion-controller'] || proxy['congestion-control']) {
-      parts.push(`congestion-controller=${scalar(proxy['congestion-controller'] || proxy['congestion-control'])}`);
-    }
-  } else if (type === 'anytls') {
-    parts.push('anytls', server, String(port), `password=${proxy.password || ''}`);
-    appendCommonTls(parts, proxy, true);
-  } else if (type === 'http' || type === 'https' || type === 'socks5' || type === 'socks5-tls') {
-    const scheme = type === 'http' && proxy.tls ? 'https' : type === 'socks5' && proxy.tls ? 'socks5-tls' : type;
-    parts.push(scheme, server, String(port));
-    if (proxy.username || proxy.password) {
-      parts.push(scalar(proxy.username || ''), String(proxy.password || ''));
-    }
-    if ((scheme === 'https' || scheme === 'socks5-tls') && (proxy['skip-cert-verify'] || proxy.skipCertVerify)) {
-      parts.push('skip-common-name-verify=true');
-    }
-  } else if (type === 'wireguard') {
-    const sectionName = `WG_${name.replace(/[^a-zA-Z0-9_\u4e00-\u9fa5]/g, '_')}`;
-    return {
-      proxyLine: `${name} = wireguard, section-name=${sectionName}`,
-      wireguardSection: buildIniWireGuardSection(proxy, {
-        name,
-        sectionName,
-        defaultDns: '8.8.8.8, 1.1.1.1',
-        defaultAllowedIps: '0.0.0.0/0, ::/0',
-        quoteSingleAllowedIp: true,
-        includeClientId: false,
-      }),
-    };
-  } else {
-    return null;
-  }
-
-  if (proxy.tfo !== undefined) parts.push(`tfo=${proxy.tfo ? 1 : 0}`);
-  if (!['http', 'https', 'socks5', 'socks5-tls'].includes(type) && proxy.udp !== undefined) {
-    parts.push(`udp=${proxy.udp ? 1 : 0}`);
-  }
-
-  return { proxyLine: `${name} = ${parts.join(', ')}` };
 }
 
 function parseRuleString(rawRule: TemplateRule): ParsedShadowrocketRule | null {
@@ -317,14 +139,15 @@ export function renderShadowrocketConfigFromClash(
   const ruleProviders = source['rule-providers'] || {};
 
   const parsedRules = rawRules.map(parseRuleString).filter((item): item is ParsedShadowrocketRule => Boolean(item));
-  const sortedProxies = sortShadowrocketProxies(rawProxies, preferredProxyKeys);
+  const nodeIRs = rawProxies.map((proxy) => ensureNodeIR(proxy)).filter((ir): ir is NodeIR => ir !== null);
+  const sortedProxies = sortShadowrocketProxies(nodeIRs, preferredProxyKeys);
 
   // 为每条代理生成安全且唯一的 Shadowrocket 名称（建立原名 -> 输出名映射）
   const groupNames = rawGroups.map((group) => group?.name).filter((name): name is string => Boolean(name));
   const targetProxyNames = shadowrocketProxyNames(sortedProxies, groupNames, { compact: compactNames });
   const aliases = new Map<string, string>();
-  sortedProxies.forEach((proxy, index) => {
-    if (proxy?.name) aliases.set(proxy.name, targetProxyNames[index]);
+  sortedProxies.forEach((ir, index) => {
+    if (ir?.name) aliases.set(ir.name, targetProxyNames[index]);
   });
 
   const occupied = new Set([...targetProxyNames, ...groupNames]);
@@ -354,13 +177,13 @@ export function renderShadowrocketConfigFromClash(
   const wireguardSections: string[] = [];
   const validOriginalProxyNames = new Set<string>();
 
-  sortedProxies.forEach((proxy, index) => {
+  sortedProxies.forEach((ir, index) => {
     const outName = targetProxyNames[index];
-    const rendered = renderShadowrocketProxy(proxy, outName);
+    const rendered = buildShadowrocketProxyFromIR(ir, outName);
     if (!rendered) return;
     proxyLines.push(rendered.proxyLine);
     if (rendered.wireguardSection) wireguardSections.push(rendered.wireguardSection);
-    if (proxy?.name) validOriginalProxyNames.add(proxy.name);
+    if (ir?.name) validOriginalProxyNames.add(ir.name);
   });
 
   const primaryDnsGroup =
@@ -565,8 +388,9 @@ export function renderShadowrocketFromTemplateModel(
     };
   });
 
+  const modelNodeIRs = resolveModelNodeIRs(normalizedModel, options);
   const clashLikeConfig: ShadowrocketClashSource = {
-    proxies: stripInternalProxyFields(normalizedModel.proxies || []) as ClashProxy[],
+    proxies: modelNodeIRs as unknown as ClashProxy[],
     'proxy-groups': (normalizedModel.groups || [])
       .filter(
         (group) =>

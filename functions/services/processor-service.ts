@@ -1,4 +1,5 @@
-import type { ClashProxy, SettingsConfig } from '@misub/core/types.js';
+import type { SettingsConfig } from '@misub/core/types.js';
+import { parseUrlsToNodeIRs } from '@misub/core/ir';
 import type { BoundRequestContext, StorageAdapter } from '../types.js';
 import type { ClashChainConfig } from '../modules/subscription/core/mihomo-chain-proxy.js';
 import type { ChainProxyConfig, TemplateProxy } from '../modules/subscription/templates/template-model.js';
@@ -20,7 +21,6 @@ import { fetchTransformTemplate } from '../modules/subscription/cache/transform-
 import { resolveRuleTemplateSource } from '../modules/handlers/rule-template-handler.js';
 import { base64EncodeUtf8 } from '../modules/utils.js';
 import * as yaml from 'js-yaml';
-import { urlsToClashProxies } from '@misub/core/protocols/url-to-clash.js';
 import { resolveSafeDnsConfig } from '../modules/subscription/security/safe-dns.js';
 import { applyMihomoChainProxyToClashConfig } from '../modules/subscription/core/mihomo-chain-proxy.js';
 
@@ -165,14 +165,14 @@ function renderClashYamlProfileTemplate(
     .split(/\r?\n+/)
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith('#'));
-  const rawProxies = urlsToClashProxies(nodeUrls, options);
-  deduplicateProxyNames(rawProxies);
+  const nodeIRs = parseUrlsToNodeIRs(nodeUrls, options);
+  deduplicateProxyNames(nodeIRs);
 
   const multiSocksListeners = options.multiSocks?.enabled
-    ? buildMihomoSocksListeners(buildMultiSocksBindings(rawProxies, options.multiSocks))
+    ? buildMihomoSocksListeners(buildMultiSocksBindings(nodeIRs, options.multiSocks))
     : [];
   const proxies = sanitizeClashProxiesForOutput(
-    rawProxies as Array<ClashProxy & Record<string, unknown>>,
+    nodeIRs as Array<Record<string, unknown>>,
   ) as unknown as TemplateProxy[];
 
   const chainConfigs = normalizeYamlChainConfigs(config);

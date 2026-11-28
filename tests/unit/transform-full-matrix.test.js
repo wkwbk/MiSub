@@ -214,6 +214,10 @@ describe('Full Matrix: All Protocols x All Routing Modes x All Parameters x All 
         );
         // 所有协议节点均应被解析
         expect(clash.proxies.length).toBeGreaterThanOrEqual(16);
+        const clashWg = clash.proxies.find((p) => p.type === 'wireguard');
+        expect(clashWg).toBeTruthy();
+        expect(typeof clashWg.ip).toBe('string');
+        expect(clashWg.ip).toBe('10.0.0.2');
         const nonCnClash = clash['proxy-groups'].find((g) => g.name === '🌍 非中国');
         expect(nonCnClash?.proxies[0]).toBe(enableRelay ? '🌍 总出口' : '🚀 节点选择');
         expect(nonCnClash?.proxies).toEqual(expect.arrayContaining(['♻️ 自动选择', '🔯 故障转移', '👋 手动切换']));
@@ -230,6 +234,9 @@ describe('Full Matrix: All Protocols x All Routing Modes x All Parameters x All 
           }),
         );
         expect(singbox.outbounds.filter((o) => o.server).length).toBeGreaterThanOrEqual(16);
+        const singboxWg = singbox.outbounds.find((o) => o.type === 'wireguard');
+        expect(singboxWg).toBeTruthy();
+        expect(singboxWg.local_address).toEqual(['10.0.0.2/32']);
         const nonCnSingbox = singbox.outbounds.find((o) => o.tag === '🌍 非中国');
         expect(nonCnSingbox?.default).toBe(enableRelay ? '🌍 总出口' : '🚀 节点选择');
         expect(nonCnSingbox?.outbounds[0]).toBe(enableRelay ? '🌍 总出口' : '🚀 节点选择');

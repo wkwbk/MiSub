@@ -6,7 +6,7 @@ import {
   type UnifiedTemplateModelInput,
 } from '../template-model.js';
 import { pinRemoteRuleUrl } from '../builtin-rules-provider.js';
-import { buildQuanxProxyLine, filterAutoGroupMembers, resolveModelProxies } from '../../core/client-shared.js';
+import { buildQuanxProxyLineFromIR, filterAutoGroupMembers, resolveModelNodeIRs } from '../../core/client-shared.js';
 
 export interface RenderQuanxOptions {
   nodeList?: string;
@@ -45,7 +45,7 @@ export function renderQuanxFromTemplateModel(
 ): string {
   const { isChinaClient = false } = options;
   const normalizedModel = normalizeUnifiedTemplateModel(model);
-  const proxies = resolveModelProxies(normalizedModel, options);
+  const nodeIRs = resolveModelNodeIRs(normalizedModel, options);
 
   const remoteRules = normalizedModel.rules.filter(
     (r): r is TemplateRuleObject =>
@@ -75,7 +75,7 @@ export function renderQuanxFromTemplateModel(
     'doh-server = https://223.5.5.5/dns-query',
     '',
     '[server_local]',
-    ...proxies.map((proxy) => buildQuanxProxyLine(proxy)).filter((line): line is string => Boolean(line)),
+    ...nodeIRs.map((ir) => buildQuanxProxyLineFromIR(ir)).filter((line): line is string => Boolean(line)),
     '',
     '[policy]',
     ...normalizedModel.groups

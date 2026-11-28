@@ -10,6 +10,7 @@
  * 渲染层在所有客户端调用；仅 Mihomo/Meta 生成 dialer-proxy，其他客户端保留普通策略组。
  */
 
+import { isNodeIR } from '@misub/core/ir';
 import type {
   ChainProxyConfig,
   TemplateGroup,
@@ -127,6 +128,9 @@ export function applyMihomoChainProxy<T extends UnifiedTemplateModel | ChainProx
       }
       usedNames.add(name);
       reservedNames.add(name);
+      if (isNodeIR(proxy)) {
+        return { ...proxy, name, dialerProxy: entryName };
+      }
       return { ...proxy, name, 'dialer-proxy': entryName };
     });
 

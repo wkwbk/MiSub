@@ -1,4 +1,4 @@
-import type { ClashProxy } from '@misub/core/types.js';
+import type { ClashProxy, NodeIR } from '@misub/core/types.js';
 
 interface TemplateMeta {
   name: string;
@@ -8,10 +8,15 @@ interface TemplateMeta {
   isMeta: boolean;
 }
 
-export type TemplateProxy = ClashProxy & {
-  tag?: string;
-  'dialer-proxy'?: string;
-};
+export type TemplateProxy =
+  | (NodeIR & {
+      tag?: string;
+      'dialer-proxy'?: string;
+    })
+  | (ClashProxy & {
+      tag?: string;
+      'dialer-proxy'?: string;
+    });
 
 export interface TemplateGroup {
   name: string;

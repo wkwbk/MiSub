@@ -1,9 +1,9 @@
 /**
- * 内置 Sing-Box 配置生成器
- * 将节点 URL 列表转换为基础可用的 sing-box JSON 配置。
+ * 内置 Sing-Box 配置生成器（基于标准 NodeIR 流水线）
+ * 将节点 URL 解析为 NodeIR 后直接导出为 sing-box JSON 配置。
  */
 
-import { urlsToClashProxies } from '@misub/core/protocols/url-to-clash.js';
+import { parseUrlsToNodeIRs } from '@misub/core/ir';
 import { getUniqueName } from '../../core/name-utils.js';
 import {
   FINAL_FALLBACK_GROUP,
@@ -19,7 +19,7 @@ import {
 } from '../../core/visual-rules-builder.js';
 import {
   buildSingboxConfigEnvelope,
-  buildSingboxOutbound,
+  buildSingboxOutboundFromIR,
   DEFAULT_TEST_URL,
   materializeRelayChainNodes,
   parseNodeUrlLines,
@@ -45,16 +45,13 @@ export function generateBuiltinSingboxConfig(nodeList: string, options: BuiltinG
   const usedNames = new Map<string, number>();
   const nodeEntries: Array<{ tag: string; outbound: SingboxOutbound }> = [];
 
-  const proxies = urlsToClashProxies(nodeUrls, options);
+  const nodeIRs = parseUrlsToNodeIRs(nodeUrls, options);
 
-  // 应用 UDP 开关
-  // (已在 urlsToClashProxies 中全局处理)
+  for (const ir of nodeIRs) {
+    const baseName = sanitizeName(ir.name);
+    const uniqueName = getUniqueName(baseName, usedNames);
 
-  for (const clashProxy of proxies) {
-    const baseName = sanitizeName(clashProxy.name);
-    clashProxy.name = getUniqueName(baseName, usedNames);
-
-    const outbound = buildSingboxOutbound(clashProxy);
+    const outbound = buildSingboxOutboundFromIR({ ...ir, name: uniqueName });
     if (outbound) {
       outbounds.push(outbound);
       nodeEntries.push({ tag: outbound.tag, outbound });
@@ -86,15 +83,14 @@ export function generateBuiltinSingboxConfig(nodeList: string, options: BuiltinG
     proxyGroups = relay.proxyGroups;
   }
 
-  // 将抽象分组转换为 Sing-Box Outbounds
   const groupOutbounds = proxyGroups.map((group) => {
     let type = 'selector';
     if (group.type === 'url-test') type = 'urltest';
-    if (group.type === 'fallback') type = 'urltest'; // Sing-Box 暂时映射为 urltest
+    if (group.type === 'fallback') type = 'urltest';
 
     return {
       tag: group.name,
-      type: type,
+      type,
       outbounds: group.proxies,
       ...(type === 'selector' && group.proxies.length > 0 ? { default: group.proxies[0] } : {}),
       ...(type === 'urltest'

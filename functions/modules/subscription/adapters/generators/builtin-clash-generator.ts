@@ -1,11 +1,11 @@
 /**
- * 内置 Clash 配置生成器
- * 不依赖外部 subconverter，直接将节点 URL 转换为完整 Clash 配置
- * 支持 dialer-proxy、reality-opts 等特殊参数
+ * 内置 Clash / Mihomo 配置生成器（基于标准 NodeIR 流水线）
+ * 不依赖外部 subconverter，直接将节点 URL 解析为 NodeIR 后导出为合法 Clash/Mihomo 配置
  */
 
-import { urlsToClashProxies } from '@misub/core/protocols/url-to-clash.js';
+import { nodeIRToClashProxy, parseUrlsToNodeIRs } from '@misub/core/ir';
 import { buildMihomoSocksListeners, buildMultiSocksBindings } from '@misub/core/domain/multi-socks.js';
+import type { NodeIR } from '@misub/core/types.js';
 import { cleanControlChars } from '../../core/name-utils.js';
 import { isMetaCore } from '../../core/user-agent-utils.js';
 import { DNS_PROXY_GROUP, resolveSafeDnsConfig } from '../../security/safe-dns.js';
@@ -19,7 +19,6 @@ import {
   parseNodeUrlLines,
   resolveBuiltinPolicyGroups,
   sanitizeClashProxiesForOutput,
-  stripInternalProxyFields,
   type BuiltinGeneratorOptions,
 } from '../../core/client-shared.js';
 import {
@@ -31,6 +30,17 @@ import {
 import type { RegionPolicyGroup } from '../../core/region-groups.js';
 import { applyClashBaseConfigOverride, buildVisualRulesAndProviders } from '../../core/visual-rules-builder.js';
 import * as yaml from 'js-yaml';
+
+const CLASH_UNSUPPORTED_URL_PREFIXES = ['naive+https://', 'naive+quic://', 'naive+http://', 'hysteria://'];
+
+function parseClashNodeIRs(nodeList: string, options: BuiltinGeneratorOptions = {}): NodeIR[] {
+  const nodeUrls = parseNodeUrlLines(nodeList).filter(
+    (url) => !CLASH_UNSUPPORTED_URL_PREFIXES.some((prefix) => url.toLowerCase().startsWith(prefix)),
+  );
+  const irs = deepCleanControlChars(parseUrlsToNodeIRs(nodeUrls, options));
+  deduplicateProxyNames(irs);
+  return irs;
+}
 
 /**
  * 递归清理对象中所有字符串的控制字符
@@ -59,8 +69,6 @@ function deepCleanControlChars<T>(obj: T): T {
 
 /**
  * 将内部策略组规范化为标准 Clash/Mihomo 顶层字段。
- * 内置策略组工厂使用 `options: { url, interval, tolerance }` 作为跨内核中间结构，
- * 输出到 Clash YAML 时必须拍平到顶层，且为 url-test / fallback 补齐默认测速参数。
  */
 function normalizeClashProxyGroups(proxyGroups: RegionPolicyGroup[]): Array<Record<string, unknown>> {
   return proxyGroups.map((group) => {
@@ -93,21 +101,20 @@ export function generateBuiltinClashConfig(nodeList: string, options: BuiltinGen
   const { userAgent = '', hiddifyCompatible = false } = options;
   const enableMihomoSyntax = Boolean(options.isMeta) || isMetaCore(userAgent, options.searchParams);
   const isHiddifyClient = hiddifyCompatible || /hiddify/i.test(userAgent || '');
-  // Stash 通过 #SUBSCRIBED <url> 注释行识别订阅地址以支持自动更新
   const isStashClient = /stash/i.test(userAgent || '');
   const isLegacyClashClient = /clashforwindows|clash[-.]for[-.]windows|\bcfw\b|clashx(?!\.meta)/i.test(userAgent || '');
   const preferMrsRules =
     options.preferMrsRules !== undefined ? Boolean(options.preferMrsRules) : !isStashClient && !isLegacyClashClient;
 
-  const nodeUrls = parseNodeUrlLines(nodeList);
-  const proxies = deepCleanControlChars(urlsToClashProxies(nodeUrls, options));
-  deduplicateProxyNames(proxies);
+  const nodeIRs = parseClashNodeIRs(nodeList, options);
+  const proxies = nodeIRs
+    .map((ir) => nodeIRToClashProxy(ir))
+    .filter((proxy): proxy is NonNullable<typeof proxy> => proxy !== null);
 
   if (proxies.length === 0) {
     return '# No valid proxies found\nproxies: []\n';
   }
 
-  // 生成 YAML
   try {
     const {
       smartPreset,
@@ -115,7 +122,7 @@ export function generateBuiltinClashConfig(nodeList: string, options: BuiltinGen
       customVisualRules,
       advancedBaseConfig,
       proxyGroups: resolvedGroups,
-    } = resolveBuiltinPolicyGroups(proxies, options);
+    } = resolveBuiltinPolicyGroups(nodeIRs, options);
 
     const clashApiFields: Record<string, unknown> = advancedBaseConfig?.enableClashApi
       ? {
@@ -130,7 +137,7 @@ export function generateBuiltinClashConfig(nodeList: string, options: BuiltinGen
         };
 
     if (options.multiSocks?.enabled && options.multiSocks.lite && !isHiddifyClient) {
-      const bindings = buildMultiSocksBindings(proxies, options.multiSocks);
+      const bindings = buildMultiSocksBindings(nodeIRs, options.multiSocks);
       const listeners = buildMihomoSocksListeners(bindings);
       const liteConfig = buildLiteMultiSocksClashConfig({
         proxies,
@@ -151,8 +158,6 @@ export function generateBuiltinClashConfig(nodeList: string, options: BuiltinGen
     let clashRules: string[];
 
     if (isHiddifyClient) {
-      // Hiddify 4.x 的 Clash 转 sing-box 解析对 rule-providers 兼容性较差，
-      // 自动识别为 Hiddify 时降级为纯 MATCH 规则，避免导入时报 unable to determine config format。
       ruleProviders = {};
       clashRules = [`MATCH,${isRelay ? DEFAULT_RELAY_GROUP : DEFAULT_SELECT_GROUP}`];
     } else {
@@ -167,7 +172,7 @@ export function generateBuiltinClashConfig(nodeList: string, options: BuiltinGen
       clashRules = visualOutput.rules.filter((r): r is string => typeof r === 'string');
     }
 
-    let publicProxies: Array<Record<string, unknown>> = sanitizeClashProxiesForOutput(proxies);
+    let publicProxies: Array<Record<string, unknown>> = sanitizeClashProxiesForOutput(nodeIRs);
     if (isRelay && enableMihomoSyntax) {
       const relayGroup = proxyGroups.find((group) => group.name === RELAY_CHAIN_GROUP);
       if (relayGroup) {
@@ -176,7 +181,7 @@ export function generateBuiltinClashConfig(nodeList: string, options: BuiltinGen
           linkKey: 'dialer-proxy',
           publicItems: publicProxies,
           proxyGroups,
-          allProxiesForPrune: proxies,
+          allProxiesForPrune: nodeIRs,
         });
         publicProxies = relayConfig.items;
         proxyGroups = relayConfig.proxyGroups;
@@ -190,7 +195,6 @@ export function generateBuiltinClashConfig(nodeList: string, options: BuiltinGen
       }
     }
 
-    // 基础配置：安全默认值，不再依赖外部配置覆盖即可避免 DNS 递归。
     const dnsConfig = resolveSafeDnsConfig(options.customDnsOverride || '', {
       mode: options.dnsMode,
       proxyGroup: DNS_PROXY_GROUP,
@@ -206,7 +210,6 @@ export function generateBuiltinClashConfig(nodeList: string, options: BuiltinGen
       managedConfigUrl: options.managedConfigUrl,
       extraTopLevel: {
         ...clashApiFields,
-        // GEO 数据库改走 jsDelivr 镜像，避免默认 GitHub 地址在大陆不可达时 GEOIP,CN,DIRECT 静默失效
         'geox-url': { ...GEOX_URLS },
       },
     });
@@ -216,7 +219,7 @@ export function generateBuiltinClashConfig(nodeList: string, options: BuiltinGen
     }
 
     if (options.multiSocks?.enabled) {
-      const bindings = buildMultiSocksBindings(proxies, options.multiSocks);
+      const bindings = buildMultiSocksBindings(nodeIRs, options.multiSocks);
       const listeners = buildMihomoSocksListeners(bindings);
       if (listeners.length > 0) {
         config.listeners = listeners;
@@ -229,17 +232,14 @@ export function generateBuiltinClashConfig(nodeList: string, options: BuiltinGen
 
     let yamlStr = yaml.dump(config, CLASH_YAML_DUMP_OPTIONS);
 
-    // Stash 首行输出 #SUBSCRIBED <订阅 URL> 以启用订阅自动更新
     if (isStashClient && options.managedConfigUrl && String(options.managedConfigUrl).trim()) {
       yamlStr = `#SUBSCRIBED ${options.managedConfigUrl}\n${yamlStr}`;
     }
 
-    // 最终清理，确保输出没有控制字符
     return cleanControlChars(yamlStr);
   } catch (e) {
     console.error('[BuiltinClash] Generation failed:', e);
-    // Fallback: 至少返回包含节点的有效 YAML 结构，而不是传回会导致 Clash 报错的 Base64
-    const fallbackProxies = Array.isArray(proxies) ? stripInternalProxyFields(proxies) : [];
+    const fallbackProxies = sanitizeClashProxiesForOutput(nodeIRs);
     const selectGroup = options.enableRelay ? DEFAULT_RELAY_GROUP : DEFAULT_SELECT_GROUP;
     const fallbackYaml =
       `proxies:\n${fallbackProxies.map((p) => `  - ${JSON.stringify(p)}`).join('\n')}\n` +
@@ -253,11 +253,10 @@ export function generateBuiltinClashConfig(nodeList: string, options: BuiltinGen
  * 仅生成代理列表（不包含完整配置）
  */
 export function generateProxiesOnly(nodeList: string): string {
-  const proxies = deepCleanControlChars(urlsToClashProxies(parseNodeUrlLines(nodeList)));
-  deduplicateProxyNames(proxies);
+  const nodeIRs = parseClashNodeIRs(nodeList);
 
   try {
-    const publicProxies = stripInternalProxyFields(proxies);
+    const publicProxies = sanitizeClashProxiesForOutput(nodeIRs);
     const yamlStr = yaml.dump(
       { proxies: publicProxies },
       {
@@ -269,7 +268,7 @@ export function generateProxiesOnly(nodeList: string): string {
 
     return cleanControlChars(yamlStr);
   } catch {
-    const fallbackProxies = Array.isArray(proxies) ? stripInternalProxyFields(proxies) : [];
+    const fallbackProxies = sanitizeClashProxiesForOutput(nodeIRs);
     return `proxies:\n${fallbackProxies.map((p) => `  - ${JSON.stringify(p)}`).join('\n')}\n`;
   }
 }

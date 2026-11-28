@@ -6,6 +6,7 @@ import {
 } from '@misub/core/domain/multi-socks.js';
 import {
   normalizeUnifiedTemplateModel,
+  type TemplateProxy,
   type TemplateRule,
   type TemplateRuleObject,
   type UnifiedTemplateModelInput,
@@ -18,6 +19,7 @@ import {
   CLASH_YAML_DUMP_OPTIONS,
   createBaseClashConfig,
   filterAutoGroupMembers,
+  resolveModelNodeIRs,
   sanitizeClashProxiesForOutput,
 } from '../../core/client-shared.js';
 
@@ -234,14 +236,18 @@ export function renderClashFromTemplateModel(
     };
   });
 
+  const modelProxies: TemplateProxy[] = normalizedModel.proxies?.length
+    ? normalizedModel.proxies
+    : resolveModelNodeIRs(normalizedModel, options);
+
   const multiSocksListeners = options.multiSocks?.enabled
-    ? buildMihomoSocksListeners(buildMultiSocksBindings(normalizedModel.proxies || [], options.multiSocks))
+    ? buildMihomoSocksListeners(buildMultiSocksBindings(modelProxies, options.multiSocks))
     : [];
 
   if (options.multiSocks?.enabled && options.multiSocks.lite) {
     return yaml.dump(
       buildLiteMultiSocksClashConfig({
-        proxies: normalizedModel.proxies || [],
+        proxies: modelProxies as Array<Record<string, unknown>>,
         listeners: multiSocksListeners,
         listen: options.multiSocks.listen,
         managedConfigUrl: normalizedModel.settings.managedConfigUrl || '',
@@ -255,7 +261,7 @@ export function renderClashFromTemplateModel(
       mode: normalizedModel.settings?.dnsMode,
       proxyGroup: DNS_PROXY_GROUP,
     }),
-    proxies: sanitizeClashProxiesForOutput(normalizedModel.proxies || []),
+    proxies: sanitizeClashProxiesForOutput(modelProxies as Array<Record<string, unknown>>),
     proxyGroups: normalizedModel.groups
       .filter(
         (group) =>

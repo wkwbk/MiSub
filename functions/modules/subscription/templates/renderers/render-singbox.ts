@@ -16,10 +16,10 @@ import {
 import { SINGBOX_SNIFF_RULE } from '../../core/sniffing-config.js';
 import {
   buildSingboxConfigEnvelope,
-  buildSingboxOutbound,
+  buildSingboxOutboundFromIR,
   DEFAULT_TEST_URL,
   filterAutoGroupMembers,
-  resolveModelProxies,
+  resolveModelNodeIRs,
 } from '../../core/client-shared.js';
 
 export interface RenderSingboxOptions {
@@ -352,16 +352,15 @@ export function renderSingboxFromTemplateModel(
   options: RenderSingboxOptions = {},
 ): string {
   const normalizedModel = normalizeUnifiedTemplateModel(model);
-  const proxies = resolveModelProxies(normalizedModel, options);
+  const nodeIRs = resolveModelNodeIRs(normalizedModel, options);
   const proxyOutbounds: Array<Record<string, unknown>> = [];
   const skippedProxyTags = new Set<string>();
-  for (const proxy of proxies) {
-    const outbound = buildSingboxOutbound(proxy);
+  for (const ir of nodeIRs) {
+    const outbound = buildSingboxOutboundFromIR(ir);
     if (outbound) {
       proxyOutbounds.push(outbound);
-    } else if (proxy && typeof proxy === 'object') {
-      const rawTag = proxy.name || (proxy as { tag?: unknown }).tag;
-      if (rawTag) skippedProxyTags.add(sanitizeTag(rawTag));
+    } else if (ir.name) {
+      skippedProxyTags.add(sanitizeTag(ir.name));
     }
   }
   for (const outbound of proxyOutbounds) {

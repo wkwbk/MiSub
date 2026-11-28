@@ -84,4 +84,27 @@ describe('parseNodeDetail', () => {
     expect(detail.sections).toEqual([]);
     expect(detail.rawUrl).toBe('');
   });
+
+  it('renders valid Mihomo YAML for WireGuard (string ip/ipv6, pre-shared-key) and omits invalid fp=unsafe', async () => {
+    const { formatNodeDetailYaml } = await import('../../src/utils/node-detail.js');
+    const wgUrl =
+      'wireguard://privKey=@8.6.112.175:903?publickey=pubKey=&address=172.16.0.2/32,fd00::2/128&presharedkey=psk123&mtu=1280#WG-Preview';
+    const wgDetail = parseNodeDetail({ name: 'WG-Preview', url: wgUrl });
+    expect(wgDetail.parsed).toBe(true);
+    expect(wgDetail.formattedYaml).toContain('ip: 172.16.0.2');
+    expect(wgDetail.formattedYaml).toContain('ipv6: "fd00::2"');
+    expect(wgDetail.formattedYaml).toContain('pre-shared-key: psk123');
+    expect(wgDetail.formattedYaml).not.toContain('preshared-key:');
+    expect(wgDetail.formattedYaml).not.toContain('- 172.16.0.2/32');
+
+    const fullYaml = await formatNodeDetailYaml(JSON.parse(wgDetail.formattedJson));
+    expect(fullYaml).toContain('ip: 172.16.0.2');
+    expect(fullYaml).not.toContain('- 172.16.0.2/32');
+
+    const unsafeUrl =
+      'vless://11111111-2222-3333-4444-555555555555@172.64.149.88:443?type=ws&security=tls&sni=top-e4s.pages.dev&fp=unsafe#UnsafeFP';
+    const unsafeDetail = parseNodeDetail({ name: 'UnsafeFP', url: unsafeUrl });
+    expect(unsafeDetail.parsed).toBe(true);
+    expect(unsafeDetail.formattedYaml).not.toContain('client-fingerprint');
+  });
 });

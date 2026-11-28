@@ -1,13 +1,13 @@
 /**
- * 内置 Quantumult X 配置生成器
+ * 内置 Quantumult X 配置生成器（基于标准 NodeIR 流水线）
  * 输出格式对齐项目中的 Quantumult X parser，确保可解析回节点 URL。
  */
 
-import type { ClashProxy } from '@misub/core/types.js';
-import { urlsToClashProxies } from '@misub/core/protocols/url-to-clash.js';
+import type { NodeIR } from '@misub/core/types.js';
+import { parseUrlsToNodeIRs } from '@misub/core/ir';
 import { getUniqueName } from '../../core/name-utils.js';
 import {
-  buildQuanxProxyLine,
+  buildQuanxProxyLineFromIR,
   parseNodeUrlLines,
   POLICY_GROUP_ICONS,
   resolveBuiltinPolicyGroups,
@@ -22,20 +22,21 @@ export function generateBuiltinQuanxConfig(nodeList: string, options: BuiltinGen
   const nodeUrls = parseNodeUrlLines(nodeList);
 
   const proxyLines: string[] = [];
-  const proxiesWithMetadata: ClashProxy[] = [];
+  const nodesWithMetadata: NodeIR[] = [];
   const usedNames = new Map<string, number>();
 
-  const proxies = urlsToClashProxies(nodeUrls, options);
+  const nodeIRs = parseUrlsToNodeIRs(nodeUrls, options);
 
-  for (const clashProxy of proxies) {
-    const baseName = sanitizeIniNodeName(clashProxy.name, { stripQuotesAndSemicolon: true });
-    clashProxy.name = getUniqueName(baseName, usedNames);
+  for (const ir of nodeIRs) {
+    const baseName = sanitizeIniNodeName(ir.name, { stripQuotesAndSemicolon: true });
+    const uniqueName = getUniqueName(baseName, usedNames);
+    const namedIR: NodeIR = { ...ir, name: uniqueName };
 
-    const line = buildQuanxProxyLine(clashProxy, { sanitizeTag: true, includeFastOpen: true });
+    const line = buildQuanxProxyLineFromIR(namedIR, { sanitizeTag: true, includeFastOpen: true });
     if (!line) continue;
 
     proxyLines.push(line);
-    proxiesWithMetadata.push(clashProxy);
+    nodesWithMetadata.push(namedIR);
   }
 
   if (proxyLines.length === 0) {
@@ -60,7 +61,7 @@ export function generateBuiltinQuanxConfig(nodeList: string, options: BuiltinGen
     isRelay,
     customVisualRules,
     proxyGroups: abstractGroups,
-  } = resolveBuiltinPolicyGroups(proxiesWithMetadata, options);
+  } = resolveBuiltinPolicyGroups(nodesWithMetadata, options);
 
   const groupLines = abstractGroups.map((group) => {
     const normalizePolicyMember = (member: string): string => {

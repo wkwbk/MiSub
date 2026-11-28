@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import * as yaml from 'js-yaml';
 import { convertClashProxyToUrl } from '@misub/core/protocols/clash-to-url.js';
-import { urlToClashProxy } from '@misub/core/protocols/url-to-clash.js';
-import { urlsToClashProxies } from '@misub/core/protocols/url-to-clash.js';
+import { urlToClashProxy, urlsToClashProxies } from '@misub/core/protocols/url-to-clash.js';
+import { nodeIRToUrl, parseUrlToNodeIR } from '@misub/core/ir';
 import { extractValidNodes } from '@misub/core/node/node-parser.js';
 import { generateBuiltinClashConfig } from '../../functions/modules/subscription/adapters/generators/builtin-clash-generator.js';
 
@@ -416,13 +416,14 @@ describe('protocol conversion fixtures', () => {
           port: 51820,
           'private-key': 'private-key-value',
           'public-key': 'public-key-value',
-          ip: ['172.16.0.2/32', '2606:4700:110:abcd::2/128'],
+          ip: '172.16.0.2',
+          ipv6: '2606:4700:110:abcd::2',
           'allowed-ips': ['0.0.0.0/0', '::/0'],
           reserved: [1, 2, 3],
           mtu: 1280,
           dns: ['1.1.1.1', '2606:4700:4700::1111'],
           'persistent-keepalive': 25,
-          'preshared-key': 'psk-value',
+          'pre-shared-key': 'psk-value',
         },
         expected: {
           name: 'Fixture WireGuard',
@@ -433,13 +434,14 @@ describe('protocol conversion fixtures', () => {
           'remote-dns-resolve': true,
           udp: true,
           'public-key': 'public-key-value',
-          ip: ['172.16.0.2/32', '2606:4700:110:abcd::2/128'],
+          ip: '172.16.0.2',
+          ipv6: '2606:4700:110:abcd::2',
           'allowed-ips': ['0.0.0.0/0', '::/0'],
           reserved: [1, 2, 3],
           mtu: 1280,
           dns: ['1.1.1.1', '2606:4700:4700::1111'],
           'persistent-keepalive': 25,
-          'preshared-key': 'psk-value',
+          'pre-shared-key': 'psk-value',
         },
       },
     ];
@@ -447,6 +449,17 @@ describe('protocol conversion fixtures', () => {
     for (const fixture of fixtures) {
       expectRoundTrip(fixture.proxy, fixture.expected);
     }
+
+    // NodeIR 自身必须完整保留带 CIDR 的双栈地址列表与 pre-shared-key 无损往返
+    const wgUrl =
+      'wireguard://private-key-value@wg.example.com:51820?publickey=public-key-value&address=172.16.0.2%2F32%2C2606%3A4700%3A110%3Aabcd%3A%3A2%2F128&allowedips=0.0.0.0%2F0%2C%3A%3A%2F0&reserved=1%2C2%2C3&mtu=1280&dns=1.1.1.1%2C2606%3A4700%3A4700%3A%3A1111&keepalive=25&presharedkey=psk-value#LosslessWG';
+    const wgIr = parseUrlToNodeIR(wgUrl);
+    expect(wgIr?.protocolParams?.addresses).toEqual(['172.16.0.2/32', '2606:4700:110:abcd::2/128']);
+    expect(wgIr?.auth?.presharedKey).toBe('psk-value');
+    const reSerialized = nodeIRToUrl(wgIr);
+    const reparsedIr = parseUrlToNodeIR(reSerialized);
+    expect(reparsedIr?.protocolParams?.addresses).toEqual(['172.16.0.2/32', '2606:4700:110:abcd::2/128']);
+    expect(reparsedIr?.auth?.presharedKey).toBe('psk-value');
   });
 
   it('preserves parse-only protocol contracts for supported import schemes', () => {

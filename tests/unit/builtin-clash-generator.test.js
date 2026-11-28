@@ -74,9 +74,49 @@ describe('Clash 内置生成器', () => {
 
     const result = generateBuiltinClashConfig(node);
     const parsed = yaml.load(result);
+    const proxiesOnly = yaml.load(generateProxiesOnly(node));
 
-    expect(parsed.proxies[0].type).toBe('wireguard');
-    expect(parsed.proxies[0]['remote-dns-resolve']).toBe(true);
+    for (const doc of [parsed, proxiesOnly]) {
+      expect(doc.proxies[0].type).toBe('wireguard');
+      expect(doc.proxies[0]['remote-dns-resolve']).toBe(true);
+      expect(typeof doc.proxies[0].ip).toBe('string');
+      expect(doc.proxies[0].ip).toBe('172.16.0.2');
+    }
+  });
+
+  it('应将双栈与 IPv6-only WireGuard 规范化为 Mihomo 兼容的 string ip/ipv6 与 pre-shared-key', () => {
+    const dualStack =
+      'wireguard://priv1@1.2.3.4:51820?publickey=pub1&address=172.16.0.2/32,2606:4700:110:abcd::2/128&presharedkey=psk123#WG-Dual';
+    const ipv6Only = 'wireguard://priv2@1.2.3.5:51820?publickey=pub2&address=[fd00::2]/128#WG-V6';
+
+    const parsed = yaml.load(generateBuiltinClashConfig([dualStack, ipv6Only].join('\n')));
+    const dual = parsed.proxies.find((p) => p.name.includes('WG-Dual'));
+    const v6 = parsed.proxies.find((p) => p.name.includes('WG-V6'));
+
+    expect(dual.ip).toBe('172.16.0.2');
+    expect(dual.ipv6).toBe('2606:4700:110:abcd::2');
+    expect(dual['pre-shared-key']).toBe('psk123');
+    expect(dual['preshared-key']).toBeUndefined();
+
+    expect(v6.ip).toBeUndefined();
+    expect(v6.ipv6).toBe('fd00::2');
+  });
+
+  it('应剔除无效的 client-fingerprint（如 unsafe）并保留合法指纹', () => {
+    const unsafeFp =
+      'vless://11111111-1111-1111-1111-111111111111@1.2.3.4:443?security=tls&fp=unsafe&sni=example.com#UnsafeFP';
+    const validFp =
+      'vless://22222222-2222-2222-2222-222222222222@1.2.3.5:443?security=tls&fp=firefox&sni=example.com#ValidFP';
+
+    const parsed = yaml.load(generateBuiltinClashConfig([unsafeFp, validFp].join('\n')));
+    const proxiesOnly = yaml.load(generateProxiesOnly([unsafeFp, validFp].join('\n')));
+
+    for (const doc of [parsed, proxiesOnly]) {
+      const unsafeProxy = doc.proxies.find((p) => p.name.includes('UnsafeFP'));
+      const validProxy = doc.proxies.find((p) => p.name.includes('ValidFP'));
+      expect(unsafeProxy['client-fingerprint']).toBeUndefined();
+      expect(validProxy['client-fingerprint']).toBe('firefox');
+    }
   });
 
   it('不应在 Clash 输出中泄露内部 metadata 字段', () => {

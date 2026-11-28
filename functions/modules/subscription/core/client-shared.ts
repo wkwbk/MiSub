@@ -2,11 +2,19 @@ import type {
   AdvancedBaseConfig,
   ClashProxy,
   CustomVisualRulesConfig,
+  NodeIR,
   NodeIRBatchParseOptions,
   NormalizedCustomVisualRules,
   SmartPreset,
 } from '@misub/core/types.js';
 import type { BoundRequestContext, StorageAdapter } from '../../../types.js';
+import {
+  ensureNodeIR,
+  isNodeIR,
+  isValidMihomoClientFingerprint,
+  nodeIRToClashProxy,
+  parseUrlsToNodeIRs,
+} from '@misub/core/ir';
 import { urlsToClashProxies } from '@misub/core/protocols/url-to-clash.js';
 import {
   deduplicateNamesCollisionFree,
@@ -15,6 +23,8 @@ import {
   type MultiSocksListen,
 } from '@misub/core/domain/multi-socks.js';
 import { cleanControlChars } from './name-utils.js';
+import { sanitizeIniNodeName, quoteIniValue } from './name-utils-ini.js';
+import { DEFAULT_TEST_URL, POLICY_GROUP_ICONS, QURE_ICON_REPO } from './constants-shared.js';
 import {
   DEFAULT_RELAY_GROUP,
   DEFAULT_SELECT_GROUP,
@@ -34,6 +44,32 @@ import type { RegionGroupNode, RegionPolicyGroup } from './region-groups.js';
 import type { RegionOverrideRule, TemplateProxy, UnifiedTemplateModel } from '../templates/template-model.js';
 import type { ShadowrocketSourceItem } from './shadowrocket-order.js';
 import type { ShadowrocketRuleBundleEntry } from './shadowrocket-rule-bundle.js';
+import {
+  buildSingboxConfigEnvelope,
+  buildSingboxOutbound,
+  buildSingboxOutboundFromIR,
+  type SingboxOutbound,
+  type SingboxTlsConfig,
+} from './exporters/singbox-exporter.js';
+import { buildIniWireGuardSection, buildIniWireGuardSectionFromIR } from './exporters/surge-exporter.js';
+import { buildQuanxProxyLine, buildQuanxProxyLineFromIR } from './exporters/quanx-exporter.js';
+
+export {
+  DEFAULT_TEST_URL,
+  POLICY_GROUP_ICONS,
+  QURE_ICON_REPO,
+  sanitizeIniNodeName,
+  quoteIniValue,
+  buildSingboxConfigEnvelope,
+  buildSingboxOutbound,
+  buildSingboxOutboundFromIR,
+  buildIniWireGuardSection,
+  buildIniWireGuardSectionFromIR,
+  buildQuanxProxyLine,
+  buildQuanxProxyLineFromIR,
+  type SingboxOutbound,
+  type SingboxTlsConfig,
+};
 
 export interface BuiltinGeneratorOptions extends NodeIRBatchParseOptions {
   injectSmartGroups?: boolean;
@@ -64,47 +100,12 @@ export interface BuiltinGeneratorOptions extends NodeIRBatchParseOptions {
   [key: string]: unknown;
 }
 
-export const DEFAULT_TEST_URL = 'http://www.gstatic.com/generate_204';
-export const QURE_ICON_REPO = 'https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color';
-
-export const POLICY_GROUP_ICONS: Readonly<Record<string, string>> = Object.freeze({
-  [DEFAULT_SELECT_GROUP]: `${QURE_ICON_REPO}/Proxy.png`,
-  [DEFAULT_RELAY_GROUP]: `${QURE_ICON_REPO}/Proxy.png`,
-  [FINAL_FALLBACK_GROUP]: `${QURE_ICON_REPO}/Final.png`,
-  [RELAY_CHAIN_GROUP]: `${QURE_ICON_REPO}/Proxy.png`,
-  [RELAY_ENTRY_GROUP]: `${QURE_ICON_REPO}/Airport.png`,
-  '♻️ 自动选择': `${QURE_ICON_REPO}/Speedtest.png`,
-  '🔯 故障转移': `${QURE_ICON_REPO}/Relay.png`,
-  '🎬 视频广告': `${QURE_ICON_REPO}/Reject.png`,
-  '🎥 流媒体': `${QURE_ICON_REPO}/Video.png`,
-  '🍎 Apple': `${QURE_ICON_REPO}/Apple.png`,
-  'Ⓜ️ Microsoft': `${QURE_ICON_REPO}/Microsoft.png`,
-  '📲 Telegram': `${QURE_ICON_REPO}/Telegram.png`,
-  '🎧 Spotify': `${QURE_ICON_REPO}/Spotify.png`,
-  '🇭🇰 香港节点': `${QURE_ICON_REPO}/Hong_Kong.png`,
-  '🇹🇼 台湾节点': `${QURE_ICON_REPO}/Taiwan.png`,
-  '🇯🇵 日本节点': `${QURE_ICON_REPO}/Japan.png`,
-  '🇸🇬 狮城节点': `${QURE_ICON_REPO}/Singapore.png`,
-  '🇺🇸 美国节点': `${QURE_ICON_REPO}/United_States.png`,
-  '🇰🇷 韩国节点': `${QURE_ICON_REPO}/South_Korea.png`,
-  '🇬🇧 英国节点': `${QURE_ICON_REPO}/United_Kingdom.png`,
-});
-
 export const CLASH_YAML_DUMP_OPTIONS = Object.freeze({
   indent: 2,
   lineWidth: -1,
   noRefs: true,
   quotingType: '"' as const,
   forceQuotes: false,
-});
-
-const SINGBOX_TUN_INBOUND = Object.freeze({
-  type: 'tun',
-  tag: 'tun-in',
-  address: ['172.19.0.1/30'],
-  auto_route: true,
-  strict_route: true,
-  stack: 'mixed',
 });
 
 export const SINGBOX_LOCAL_ROUTE_RULES = Object.freeze([
@@ -134,7 +135,23 @@ export function parseNodeUrlLines(
 }
 
 /**
- * 解析统一模板模型中的代理列表（若模型未内联代理则回退解析 options.nodeList）
+ * 解析统一模板模型中的标准 NodeIR[]（若模型未内联代理则回退解析 options.nodeList）
+ */
+export function resolveModelNodeIRs(
+  normalizedModel: UnifiedTemplateModel,
+  options: { nodeList?: string; [key: string]: unknown } = {},
+): NodeIR[] {
+  if (Array.isArray(normalizedModel.proxies) && normalizedModel.proxies.length > 0) {
+    return normalizedModel.proxies
+      .map((proxy) => ensureNodeIR(proxy))
+      .filter((ir): ir is NodeIR => ir !== null);
+  }
+  const nodeList = typeof options.nodeList === 'string' ? options.nodeList : '';
+  return parseUrlsToNodeIRs(parseNodeUrlLines(nodeList, { stripControl: false }));
+}
+
+/**
+ * 解析统一模板模型中的 Clash 兼容代理列表（兼容旧调用方）
  */
 export function resolveModelProxies(
   normalizedModel: UnifiedTemplateModel,
@@ -166,49 +183,69 @@ export function stripInternalProxyFields<T extends Record<string, unknown>>(prox
 }
 
 /**
- * 清理 Clash/Mihomo 输出节点：移除内部 metadata，并在开启 ECH 时剔除冲突的 uTLS client-fingerprint
+ * 清理 Clash/Mihomo 输出节点：通过权威 nodeIRToClashProxy 规范化节点并剔除内部字段与无效指纹
  */
 export function sanitizeClashProxiesForOutput<T extends Record<string, unknown>>(
   proxies: T[],
   { stripEchFingerprintConflict = true }: { stripEchFingerprintConflict?: boolean } = {},
 ): Array<Record<string, unknown>> {
-  return stripInternalProxyFields(proxies).map((proxy) => {
-    if (!stripEchFingerprintConflict || !proxy || typeof proxy !== 'object') return proxy;
-    const echOpts = asRecord(proxy['ech-opts']) || asRecord(proxy.echOpts);
-    if (echOpts?.enable && ('client-fingerprint' in proxy || 'clientFingerprint' in proxy)) {
-      const { 'client-fingerprint': _cf, clientFingerprint: _cfCamel, ...rest } = proxy as Record<string, unknown>;
-      return rest;
+  return (Array.isArray(proxies) ? proxies : []).map((proxy) => {
+    if (!proxy || typeof proxy !== 'object') return proxy;
+
+    if (isNodeIR(proxy)) {
+      const exported = nodeIRToClashProxy(proxy, {
+        stripMetadata: true,
+        stripEchFingerprintConflict,
+        validateClientFingerprint: true,
+      });
+      if (exported) return exported;
     }
-    return proxy;
+
+    const ir = ensureNodeIR(proxy);
+    if (ir) {
+      const exported = nodeIRToClashProxy(ir, {
+        stripMetadata: true,
+        stripEchFingerprintConflict,
+        validateClientFingerprint: true,
+      });
+      if (exported) {
+        // 保留自定义 YAML 代理可能附带但未纳入 NodeIR 的透传字段（如自定义实验属性）
+        const { metadata: _meta, 'preshared-key': _legacyPsk, presharedKey: _camelPsk, 'local-address': _la, ...rawRest } =
+          proxy;
+        const merged: Record<string, unknown> = { ...rawRest, ...exported };
+        if (stripEchFingerprintConflict && asRecord(merged['ech-opts'])?.enable) {
+          delete merged['client-fingerprint'];
+          delete merged.clientFingerprint;
+        }
+        if (
+          merged['client-fingerprint'] !== undefined &&
+          !isValidMihomoClientFingerprint(merged['client-fingerprint'])
+        ) {
+          delete merged['client-fingerprint'];
+        }
+        if (merged.clientFingerprint !== undefined && !isValidMihomoClientFingerprint(merged.clientFingerprint)) {
+          delete merged.clientFingerprint;
+        }
+        return merged;
+      }
+    }
+
+    const { metadata: _metadata, ...rest } = proxy;
+    const next: Record<string, unknown> = { ...rest };
+    const echOpts = asRecord(next['ech-opts']) || asRecord(next.echOpts);
+    const hasEchConflict = Boolean(stripEchFingerprintConflict && echOpts?.enable);
+    if (hasEchConflict) {
+      delete next['client-fingerprint'];
+      delete next.clientFingerprint;
+    } else {
+      const rawFp = next['client-fingerprint'] ?? next.clientFingerprint;
+      if (rawFp !== undefined && !isValidMihomoClientFingerprint(rawFp)) {
+        delete next['client-fingerprint'];
+        delete next.clientFingerprint;
+      }
+    }
+    return next;
   });
-}
-
-/**
- * 清理 INI 格式中的非法节点名字符
- */
-export function sanitizeIniNodeName(
-  name: string | undefined | null,
-  { stripQuotesAndSemicolon = false }: { stripQuotesAndSemicolon?: boolean } = {},
-): string {
-  if (!name) return 'Untitled';
-  let safe = cleanControlChars(name).replace(/,/g, ' ').replace(/=/g, '-');
-  if (stripQuotesAndSemicolon) {
-    safe = safe.replace(/;/g, ' ').replace(/["']/g, '');
-  }
-  safe = safe.replace(/\s+/g, ' ').trim();
-  return safe || 'Untitled';
-}
-
-/**
- * 对 INI 参数值按需加双引号
- */
-export function quoteIniValue(value: unknown, { emptyForFalsy = false }: { emptyForFalsy?: boolean } = {}): string {
-  if (emptyForFalsy ? !value : value === undefined || value === null) return '';
-  const strValue = String(value);
-  if (/[,\s"=]/.test(strValue)) {
-    return `"${strValue.replace(/"/g, '\\"')}"`;
-  }
-  return strValue;
 }
 
 /**
@@ -361,50 +398,34 @@ export function formatIniProxyGroupLine(
   const filtered = useMembersField
     ? filterAutoGroupMembers(type, rawMembers)
     : Array.isArray(rawMembers)
-      ? rawMembers
+      ? rawMembers.filter(Boolean)
       : [];
-  const membersList = fallbackEmptyDirect && filtered.length === 0 ? ['DIRECT'] : filtered;
-  const members = membersList.join(', ');
+  const members =
+    fallbackEmptyDirect && filtered.length === 0 ? ['DIRECT'] : filtered.length > 0 ? filtered : [];
+  const extras = [...members];
 
-  const testUrl = group.options?.url || DEFAULT_TEST_URL;
-  const interval = group.options?.interval || 300;
-  const tolerance = group.options?.tolerance;
-  const filter =
-    includeFilters && Array.isArray(group.filters) && group.filters.length > 0 ? group.filters.join('|') : '';
-  const icon = iconMap && iconMap[group.name] ? `, icon=${iconMap[group.name]}` : '';
-
-  if (useMembersField) {
-    if (type === 'url-test' || type === 'fallback') {
-      const base = filter
-        ? `${group.name} = ${type}, ${members}, url=${testUrl}, interval=${interval}, filter=${filter}`
-        : `${group.name} = ${type}, ${members}, url=${testUrl}, interval=${interval}`;
-      return tolerance ? `${base}, tolerance=${tolerance}` : base;
-    }
-    if (type === 'load-balance') {
-      return filter
-        ? `${group.name} = load-balance, ${members}, filter=${filter}, url=${testUrl}, interval=${interval}`
-        : `${group.name} = load-balance, ${members}`;
-    }
-    return `${group.name} = select, ${members}`;
+  if (includeFilters && Array.isArray(group.filters) && group.filters.length > 0) {
+    extras.push(`filter=${group.filters.join('|')}`);
   }
 
-  const extra =
-    type === 'url-test' || type === 'fallback' ? `, url=${DEFAULT_TEST_URL}, interval=300, tolerance=50` : '';
-  return `${group.name} = ${type}, ${members}${extra}${icon}`;
-}
+  if (type === 'url-test' || type === 'fallback') {
+    extras.push(`url=${group.options?.url || DEFAULT_TEST_URL}`);
+    extras.push(`interval=${group.options?.interval || 300}`);
+    if (type === 'url-test') {
+      extras.push(`tolerance=${group.options?.tolerance || 50}`);
+    }
+  }
 
-export interface BaseClashConfigInput {
-  dns: Record<string, unknown>;
-  proxies: Array<Record<string, unknown>>;
-  proxyGroups: Array<Record<string, unknown>>;
-  ruleProviders?: Record<string, ClashRuleProviderDefinition | Record<string, unknown>>;
-  rules: Array<string | BuiltinRuleEntry>;
-  managedConfigUrl?: string;
-  extraTopLevel?: Record<string, unknown>;
+  const iconUrl = iconMap?.[group.name];
+  if (iconUrl) {
+    extras.push(`img-url=${iconUrl}`);
+  }
+
+  return `${group.name} = ${type}, ${extras.join(', ')}`;
 }
 
 /**
- * 构建 Clash / Mihomo 基础配置骨架
+ * 构建完整 Clash/Mihomo 顶层配置对象
  */
 export function createBaseClashConfig({
   dns,
@@ -414,7 +435,15 @@ export function createBaseClashConfig({
   rules,
   managedConfigUrl = '',
   extraTopLevel = {},
-}: BaseClashConfigInput): Record<string, unknown> {
+}: {
+  dns: Record<string, unknown>;
+  proxies: Array<Record<string, unknown>>;
+  proxyGroups: Array<Record<string, unknown>>;
+  ruleProviders?: Record<string, Record<string, unknown>>;
+  rules: Array<BuiltinRuleEntry | string>;
+  managedConfigUrl?: string;
+  extraTopLevel?: Record<string, unknown>;
+}): Record<string, unknown> {
   return {
     'mixed-port': 7890,
     'allow-lan': false,
@@ -503,653 +532,4 @@ export function buildLiteMultiSocksClashConfig({
     },
     ...(listeners.length > 0 ? { listeners } : {}),
   };
-}
-
-export interface SingboxTlsConfig {
-  enabled?: boolean;
-  server_name?: string;
-  insecure?: boolean;
-  alpn?: unknown[];
-  utls?: { enabled: boolean; fingerprint: unknown };
-  reality?: { enabled: boolean; public_key: unknown; short_id: unknown };
-  ech?: { enabled: boolean; query_server_name?: unknown; config?: string[] };
-}
-
-export interface SingboxOutbound extends Record<string, unknown> {
-  tag: string;
-  type: string;
-  name?: string;
-  tls?: SingboxTlsConfig;
-  transport?: Record<string, unknown>;
-}
-
-function sanitizeSingboxTag(name: string | undefined | null): string {
-  if (!name) return 'Untitled';
-  const safe = cleanControlChars(name)
-    .replace(/\s+/g, ' ')
-    .replace(/[\r\n\t]/g, ' ')
-    .trim();
-  return safe || 'Untitled';
-}
-
-function parseSingboxPort(port: unknown): number | undefined {
-  const num = Number.parseInt(String(port), 10);
-  return Number.isFinite(num) ? num : undefined;
-}
-
-/**
- * 将内部 Clash/Template 代理对象统一转换为 Sing-Box outbound 对象
- */
-export function buildSingboxOutbound(
-  proxy: ClashProxy | TemplateProxy | Record<string, unknown>,
-): SingboxOutbound | null {
-  if (!proxy || !proxy.server || !proxy.port) return null;
-
-  const type = String(proxy.type || '').toLowerCase();
-  const tag = sanitizeSingboxTag(typeof proxy.name === 'string' ? proxy.name : undefined);
-  const server = String(proxy.server);
-  const port = parseSingboxPort(proxy.port);
-  if (!port) return null;
-
-  const outbound: SingboxOutbound = { tag, type: 'direct' };
-
-  if (type === 'ss' || type === 'shadowsocks') {
-    outbound.type = 'shadowsocks';
-    outbound.server = server;
-    outbound.server_port = port;
-    outbound.method = proxy.cipher || 'aes-128-gcm';
-    outbound.password = proxy.password || '';
-    if (proxy.udp) outbound.udp_over_tcp = false;
-    applySingboxShadowsocksPlugin(outbound, proxy);
-  } else if (type === 'vmess') {
-    outbound.type = 'vmess';
-    outbound.server = server;
-    outbound.server_port = port;
-    outbound.uuid = proxy.uuid || '';
-    outbound.security = proxy.cipher || 'auto';
-    outbound.alter_id = Number.isFinite(Number(proxy.alterId)) ? Number(proxy.alterId) : 0;
-    if (proxy.tls || proxy.sni || proxy.servername || proxy['skip-cert-verify'] || proxy.skipCertVerify) {
-      outbound.tls = {
-        enabled: true,
-        server_name: String(proxy.sni || proxy.servername || server),
-      };
-      if (proxy.alpn) outbound.tls.alpn = Array.isArray(proxy.alpn) ? proxy.alpn : [proxy.alpn];
-    }
-    if (proxy.network === 'ws') {
-      const wsOpts = asRecord(proxy['ws-opts']) || asRecord(proxy.wsOpts);
-      const wsHeaders = asRecord(wsOpts?.headers);
-      outbound.transport = { type: 'ws' };
-      if (wsOpts?.path) outbound.transport.path = wsOpts.path;
-      if (wsHeaders?.Host) outbound.transport.headers = { Host: wsHeaders.Host };
-    } else if (proxy.network === 'grpc') {
-      const grpcOpts = asRecord(proxy['grpc-opts']) || asRecord(proxy.grpcOpts);
-      outbound.transport = {
-        type: 'grpc',
-        ...(grpcOpts?.['grpc-service-name'] || grpcOpts?.serviceName
-          ? { service_name: grpcOpts?.['grpc-service-name'] || grpcOpts?.serviceName }
-          : {}),
-      };
-    } else if (proxy.network === 'h2' || proxy.network === 'http') {
-      const h2Opts = asRecord(proxy[`${proxy.network}-opts`]) || asRecord(proxy[`${proxy.network}Opts`]);
-      outbound.transport = {
-        type: 'http',
-        ...(h2Opts?.host ? { host: Array.isArray(h2Opts.host) ? h2Opts.host : [h2Opts.host] } : {}),
-        ...(h2Opts?.path ? { path: h2Opts.path } : {}),
-      };
-    } else if (proxy.network === 'httpupgrade') {
-      const huOpts = asRecord(proxy['httpupgrade-opts']) || asRecord(proxy.httpupgradeOpts);
-      outbound.transport = {
-        type: 'httpupgrade',
-        ...(huOpts?.path ? { path: huOpts.path } : {}),
-        ...(huOpts?.host ? { host: huOpts.host } : {}),
-      };
-    }
-  } else if (type === 'vless') {
-    outbound.type = 'vless';
-    outbound.server = server;
-    outbound.server_port = port;
-    outbound.uuid = proxy.uuid || '';
-    const vlessNet = String(proxy.network || '').toLowerCase();
-    if (vlessNet && vlessNet !== 'tcp' && vlessNet !== 'raw') {
-      if (vlessNet === 'ws') {
-        outbound.transport = { type: 'ws' };
-        const wsOpts = asRecord(proxy['ws-opts']) || asRecord(proxy.wsOpts);
-        const wsHeaders = asRecord(wsOpts?.headers);
-        if (wsOpts?.path) outbound.transport.path = wsOpts.path;
-        if (wsHeaders?.Host) outbound.transport.headers = { Host: wsHeaders.Host };
-      } else if (vlessNet === 'grpc') {
-        outbound.transport = { type: 'grpc' };
-        const grpcOpts = asRecord(proxy['grpc-opts']) || asRecord(proxy.grpcOpts);
-        const serviceName = grpcOpts?.['grpc-service-name'] || grpcOpts?.serviceName;
-        if (serviceName) outbound.transport.service_name = serviceName;
-      } else if (vlessNet === 'h2' || vlessNet === 'http') {
-        const h2Opts = asRecord(proxy[`${vlessNet}-opts`]) || asRecord(proxy[`${vlessNet}Opts`]);
-        outbound.transport = {
-          type: 'http',
-          ...(h2Opts?.host ? { host: Array.isArray(h2Opts.host) ? h2Opts.host : [h2Opts.host] } : {}),
-          ...(h2Opts?.path ? { path: h2Opts.path } : {}),
-        };
-      } else if (vlessNet === 'httpupgrade') {
-        const huOpts = asRecord(proxy['httpupgrade-opts']) || asRecord(proxy.httpupgradeOpts);
-        outbound.transport = {
-          type: 'httpupgrade',
-          ...(huOpts?.path ? { path: huOpts.path } : {}),
-          ...(huOpts?.host ? { host: huOpts.host } : {}),
-        };
-      } else if (vlessNet === 'xhttp') {
-        // sing-box 暂不支持 xhttp transport，跳过该节点避免整份配置无法加载
-        return null;
-      }
-    }
-    if (proxy.flow) outbound.flow = proxy.flow;
-    const reality = asRecord(proxy.reality_opts) || asRecord(proxy['reality-opts']) || asRecord(proxy.realityOpts);
-    if (reality) {
-      outbound.tls = {
-        enabled: true,
-        server_name: String(proxy.sni || proxy.servername || server),
-        utls: {
-          enabled: true,
-          fingerprint: proxy['client-fingerprint'] || proxy.clientFingerprint || proxy.fp || 'chrome',
-        },
-        reality: {
-          enabled: true,
-          public_key: reality['public-key'] || reality.public_key || reality.publicKey,
-          short_id: reality['short-id'] || reality.short_id || reality.shortId,
-        },
-      };
-    } else if (proxy.tls || proxy.sni || proxy.servername || proxy['skip-cert-verify'] || proxy.skipCertVerify) {
-      outbound.tls = {
-        enabled: true,
-        server_name: String(proxy.sni || proxy.servername || server),
-      };
-      if (proxy.alpn) outbound.tls.alpn = Array.isArray(proxy.alpn) ? proxy.alpn : [proxy.alpn];
-    }
-  } else if (type === 'trojan') {
-    outbound.type = 'trojan';
-    outbound.server = server;
-    outbound.server_port = port;
-    outbound.password = proxy.password || '';
-    outbound.tls = {
-      enabled: true,
-      server_name: String(proxy.sni || proxy.servername || server),
-    };
-    if (proxy.network === 'ws') {
-      const wsOpts = asRecord(proxy['ws-opts']) || asRecord(proxy.wsOpts);
-      outbound.transport = {
-        type: 'ws',
-        path: wsOpts?.path || '/',
-        headers: asRecord(wsOpts?.headers) || {},
-      };
-    } else if (proxy.network === 'grpc') {
-      const grpcOpts = asRecord(proxy['grpc-opts']) || asRecord(proxy.grpcOpts);
-      const serviceName = grpcOpts?.['grpc-service-name'] || grpcOpts?.serviceName;
-      outbound.transport = {
-        type: 'grpc',
-        ...(serviceName ? { service_name: serviceName } : {}),
-      };
-    }
-  } else if (type === 'hysteria2' || type === 'hy2') {
-    outbound.type = 'hysteria2';
-    outbound.server = server;
-    outbound.server_port = port;
-    outbound.password = proxy.password || '';
-    if (String(proxy.obfs || '').toLowerCase() === 'salamander' && proxy['obfs-password']) {
-      outbound.obfs = {
-        type: 'salamander',
-        password: String(proxy['obfs-password']),
-      };
-    }
-    const rawPorts = proxy.ports || proxy['port-hopping'];
-    if (rawPorts) {
-      const ranges = String(rawPorts)
-        .split(',')
-        .map((r) => r.trim().replace('-', ':'))
-        .filter(Boolean);
-      if (ranges.length > 0) outbound.server_ports = ranges;
-    }
-    const upVal = Number.parseInt(String(proxy.up || ''), 10);
-    if (Number.isFinite(upVal) && upVal > 0) outbound.up_mbps = upVal;
-    const downVal = Number.parseInt(String(proxy.down || proxy['download-bandwidth'] || ''), 10);
-    if (Number.isFinite(downVal) && downVal > 0) outbound.down_mbps = downVal;
-    outbound.tls = {
-      enabled: true,
-      server_name: String(proxy.sni || proxy.servername || server),
-    };
-  } else if (type === 'tuic') {
-    outbound.type = 'tuic';
-    outbound.server = server;
-    outbound.server_port = port;
-    outbound.uuid = proxy.uuid || '';
-    outbound.password = proxy.password || '';
-    applySingboxTuicExtraFields(outbound, proxy);
-    outbound.tls = {
-      enabled: true,
-      server_name: String(proxy.sni || proxy.servername || server),
-    };
-    if (proxy.alpn) outbound.tls.alpn = Array.isArray(proxy.alpn) ? proxy.alpn : [proxy.alpn];
-  } else if (type === 'anytls') {
-    outbound.type = 'anytls';
-    outbound.server = server;
-    outbound.server_port = port;
-    outbound.password = proxy.password || '';
-    outbound.tls = {
-      enabled: true,
-      server_name: String(proxy.sni || proxy.servername || server),
-    };
-    if (proxy.alpn) outbound.tls.alpn = Array.isArray(proxy.alpn) ? proxy.alpn : [proxy.alpn];
-  } else if (type === 'snell') {
-    outbound.type = 'snell';
-    outbound.server = server;
-    outbound.server_port = port;
-    outbound.psk = proxy.psk || proxy.password || '';
-    if (proxy.version) outbound.version = Number(proxy.version);
-  } else if (type === 'wireguard') {
-    outbound.type = 'wireguard';
-    outbound.server = server;
-    outbound.server_port = port;
-    outbound.private_key = proxy['private-key'] || '';
-    outbound.local_address = Array.isArray(proxy.ip) ? proxy.ip : proxy.ip ? [proxy.ip] : [];
-    outbound.peer_public_key = proxy['public-key'] || '';
-    outbound.pre_shared_key = proxy['preshared-key'] || '';
-    if (proxy.reserved !== undefined) outbound.reserved = proxy.reserved;
-  } else if (type === 'http' || type === 'https') {
-    outbound.type = 'http';
-    outbound.server = server;
-    outbound.server_port = port;
-    if (proxy.username) outbound.username = proxy.username;
-    if (proxy.password) outbound.password = proxy.password;
-    if (type === 'https' || proxy.tls || proxy.sni || proxy.servername) {
-      outbound.tls = {
-        enabled: true,
-        server_name: String(proxy.sni || proxy.servername || server),
-        insecure: proxy['skip-cert-verify'] === true || proxy.skipCertVerify === true,
-      };
-    }
-  } else if (type === 'socks5' || type === 'socks5-tls') {
-    outbound.type = 'socks';
-    outbound.server = server;
-    outbound.server_port = port;
-    if (proxy.username) outbound.username = proxy.username;
-    if (proxy.password) outbound.password = proxy.password;
-    if (type === 'socks5-tls') {
-      outbound.tls = {
-        enabled: true,
-        server_name: String(proxy.sni || proxy.servername || server),
-      };
-    }
-  } else {
-    return null;
-  }
-
-  if (proxy['skip-cert-verify'] === true || proxy.skipCertVerify === true) {
-    outbound.tls = outbound.tls || {};
-    outbound.tls.enabled = true;
-    outbound.tls.insecure = true;
-  }
-  if (
-    (proxy.sni || proxy.servername) &&
-    ((type !== 'ss' && type !== 'shadowsocks') || proxy.tls || outbound.tls?.enabled)
-  ) {
-    outbound.tls = outbound.tls || {};
-    outbound.tls.server_name = String(proxy.sni || proxy.servername);
-  }
-  const fingerprint = proxy['client-fingerprint'] || proxy.clientFingerprint || proxy.fp;
-  if (fingerprint) {
-    outbound.tls = outbound.tls || {};
-    outbound.tls.utls = { enabled: true, fingerprint };
-  }
-  const echOpts = asRecord(proxy['ech-opts']) || asRecord(proxy.echOpts);
-  if (echOpts?.enable && outbound.tls?.enabled) {
-    const ech: NonNullable<SingboxTlsConfig['ech']> = { enabled: true };
-    if (echOpts['query-server-name']) {
-      ech.query_server_name = echOpts['query-server-name'];
-    } else if (echOpts.config) {
-      ech.config = [`-----BEGIN ECH CONFIGS-----\n${echOpts.config}\n-----END ECH CONFIGS-----`];
-    }
-    outbound.tls.ech = ech;
-  }
-
-  if (proxy.tfo) {
-    outbound.tcp_fast_open = true;
-  }
-
-  return outbound;
-}
-
-/**
- * 构建 Sing-Box Shadowsocks SIP003 plugin_opts
- */
-export function applySingboxShadowsocksPlugin(
-  outbound: Record<string, unknown>,
-  proxy: ClashProxy | Record<string, unknown>,
-): void {
-  const plugin = typeof proxy.plugin === 'string' ? proxy.plugin : '';
-  const opts = asRecord(proxy['plugin-opts']) || asRecord(proxy.pluginOpts) || {};
-  if (plugin === 'v2ray-plugin' || opts.mode === 'websocket') {
-    outbound.plugin = 'v2ray-plugin';
-    const pluginOptions = ['mode=websocket'];
-    if (opts.host) pluginOptions.push(`host=${opts.host}`);
-    if (opts.path) pluginOptions.push(`path=${opts.path}`);
-    if (opts.tls || opts.mode === 'websocket-tls') pluginOptions.push('tls');
-    outbound.plugin_opts = pluginOptions.join(';');
-  }
-}
-
-/**
- * 填充 Sing-Box TUIC 通用可选字段
- */
-export function applySingboxTuicExtraFields(
-  outbound: Record<string, unknown>,
-  proxy: ClashProxy | Record<string, unknown>,
-): void {
-  const congestionControl = proxy['congestion-controller'] || proxy['congestion-control'] || proxy.congestion;
-  if (congestionControl) outbound.congestion_control = congestionControl;
-  if (proxy['udp-over-stream'] !== undefined) outbound.udp_over_stream = Boolean(proxy['udp-over-stream']);
-  if (proxy['zero-rtt-handshake'] !== undefined || proxy['reduce-rtt'] !== undefined) {
-    outbound.zero_rtt_handshake = Boolean(proxy['zero-rtt-handshake'] ?? proxy['reduce-rtt']);
-  }
-  if (proxy.heartbeat) outbound.heartbeat = String(proxy.heartbeat);
-  if (proxy.network) outbound.network = proxy.network;
-}
-
-/**
- * 构建 Sing-Box 顶层配置对象
- */
-export function buildSingboxConfigEnvelope({
-  dnsConfig,
-  proxyOutbounds,
-  groupOutbounds,
-  finalOutbound,
-  ruleSets,
-  routeRules,
-  clashApi = null,
-}: {
-  dnsConfig: SingboxDnsConfig;
-  proxyOutbounds: Array<Record<string, unknown>>;
-  groupOutbounds: Array<Record<string, unknown>>;
-  finalOutbound: string;
-  ruleSets: Array<SingboxRuleSetDefinition | Record<string, unknown>>;
-  routeRules: Array<Record<string, unknown>>;
-  clashApi?: Record<string, unknown> | null;
-}): {
-  log: { level: string };
-  dns: SingboxDnsConfig;
-  inbounds: Array<Record<string, unknown>>;
-  outbounds: Array<Record<string, unknown>>;
-  route: {
-    auto_detect_interface: boolean;
-    default_domain_resolver: string;
-    final: string;
-    rule_set: Array<SingboxRuleSetDefinition | Record<string, unknown>>;
-    rules: Array<Record<string, unknown>>;
-  };
-  experimental?: { clash_api: Record<string, unknown> };
-} {
-  return {
-    log: { level: 'info' },
-    dns: dnsConfig,
-    inbounds: [{ ...SINGBOX_TUN_INBOUND, address: [...SINGBOX_TUN_INBOUND.address] }],
-    outbounds: [
-      { tag: 'DIRECT', type: 'direct' },
-      { tag: 'REJECT', type: 'block' },
-      ...proxyOutbounds,
-      ...groupOutbounds,
-    ],
-    route: {
-      auto_detect_interface: true,
-      default_domain_resolver: dnsConfig.servers[0]?.tag || 'dns-cn-1',
-      final: finalOutbound,
-      rule_set: ruleSets,
-      rules: routeRules,
-    },
-    ...(clashApi ? { experimental: { clash_api: clashApi } } : {}),
-  };
-}
-
-/**
- * 构造 WireGuard 节点在 Surge / Shadowrocket INI 中的 `[WireGuard ...]` 区块
- */
-export function buildIniWireGuardSection(
-  proxy: ClashProxy | Record<string, unknown>,
-  {
-    name,
-    sectionName,
-    defaultDns = null,
-    defaultAllowedIps = null,
-    quoteSingleAllowedIp = true,
-    includeClientId = true,
-  }: {
-    name?: string;
-    sectionName?: string;
-    defaultDns?: string | null;
-    defaultAllowedIps?: string | null;
-    quoteSingleAllowedIp?: boolean;
-    includeClientId?: boolean;
-  } = {},
-): string {
-  const wgLines = [
-    `[WireGuard ${sectionName || `WG_${String(name || 'WireGuard').replace(/[^a-zA-Z0-9_\u4e00-\u9fa5]/g, '_')}`}]`,
-  ];
-
-  if (proxy['private-key']) {
-    wgLines.push(`private-key = ${proxy['private-key']}`);
-  }
-  if (proxy.ip) {
-    const ipv4 = Array.isArray(proxy.ip) ? proxy.ip.find((ip) => !String(ip).includes(':')) : proxy.ip;
-    if (ipv4) wgLines.push(`self-ip = ${ipv4}`);
-  }
-  if (proxy.ipv6) {
-    const ipv6 = Array.isArray(proxy.ipv6) ? proxy.ipv6.find(Boolean) : proxy.ipv6;
-    if (ipv6) wgLines.push(`self-ip-v6 = ${ipv6}`);
-  }
-
-  if (proxy.dns) {
-    const dnsServers = Array.isArray(proxy.dns) ? proxy.dns.join(', ') : proxy.dns;
-    if (dnsServers) wgLines.push(`dns-server = ${dnsServers}`);
-  } else if (defaultDns) {
-    wgLines.push(`dns-server = ${defaultDns}`);
-  }
-
-  if (proxy.mtu) {
-    wgLines.push(`mtu = ${proxy.mtu}`);
-  }
-
-  const peerParts: string[] = [];
-  if (proxy['public-key']) {
-    peerParts.push(`public-key = ${proxy['public-key']}`);
-  }
-
-  const allowedIps = proxy['allowed-ips']
-    ? Array.isArray(proxy['allowed-ips'])
-      ? proxy['allowed-ips'].join(', ')
-      : String(proxy['allowed-ips'])
-    : (defaultAllowedIps ?? (proxy.ipv6 === undefined || proxy.ipv6 ? '0.0.0.0/0, ::/0' : '0.0.0.0/0'));
-  peerParts.push(
-    quoteSingleAllowedIp || allowedIps.includes(',') ? `allowed-ips = "${allowedIps}"` : `allowed-ips = ${allowedIps}`,
-  );
-
-  const server = String(proxy.server);
-  const endpointHost = server.includes(':') && !server.startsWith('[') ? `[${server}]` : server;
-  peerParts.push(`endpoint = ${endpointHost}:${proxy.port}`);
-
-  if (proxy['preshared-key']) {
-    peerParts.push(`preshared-key = ${proxy['preshared-key']}`);
-  }
-  if (proxy['persistent-keepalive']) {
-    peerParts.push(`keepalive = ${proxy['persistent-keepalive']}`);
-  }
-  if (includeClientId && proxy.reserved) {
-    const reserved = Array.isArray(proxy.reserved) ? proxy.reserved.join('/') : proxy.reserved;
-    peerParts.push(`client-id = ${reserved}`);
-  }
-
-  if (peerParts.length > 0) {
-    wgLines.push(`peer = (${peerParts.join(', ')})`);
-  }
-
-  return wgLines.join('\n');
-}
-
-function normalizeQxVmessMethod(method: unknown): string {
-  const normalized = String(method || '')
-    .trim()
-    .toLowerCase();
-  if (!normalized || normalized === 'auto') return 'none';
-  return normalized;
-}
-
-/**
- * 构建 Quantumult X 单行代理配置（供内置生成器与模板渲染器共用）
- */
-export function buildQuanxProxyLine(
-  proxy: ClashProxy | Record<string, unknown> | null | undefined,
-  { sanitizeTag = false, includeFastOpen = false }: { sanitizeTag?: boolean; includeFastOpen?: boolean } = {},
-): string | null {
-  if (!proxy || !proxy.server || !proxy.port) return null;
-
-  const rawName = typeof proxy.name === 'string' ? proxy.name : undefined;
-  const name = sanitizeTag ? sanitizeIniNodeName(rawName, { stripQuotesAndSemicolon: true }) : rawName || 'Untitled';
-  const type = String(proxy.type || '').toLowerCase();
-  const server = proxy.server;
-  const port = proxy.port;
-  const skipCert = proxy['skip-cert-verify'] === true || proxy.skipCertVerify === true;
-  const sni = proxy.servername ?? proxy.sni;
-
-  if (type === 'ss' || type === 'shadowsocks') {
-    const extraParts: string[] = [];
-    const plugin = proxy.plugin || '';
-    const opts = asRecord(proxy['plugin-opts']) || asRecord(proxy.pluginOpts) || {};
-    if (plugin === 'obfs-local' || proxy.obfs) {
-      extraParts.push(`obfs=${proxy.obfs || opts.mode}`);
-      if (proxy['obfs-host'] || opts.host) extraParts.push(`obfs-host=${proxy['obfs-host'] || opts.host}`);
-    } else if (plugin === 'v2ray-plugin' || opts.mode === 'websocket') {
-      extraParts.push(opts.tls || opts.mode === 'websocket-tls' ? 'obfs=wss' : 'obfs=ws');
-      if (opts.path) extraParts.push(`obfs-uri=${opts.path}`);
-      if (opts.host) extraParts.push(`obfs-host=${opts.host}`);
-    }
-    if (proxy.udp) extraParts.push('udp-relay=true');
-    if (includeFastOpen && proxy.tfo) extraParts.push('fast-open=true');
-    return `shadowsocks=${server}:${port}, method=${proxy.cipher || 'aes-128-gcm'}, password=${proxy.password || ''}${extraParts.length > 0 ? `, ${extraParts.join(', ')}` : ''}, tag=${name}`;
-  }
-
-  if (type === 'vmess') {
-    const extraParts: string[] = [];
-    const hasTlsLayer = sanitizeTag ? Boolean(proxy.tls || sni) : Boolean(proxy.tls) || sni !== undefined;
-    if (proxy.network === 'ws' || (sanitizeTag && proxy['ws-opts'])) {
-      extraParts.push(hasTlsLayer ? 'obfs=wss' : 'obfs=ws');
-      const wsOpts = asRecord(proxy['ws-opts']) || asRecord(proxy.wsOpts);
-      const wsHeaders = asRecord(wsOpts?.headers);
-      if (wsOpts?.path) extraParts.push(`obfs-uri=${wsOpts.path}`);
-      if (wsHeaders?.Host) extraParts.push(`obfs-host=${wsHeaders.Host}`);
-      else if (sanitizeTag ? sni : sni !== undefined) extraParts.push(`obfs-host=${sni}`);
-    } else {
-      if (hasTlsLayer) extraParts.push('over-tls=true');
-      if (sanitizeTag ? sni : sni !== undefined) extraParts.push(`tls-host=${sni}`);
-    }
-    if (includeFastOpen && proxy.tfo) extraParts.push('fast-open=true');
-    if (skipCert) extraParts.push('tls-verification=false');
-    return `vmess=${server}:${port}, method=${normalizeQxVmessMethod(proxy.cipher)}, password=${proxy.uuid || ''}${extraParts.length > 0 ? `, ${extraParts.join(', ')}` : ''}, tag=${name}`;
-  }
-
-  if (type === 'trojan') {
-    const extraParts: string[] = [];
-    if (proxy.network === 'ws' || (sanitizeTag && proxy['ws-opts'])) {
-      extraParts.push('obfs=ws');
-      const wsOpts = asRecord(proxy['ws-opts']) || asRecord(proxy.wsOpts);
-      const wsHeaders = asRecord(wsOpts?.headers);
-      if (wsOpts?.path) extraParts.push(`obfs-uri=${wsOpts.path}`);
-      if (wsHeaders?.Host) extraParts.push(`obfs-host=${wsHeaders.Host}`);
-    } else {
-      extraParts.push('over-tls=true');
-    }
-    if (sanitizeTag ? sni : sni !== undefined) extraParts.push(`tls-host=${sni}`);
-    if (includeFastOpen && proxy.obfs) extraParts.push(`obfs=${proxy.obfs}, obfs-host=${proxy['obfs-host'] || ''}`);
-    if (includeFastOpen && proxy.tfo) extraParts.push('fast-open=true');
-    if (skipCert) extraParts.push('tls-verification=false');
-    return `trojan=${server}:${port}, password=${proxy.password || ''}${extraParts.length > 0 ? `, ${extraParts.join(', ')}` : ''}, tag=${name}`;
-  }
-
-  if (type === 'vless') {
-    const extraParts = ['method=none'];
-    const transport = proxy.network || 'tcp';
-    const isReality = proxy.security === 'reality' || !!proxy['reality-opts'];
-    const hasTlsLayer = Boolean(proxy.tls) || isReality;
-    const hostValue = proxy.sni ?? proxy.servername;
-
-    if (transport === 'ws' || proxy['ws-opts']) {
-      extraParts.push(hasTlsLayer ? 'obfs=wss' : 'obfs=ws');
-      const wsOpts = asRecord(proxy['ws-opts']) || asRecord(proxy.wsOpts);
-      const wsHeaders = asRecord(wsOpts?.headers);
-      if (wsHeaders?.Host) extraParts.push(`obfs-host=${wsHeaders.Host}`);
-      else if (sanitizeTag ? hostValue : hostValue !== undefined) extraParts.push(`obfs-host=${hostValue}`);
-      if (wsOpts?.path) extraParts.push(`obfs-uri=${wsOpts.path}`);
-    } else if (transport === 'grpc' || proxy['grpc-opts']) {
-      extraParts.push(hasTlsLayer ? 'obfs=over-tls' : 'obfs=grpc');
-      if (sanitizeTag ? hostValue : hostValue !== undefined) extraParts.push(`obfs-host=${hostValue}`);
-      const grpcOpts = asRecord(proxy['grpc-opts']) || asRecord(proxy.grpcOpts);
-      if (!hasTlsLayer && grpcOpts?.['grpc-service-name']) extraParts.push(`obfs-uri=${grpcOpts['grpc-service-name']}`);
-    } else if (transport === 'xhttp' || proxy['xhttp-opts']) {
-      extraParts.push(hasTlsLayer ? 'obfs=over-tls' : 'obfs=http');
-      const xhttpOpts = asRecord(proxy['xhttp-opts']) || asRecord(proxy.xhttpOpts);
-      if (xhttpOpts?.host) extraParts.push(`obfs-host=${xhttpOpts.host}`);
-      else if (sanitizeTag ? hostValue : hostValue !== undefined) extraParts.push(`obfs-host=${hostValue}`);
-      if (!hasTlsLayer && xhttpOpts?.path) extraParts.push(`obfs-uri=${xhttpOpts.path}`);
-    } else if (hasTlsLayer) {
-      extraParts.push('obfs=over-tls');
-      if (sanitizeTag ? hostValue : hostValue !== undefined) extraParts.push(`obfs-host=${hostValue}`);
-    }
-
-    if (isReality) {
-      const realityOpts = asRecord(proxy['reality-opts']) || {};
-      if (realityOpts['public-key']) extraParts.push(`reality-base64-pubkey=${realityOpts['public-key']}`);
-      if (realityOpts['short-id']) extraParts.push(`reality-hex-shortid=${realityOpts['short-id']}`);
-    }
-    if (proxy.flow) extraParts.push(`vless-flow=${proxy.flow}`);
-    if (skipCert) extraParts.push('tls-verification=false');
-    return `vless=${server}:${port}, password=${proxy.uuid || ''}${extraParts.length > 0 ? `, ${extraParts.join(', ')}` : ''}, tag=${name}`;
-  }
-
-  if (type === 'http' || type === 'https') {
-    const extraParts: string[] = [];
-    if (type === 'https') extraParts.push('over-tls=true');
-    if (sanitizeTag ? sni : sni !== undefined) extraParts.push(`tls-host=${sni}`);
-    if (includeFastOpen && skipCert) extraParts.push('tls-verification=false');
-    return `http=${server}:${port}, username=${proxy.username || ''}, password=${proxy.password || ''}${extraParts.length > 0 ? `, ${extraParts.join(', ')}` : ''}, tag=${name}`;
-  }
-
-  if (type === 'hysteria2' || type === 'hy2') {
-    return null;
-  }
-
-  if (type === 'tuic') {
-    const parts: string[] = [];
-    if (proxy.uuid) parts.push(String(proxy.uuid || ''));
-    if (proxy.password) parts.push(String(proxy.password || ''));
-    if (sanitizeTag ? sni : sni !== undefined) parts.push(`sni=${sni}`);
-    const congestionControl = proxy['congestion-control'] || proxy['congestion-controller'];
-    if (congestionControl) parts.push(`congestion-controller=${congestionControl}`);
-    if (proxy['udp-relay-mode']) parts.push(`udp-relay=${proxy['udp-relay-mode']}`);
-    if (proxy.alpn) {
-      const alpn = Array.isArray(proxy.alpn) ? proxy.alpn.join(',') : proxy.alpn;
-      parts.push(`alpn=${alpn}`);
-    }
-    if (skipCert) parts.push('tls-verification=false');
-    return `tuic=${server}:${port}, ${parts.join(', ')}, tag=${name}`;
-  }
-
-  if (type === 'anytls') {
-    const extraParts = [`password=${proxy.password || ''}`, 'over-tls=true'];
-    extraParts.push(skipCert ? 'tls-verification=false' : 'tls-verification=true');
-    if (sanitizeTag ? sni : sni !== undefined) extraParts.push(`tls-host=${sni}`);
-    if (proxy.security === 'reality' || proxy['reality-opts']) {
-      const realityOpts = asRecord(proxy['reality-opts']) || {};
-      if (realityOpts['public-key']) extraParts.push(`reality-base64-pubkey=${realityOpts['public-key']}`);
-      if (realityOpts['short-id']) extraParts.push(`reality-hex-shortid=${realityOpts['short-id']}`);
-    }
-    extraParts.push(`fast-open=${proxy.tfo ? 'true' : 'false'}`);
-    extraParts.push(`udp-relay=${proxy.udp ? 'true' : 'false'}`);
-    return `anytls=${server}:${port}, ${extraParts.join(', ')}, tag=${name}`;
-  }
-
-  return null;
 }

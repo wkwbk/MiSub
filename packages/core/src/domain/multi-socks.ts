@@ -3,10 +3,11 @@
  * 同时供 Mihomo YAML 生成器与订阅浏览器门户页调用，确保节点过滤、去重、顺序与端口编号 100% 一致。
  */
 
-import type { ClashProxy, NodeIRBatchParseOptions, ProfileConfig, SettingsConfig } from '../types.js';
+import type { ClashProxy, NodeIR, NodeIRBatchParseOptions, ProfileConfig, SettingsConfig } from '../types.js';
+import { ensureNodeIR, isNodeIR, nodeIRToClashProxy } from '../ir/clash-ir.js';
+import { parseUrlsToNodeIRs } from '../ir/url-ir.js';
+import { isVirtualInfoNode } from '../ir/url-parsers/common.js';
 import { extractNodeMetadata } from '../node/metadata-extractor.js';
-import { isVirtualInfoProxy } from '../protocols/clash-parsers/common.js';
-import { urlsToClashProxies } from '../protocols/url-to-clash.js';
 import { isValidHttpUrlString } from '../utils/url-validators.js';
 
 export const DEFAULT_MULTI_SOCKS_START_PORT = 42001;
@@ -112,20 +113,32 @@ export function deduplicateNamesCollisionFree<T extends { name?: string }>(proxi
 }
 
 /**
- * 解析节点列表并执行统一的过滤、控制字符清理与无冲突去重
+ * 解析节点列表为标准 NodeIR[] 并执行统一的过滤、控制字符清理与无冲突去重
  */
-export function prepareClashProxiesFromNodeList(
+export function prepareNodeIRsFromNodeList(
   nodeList: string | ReadonlyArray<string>,
   parseOptions: NodeIRBatchParseOptions = {},
-): ClashProxy[] {
+): NodeIR[] {
   const rawLines = Array.isArray(nodeList) ? nodeList : String(cleanControlCharsCore(nodeList || '')).split(/\r?\n/);
   const urls = rawLines
     .map((line) => cleanControlCharsCore(String(line || '')).trim())
     .filter((line) => line && !line.startsWith('#'));
 
-  const proxies = deepCleanProxyControlChars(urlsToClashProxies(urls, parseOptions));
-  deduplicateNamesCollisionFree(proxies);
-  return proxies;
+  const irs = deepCleanProxyControlChars(parseUrlsToNodeIRs(urls, parseOptions));
+  deduplicateNamesCollisionFree(irs);
+  return irs;
+}
+
+/**
+ * 解析节点列表并执行统一的过滤、控制字符清理与无冲突去重（Clash 兼容导出）
+ */
+export function prepareClashProxiesFromNodeList(
+  nodeList: string | ReadonlyArray<string>,
+  parseOptions: NodeIRBatchParseOptions = {},
+): ClashProxy[] {
+  return prepareNodeIRsFromNodeList(nodeList, parseOptions)
+    .map((ir) => nodeIRToClashProxy(ir))
+    .filter((proxy): proxy is ClashProxy => proxy !== null);
 }
 
 /**
@@ -219,36 +232,51 @@ function isClashProxyLike(value: unknown): value is ClashProxy {
  * 确定性节点 <-> 本地 SOCKS5 端口绑定分配器（纯函数、无副作用、严格剥离上游敏感连接信息）
  */
 export function buildMultiSocksBindings(
-  nodes: string | ReadonlyArray<string | ClashProxy>,
+  nodes: string | ReadonlyArray<string | NodeIR | ClashProxy>,
   options: BuildMultiSocksBindingsOptions = {},
 ): MultiSocksBinding[] {
-  let preparedProxies: ClashProxy[];
+  let preparedNodes: Array<NodeIR | ClashProxy>;
 
   if (typeof nodes === 'string') {
-    preparedProxies = prepareClashProxiesFromNodeList(nodes, options.parseOptions);
+    preparedNodes = prepareNodeIRsFromNodeList(nodes, options.parseOptions);
   } else if (Array.isArray(nodes)) {
     if (nodes.length === 0) {
-      preparedProxies = [];
+      preparedNodes = [];
     } else if (nodes.every((item) => typeof item === 'string')) {
-      preparedProxies = prepareClashProxiesFromNodeList(nodes as string[], options.parseOptions);
+      preparedNodes = prepareNodeIRsFromNodeList(nodes as string[], options.parseOptions);
     } else {
-      const workingProxies = nodes.filter(isClashProxyLike).map((proxy) => ({
-        name: cleanControlCharsCore(String(proxy.name || '')).trim(),
-        type: proxy.type,
-        server: proxy.server,
-        port: proxy.port,
-        password: proxy.password,
-        metadata: proxy.metadata,
-      })) as ClashProxy[];
-      deduplicateNamesCollisionFree(workingProxies);
-      preparedProxies = workingProxies;
+      const workingNodes = nodes.filter(isClashProxyLike).map((node) => {
+        if (isNodeIR(node)) {
+          return {
+            ...node,
+            name: cleanControlCharsCore(String(node.name || '')).trim(),
+          };
+        }
+        const ir = ensureNodeIR(node);
+        if (ir) {
+          return {
+            ...ir,
+            name: cleanControlCharsCore(String(ir.name || '')).trim(),
+          };
+        }
+        return {
+          name: cleanControlCharsCore(String(node.name || '')).trim(),
+          type: node.type,
+          server: node.server,
+          port: node.port,
+          password: node.password,
+          metadata: node.metadata,
+        } as ClashProxy;
+      });
+      deduplicateNamesCollisionFree(workingNodes);
+      preparedNodes = workingNodes;
     }
   } else {
-    preparedProxies = [];
+    preparedNodes = [];
   }
 
-  const realProxies = preparedProxies.filter(
-    (proxy) => proxy && typeof proxy.name === 'string' && proxy.name.trim() !== '' && !isVirtualInfoProxy(proxy),
+  const realProxies = preparedNodes.filter(
+    (proxy) => proxy && typeof proxy.name === 'string' && proxy.name.trim() !== '' && !isVirtualInfoNode(proxy),
   );
 
   const startPort = normalizeStartPort(options.startPort);

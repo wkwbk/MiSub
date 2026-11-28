@@ -11,6 +11,12 @@ import type {
   NodeIRTransport,
   NodeIRTransportType,
 } from '../types.js';
+import {
+  collectRawWireguardAddresses,
+  resolveNodeIRWireguardAddresses,
+  extractWireguardBareIpPair,
+  isValidMihomoClientFingerprint,
+} from './wireguard-utils.js';
 
 const CLASH_TYPE_TO_IR_PROTOCOL: Record<string, NodeIRProtocol> = {
   ss: 'ss',
@@ -38,6 +44,22 @@ const CLASH_TYPE_TO_IR_PROTOCOL: Record<string, NodeIRProtocol> = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+/**
+ * 判断对象是否已经是标准 NodeIR（而非 ClashProxy）
+ */
+export function isNodeIR(value: unknown): value is NodeIR {
+  return isRecord(value) && typeof value.protocol === 'string' && !('type' in value);
+}
+
+/**
+ * 将 NodeIR 或 ClashProxy 统一规范化为 NodeIR
+ */
+export function ensureNodeIR(input: unknown): NodeIR | null {
+  if (!isRecord(input)) return null;
+  if (isNodeIR(input)) return input;
+  return clashProxyToNodeIR(input, { validate: false });
 }
 
 function toHeaderRecord(raw: unknown): Record<string, string | string[]> | undefined {
@@ -94,7 +116,9 @@ function extractTransportFromClashProxy(proxy: Record<string, unknown>, protocol
     ? String(proxy.network).toLowerCase()
     : protocol === 'hysteria' && proxy.protocol === 'udp'
       ? 'udp'
-      : 'tcp';
+      : protocol === 'wireguard'
+        ? 'udp'
+        : 'tcp';
 
   const transport: NodeIRTransport = { type: rawNetwork as NodeIRTransportType };
   const wsOpts = proxy['ws-opts'] || proxy.wsOpts;
@@ -109,7 +133,8 @@ function extractTransportFromClashProxy(proxy: Record<string, unknown>, protocol
 
   const grpcOpts = proxy['grpc-opts'] || proxy.grpcOpts;
   if (rawNetwork === 'grpc' && isRecord(grpcOpts)) {
-    if (grpcOpts['grpc-service-name']) transport.serviceName = String(grpcOpts['grpc-service-name']);
+    const svc = grpcOpts['grpc-service-name'] ?? grpcOpts.serviceName;
+    if (svc) transport.serviceName = String(svc);
     if (grpcOpts['grpc-mode']) transport.mode = String(grpcOpts['grpc-mode']);
   }
 
@@ -189,7 +214,11 @@ function extractTlsFromClashProxy(
   const scv = proxy['skip-cert-verify'] ?? proxy.skipCertVerify;
   if (scv !== undefined) tls.skipCertVerify = Boolean(scv);
 
-  const clientFingerprint = proxy['client-fingerprint'] ?? (protocol !== 'hysteria2' ? proxy.fingerprint : undefined);
+  const clientFingerprint =
+    proxy['client-fingerprint'] ??
+    proxy.clientFingerprint ??
+    proxy.fp ??
+    (protocol !== 'hysteria2' ? proxy.fingerprint : undefined);
   if (clientFingerprint) tls.clientFingerprint = String(clientFingerprint);
 
   if (protocol === 'hysteria2' && proxy.fingerprint) {
@@ -200,13 +229,23 @@ function extractTlsFromClashProxy(
     proxy.pinnedPeerCertSha256 || proxy['pinned-peer-cert-sha256'] || proxy['peer-cert-sha256'] || proxy.certSha256;
   if (pinned) tls.pinnedPeerCertSha256 = String(pinned);
 
+  if (proxy['server-cert-fingerprint-sha256']) {
+    tls.serverCertFingerprintSha256 = String(proxy['server-cert-fingerprint-sha256']);
+  }
+
   if (proxy['disable-sni'] !== undefined) tls.disableSni = Boolean(proxy['disable-sni']);
 
   if (isRecord(realityOpts)) {
     const reality: NodeIRReality = {};
-    if (realityOpts['public-key']) reality.publicKey = String(realityOpts['public-key']);
-    if (realityOpts['short-id']) reality.shortId = String(realityOpts['short-id']);
-    if (realityOpts['spider-x']) reality.spiderX = String(realityOpts['spider-x']);
+    if (realityOpts['public-key'] || realityOpts.publicKey || realityOpts.public_key) {
+      reality.publicKey = String(realityOpts['public-key'] || realityOpts.publicKey || realityOpts.public_key);
+    }
+    if (realityOpts['short-id'] || realityOpts.shortId || realityOpts.short_id) {
+      reality.shortId = String(realityOpts['short-id'] || realityOpts.shortId || realityOpts.short_id);
+    }
+    if (realityOpts['spider-x'] || realityOpts.spiderX) {
+      reality.spiderX = String(realityOpts['spider-x'] || realityOpts.spiderX);
+    }
     const sxm = realityOpts['support-x25519mlkem768'] ?? realityOpts.support_x25519mlkem768;
     if (sxm !== undefined) {
       reality.supportX25519mlkem768 = sxm === true || sxm === 'true' || sxm === 1 || sxm === '1';
@@ -234,10 +273,16 @@ function extractProtocolParams(
 ): Record<string, unknown> {
   const params: Record<string, unknown> = {};
   switch (protocol) {
-    case 'ss':
+    case 'ss': {
       if (proxy.plugin) params.plugin = proxy.plugin;
-      if (isRecord(proxy['plugin-opts'])) params.pluginOpts = { ...proxy['plugin-opts'] };
+      const pluginOpts = proxy['plugin-opts'] || proxy.pluginOpts;
+      if (isRecord(pluginOpts)) params.pluginOpts = { ...pluginOpts };
+      if (proxy.obfs) params.obfs = proxy.obfs;
+      if (proxy['obfs-host']) params.obfsHost = proxy['obfs-host'];
+      if (proxy['obfs-uri']) params.obfsUri = proxy['obfs-uri'];
+      if (proxy['udp-port'] !== undefined) params.udpPort = proxy['udp-port'];
       break;
+    }
     case 'ssr':
       if (proxy.protocol) params.ssrProtocol = proxy.protocol;
       if (proxy.obfs) params.obfs = proxy.obfs;
@@ -246,14 +291,25 @@ function extractProtocolParams(
       if (proxy.group !== undefined) params.group = proxy.group;
       if (proxy.udpport !== undefined) params.udpport = proxy.udpport;
       break;
+    case 'trojan':
+      if (proxy.obfs) params.obfs = proxy.obfs;
+      if (proxy['obfs-host']) params.obfsHost = proxy['obfs-host'];
+      break;
     case 'hysteria2':
     case 'hysteria':
       if (proxy.obfs) params.obfs = proxy.obfs;
       if (proxy['obfs-password'] !== undefined) params.obfsPassword = proxy['obfs-password'];
-      if (proxy.ports !== undefined) params.ports = proxy.ports;
+      if (proxy.ports !== undefined || proxy['port-hopping'] !== undefined) {
+        params.ports = proxy.ports ?? proxy['port-hopping'];
+      }
+      if (proxy['port-hopping-interval'] !== undefined) {
+        params.portHoppingInterval = proxy['port-hopping-interval'];
+      }
       if (proxy['hop-interval'] !== undefined) params.hopInterval = proxy['hop-interval'];
       if (proxy.up !== undefined || proxy['up-mbps'] !== undefined) params.up = proxy.up ?? proxy['up-mbps'];
-      if (proxy.down !== undefined || proxy['down-mbps'] !== undefined) params.down = proxy.down ?? proxy['down-mbps'];
+      if (proxy.down !== undefined || proxy['down-mbps'] !== undefined || proxy['download-bandwidth'] !== undefined) {
+        params.down = proxy.down ?? proxy['down-mbps'] ?? proxy['download-bandwidth'];
+      }
       if (proxy['fast-open'] !== undefined) params.fastOpen = Boolean(proxy['fast-open']);
       if (proxy['handshake-timeout'] !== undefined) params.handshakeTimeout = Number(proxy['handshake-timeout']);
       if (isRecord(proxy['realm-opts'])) params.realmOpts = { ...proxy['realm-opts'] };
@@ -277,6 +333,9 @@ function extractProtocolParams(
       }
       if (proxy['max-open-streams'] !== undefined) params.maxOpenStreams = Number(proxy['max-open-streams']);
       if (proxy['fast-open'] !== undefined) params.fastOpen = Boolean(proxy['fast-open']);
+      if (proxy.network) params.network = proxy.network;
+      if (proxy['port-hopping'] !== undefined) params.ports = proxy['port-hopping'];
+      if (proxy['port-hopping-interval'] !== undefined) params.portHoppingInterval = proxy['port-hopping-interval'];
       break;
     }
     case 'snell':
@@ -289,6 +348,7 @@ function extractProtocolParams(
       break;
     case 'anytls':
       if (proxy.padding !== undefined) params.padding = proxy.padding;
+      if (proxy.reuse !== undefined) params.reuse = Boolean(proxy.reuse);
       break;
     case 'naive+https':
     case 'naive+quic':
@@ -300,11 +360,16 @@ function extractProtocolParams(
     case 'socks5':
       if (rawType === 'socks5-tls' || proxy.tls === true) params.socksTls = true;
       break;
-    case 'wireguard':
-      if (proxy.ip || proxy['local-address']) params.ip = proxy.ip || proxy['local-address'];
-      if (proxy.ipv6) params.ipv6 = proxy.ipv6;
+    case 'wireguard': {
+      const addresses = collectRawWireguardAddresses(proxy.ip, proxy['local-address'], proxy.ipv6);
+      if (addresses.length > 0) {
+        params.addresses = addresses;
+        const { ipv4, ipv6 } = extractWireguardBareIpPair(addresses);
+        if (ipv4) params.ip = ipv4;
+        if (ipv6) params.ipv6 = ipv6;
+      }
       if (proxy['allowed-ips'] || proxy.allowedIPs) params.allowedIps = proxy['allowed-ips'] || proxy.allowedIPs;
-      if (proxy.reserved) params.reserved = proxy.reserved;
+      if (proxy.reserved !== undefined) params.reserved = proxy.reserved;
       if (proxy.mtu !== undefined) params.mtu = Number(proxy.mtu);
       if (proxy.dns) params.dns = proxy.dns;
       if (proxy['persistent-keepalive'] !== undefined) {
@@ -312,6 +377,7 @@ function extractProtocolParams(
       }
       if (proxy['remote-dns-resolve'] !== undefined) params.remoteDnsResolve = Boolean(proxy['remote-dns-resolve']);
       break;
+    }
     case 'mierus':
       if (proxy.transport) params.transport = proxy.transport;
       if (proxy.multiplexing !== undefined) params.multiplexing = proxy.multiplexing;
@@ -319,6 +385,11 @@ function extractProtocolParams(
       if (proxy.mtu !== undefined) params.mtu = Number(proxy.mtu);
       if (proxy.profile) params.profile = proxy.profile;
       break;
+  }
+  if (proxy['shadow-tls-password']) {
+    params.shadowTlsPassword = proxy['shadow-tls-password'];
+    if (proxy['shadow-tls-sni']) params.shadowTlsSni = proxy['shadow-tls-sni'];
+    if (proxy['shadow-tls-version'] !== undefined) params.shadowTlsVersion = proxy['shadow-tls-version'];
   }
   return params;
 }
@@ -351,8 +422,8 @@ export function clashProxyToNodeIR(
   if (proxy.token !== undefined) auth.token = String(proxy.token);
   if (proxy['private-key']) auth.privateKey = String(proxy['private-key']);
   if (proxy['public-key'] || proxy.publicKey) auth.publicKey = String(proxy['public-key'] || proxy.publicKey);
-  if (proxy['preshared-key'] || proxy.presharedKey) {
-    auth.presharedKey = String(proxy['preshared-key'] || proxy.presharedKey);
+  if (proxy['pre-shared-key'] || proxy['preshared-key'] || proxy.presharedKey) {
+    auth.presharedKey = String(proxy['pre-shared-key'] || proxy['preshared-key'] || proxy.presharedKey);
   }
   if (proxy.flow) auth.flow = String(proxy.flow);
   if (proxy.encryption) auth.encryption = String(proxy.encryption);
@@ -381,11 +452,26 @@ export function clashProxyToNodeIR(
   return parsed.success ? parsed.data : null;
 }
 
+export interface NodeIRToClashOptions {
+  stripMetadata?: boolean;
+  stripEchFingerprintConflict?: boolean;
+  validateClientFingerprint?: boolean;
+}
+
 /**
- * 将标准 NodeIR 还原为 Clash / Mihomo 代理对象
+ * 将标准 NodeIR 导出为严格合法的 Clash / Mihomo 代理对象
  */
-export function nodeIRToClashProxy(ir: NodeIR | null | undefined): ClashProxy | null {
+export function nodeIRToClashProxy(
+  ir: NodeIR | null | undefined,
+  options: NodeIRToClashOptions = {},
+): ClashProxy | null {
   if (!ir || typeof ir !== 'object') return null;
+
+  const {
+    stripMetadata = false,
+    stripEchFingerprintConflict = true,
+    validateClientFingerprint = true,
+  } = options;
 
   const protocol = String(ir.protocol || '').toLowerCase();
   const clashType =
@@ -428,7 +514,13 @@ export function nodeIRToClashProxy(ir: NodeIR | null | undefined): ClashProxy | 
   if (auth.token !== undefined) proxy.token = auth.token;
   if (auth.privateKey !== undefined) proxy['private-key'] = auth.privateKey;
   if (auth.publicKey !== undefined) proxy['public-key'] = auth.publicKey;
-  if (auth.presharedKey !== undefined) proxy['preshared-key'] = auth.presharedKey;
+  if (protocol === 'wireguard') {
+    if (auth.presharedKey !== undefined && auth.presharedKey !== '') {
+      proxy['pre-shared-key'] = auth.presharedKey;
+    }
+  } else if (auth.presharedKey !== undefined) {
+    proxy['preshared-key'] = auth.presharedKey;
+  }
   if (auth.flow !== undefined) proxy.flow = auth.flow;
   if (auth.encryption !== undefined) proxy.encryption = auth.encryption;
 
@@ -471,6 +563,16 @@ export function nodeIRToClashProxy(ir: NodeIR | null | undefined): ClashProxy | 
       if (transport.host !== undefined && xhttpOpts.host === undefined) xhttpOpts.host = transport.host;
       if (transport.mode !== undefined && xhttpOpts.mode === undefined) xhttpOpts.mode = transport.mode;
       if (transport.headers && !xhttpOpts.headers) xhttpOpts.headers = { ...transport.headers };
+      if (
+        validateClientFingerprint &&
+        isRecord(xhttpOpts['download-settings']) &&
+        xhttpOpts['download-settings']['client-fingerprint'] !== undefined &&
+        !isValidMihomoClientFingerprint(xhttpOpts['download-settings']['client-fingerprint'])
+      ) {
+        const nextDs = { ...xhttpOpts['download-settings'] };
+        delete nextDs['client-fingerprint'];
+        xhttpOpts['download-settings'] = nextDs;
+      }
       if (Object.keys(xhttpOpts).length > 0) proxy['xhttp-opts'] = xhttpOpts;
     }
   }
@@ -492,7 +594,16 @@ export function nodeIRToClashProxy(ir: NodeIR | null | undefined): ClashProxy | 
   }
   if (Array.isArray(tls.alpn) && tls.alpn.length > 0) proxy.alpn = [...tls.alpn];
   if (tls.skipCertVerify !== undefined) proxy['skip-cert-verify'] = tls.skipCertVerify;
-  if (tls.clientFingerprint) proxy['client-fingerprint'] = tls.clientFingerprint;
+
+  const hasEchConflict = Boolean(stripEchFingerprintConflict && tls.ech?.enabled);
+  if (
+    !hasEchConflict &&
+    tls.clientFingerprint &&
+    (!validateClientFingerprint || isValidMihomoClientFingerprint(tls.clientFingerprint))
+  ) {
+    proxy['client-fingerprint'] = tls.clientFingerprint;
+  }
+
   if (tls.fingerprint && protocol === 'hysteria2') proxy.fingerprint = tls.fingerprint;
   if (tls.pinnedPeerCertSha256) proxy.pinnedPeerCertSha256 = tls.pinnedPeerCertSha256;
   if (tls.disableSni !== undefined) proxy['disable-sni'] = tls.disableSni;
@@ -578,16 +689,20 @@ export function nodeIRToClashProxy(ir: NodeIR | null | undefined): ClashProxy | 
       if (protocol === 'naive+quic' || pp.quic) proxy.quic = true;
       if (protocol === 'naive+http') proxy.scheme = 'naive+http';
       break;
-    case 'wireguard':
-      if (pp.ip) proxy.ip = pp.ip;
-      if (pp.ipv6) proxy.ipv6 = pp.ipv6;
+    case 'wireguard': {
+      // Mihomo WireGuardOption 强制要求 ip / ipv6 为单个不带 CIDR 的 IP 字符串
+      const addresses = resolveNodeIRWireguardAddresses(pp);
+      const { ipv4, ipv6 } = extractWireguardBareIpPair(addresses);
+      if (ipv4) proxy.ip = ipv4;
+      if (ipv6) proxy.ipv6 = ipv6;
       if (pp.allowedIps) proxy['allowed-ips'] = pp.allowedIps;
-      if (pp.reserved) proxy.reserved = pp.reserved;
+      if (pp.reserved !== undefined) proxy.reserved = pp.reserved;
       if (pp.mtu !== undefined) proxy.mtu = pp.mtu;
       if (pp.dns) proxy.dns = pp.dns;
       if (pp.persistentKeepalive !== undefined) proxy['persistent-keepalive'] = pp.persistentKeepalive;
       if (pp.remoteDnsResolve !== undefined) proxy['remote-dns-resolve'] = pp.remoteDnsResolve;
       break;
+    }
     case 'mierus':
       if (pp.transport) proxy.transport = pp.transport;
       if (pp.multiplexing !== undefined) proxy.multiplexing = pp.multiplexing;
@@ -597,7 +712,7 @@ export function nodeIRToClashProxy(ir: NodeIR | null | undefined): ClashProxy | 
       break;
   }
 
-  if (ir.metadata) {
+  if (!stripMetadata && ir.metadata) {
     proxy.metadata = { ...ir.metadata };
   }
 

@@ -1,113 +1,17 @@
-import type { ClashProxy, NodeIR, NodeIRBatchParseOptions } from '../types.js';
-import { urlToClashProxy } from '../protocols/url-to-clash.js';
-import { convertClashProxyToUrl } from '../protocols/clash-to-url.js';
-import { extractName, parseHostPort, parseQueryParams } from '../protocols/clash-parsers/common.js';
+import type { NodeIR, NodeIRBatchParseOptions } from '../types.js';
+import { NodeIRSchema } from '../schemas/node-ir.js';
 import { extractValidNodes } from '../node/node-parser.js';
 import { extractNodeMetadata } from '../node/metadata-extractor.js';
 import { isLocalProxyEndpoint } from '../node/node-cleaner.js';
-import { clashProxyToNodeIR, nodeIRToClashProxy } from './clash-ir.js';
+import { isVirtualInfoNode, parseUrlToNodeIRRaw } from './url-parsers/index.js';
+import { serializeNodeIRToUrl } from './ir-to-url.js';
 
 export type { NodeIRBatchParseOptions };
 
 const HAS_EMOJI_REGEX = /([\u{1F1E6}-\u{1F1FF}]{2}|[\u{1F30D}-\u{1F30F}])/u;
 
-function parseAuthorityAndHost(url: string, schemeLength: number) {
-  const body = url.slice(schemeLength);
-  const hashIndex = body.indexOf('#');
-  const beforeHash = hashIndex === -1 ? body : body.slice(0, hashIndex);
-  const queryIndex = beforeHash.indexOf('?');
-  const authorityAndHost = queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
-  const atIndex = authorityAndHost.lastIndexOf('@');
-  const userInfo = atIndex === -1 ? '' : authorityAndHost.slice(0, atIndex);
-  const serverPart = atIndex === -1 ? authorityAndHost : authorityAndHost.slice(atIndex + 1);
-  const { server, port } = parseHostPort(serverPart);
-  return { userInfo, server, port };
-}
-
-function safeDecode(value: string): string {
-  try {
-    return decodeURIComponent(value || '');
-  } catch {
-    return value || '';
-  }
-}
-
-function parseNaiveToClashLikeProxy(url: string, scheme: string): ClashProxy | null {
-  const { userInfo, server, port } = parseAuthorityAndHost(url, `${scheme}://`.length);
-  if (!server || !port) return null;
-  const colonIndex = userInfo.indexOf(':');
-  const username = colonIndex === -1 ? safeDecode(userInfo) : safeDecode(userInfo.slice(0, colonIndex));
-  const password = colonIndex === -1 ? '' : safeDecode(userInfo.slice(colonIndex + 1));
-  const params = parseQueryParams(url);
-  const name = extractName(url) || `Naive-${server}`;
-
-  const proxy: ClashProxy = {
-    name,
-    type: 'naive',
-    scheme,
-    server,
-    port,
-    username,
-    password,
-    quic: scheme === 'naive+quic',
-    tls: scheme !== 'naive+http',
-  };
-  const rawPadding = params.get('padding');
-  if (rawPadding !== null) {
-    proxy.padding = rawPadding === 'true' ? true : rawPadding === 'false' ? false : rawPadding;
-  }
-  const extraHeaders = params.get('extra-headers');
-  if (extraHeaders) proxy['extra-headers'] = extraHeaders;
-  const sni = params.get('sni') || params.get('peer');
-  if (sni) {
-    proxy.sni = sni;
-    proxy.servername = sni;
-  }
-  if (params.get('allowInsecure') === '1' || params.get('insecure') === '1') {
-    proxy['skip-cert-verify'] = true;
-  }
-  return proxy;
-}
-
-function parseHysteriaV1ToClashLikeProxy(url: string): ClashProxy | null {
-  const { userInfo, server, port } = parseAuthorityAndHost(url, 'hysteria://'.length);
-  if (!server || !port) return null;
-  const params = parseQueryParams(url);
-  const password = safeDecode(userInfo) || params.get('auth') || '';
-  const name = extractName(url) || `Hysteria-${server}`;
-
-  const proxy: ClashProxy = {
-    name,
-    type: 'hysteria',
-    server,
-    port,
-    password,
-    auth: password,
-    udp: true,
-  };
-  const hyProtocol = params.get('protocol');
-  if (hyProtocol) proxy.protocol = hyProtocol;
-  const sni = params.get('sni') || params.get('peer');
-  if (sni) {
-    proxy.sni = sni;
-    proxy.servername = sni;
-  }
-  if (params.get('insecure') === '1' || params.get('allowInsecure') === '1') {
-    proxy['skip-cert-verify'] = true;
-  }
-  const up = params.get('up') || (params.get('upmbps') ? `${params.get('upmbps')} Mbps` : '');
-  const down = params.get('down') || (params.get('downmbps') ? `${params.get('downmbps')} Mbps` : '');
-  if (up) proxy.up = up;
-  if (down) proxy.down = down;
-  const obfs = params.get('obfs');
-  if (obfs) proxy.obfs = obfs;
-  const alpn = params.get('alpn');
-  if (alpn) proxy.alpn = alpn.split(',');
-  return proxy;
-}
-
 /**
- * 将单条代理 URI 解析为标准化 NodeIR
+ * 将单条代理 URI 直接解析为标准化 NodeIR（不经过 ClashProxy 中转）
  */
 export function parseUrlToNodeIR(
   url: string,
@@ -116,61 +20,25 @@ export function parseUrlToNodeIR(
   if (!url || typeof url !== 'string') return null;
   const trimmed = url.trim();
   if (!trimmed) return null;
-  const lower = trimmed.toLowerCase();
 
-  let clashLikeProxy: ClashProxy | null = null;
-  if (lower.startsWith('naive+https://')) {
-    clashLikeProxy = parseNaiveToClashLikeProxy(trimmed, 'naive+https');
-  } else if (lower.startsWith('naive+quic://')) {
-    clashLikeProxy = parseNaiveToClashLikeProxy(trimmed, 'naive+quic');
-  } else if (lower.startsWith('naive+http://')) {
-    clashLikeProxy = parseNaiveToClashLikeProxy(trimmed, 'naive+http');
-  } else if (lower.startsWith('hysteria://')) {
-    clashLikeProxy = parseHysteriaV1ToClashLikeProxy(trimmed);
-  } else {
-    clashLikeProxy = urlToClashProxy(trimmed);
-  }
+  const ir = parseUrlToNodeIRRaw(trimmed);
+  if (!ir) return null;
 
-  if (!clashLikeProxy) return null;
-  if (options.extractMetadata && !clashLikeProxy.metadata) {
-    clashLikeProxy.metadata = extractNodeMetadata(clashLikeProxy.name);
+  if (options.extractMetadata && !ir.metadata) {
+    ir.metadata = { ...extractNodeMetadata(ir.name) };
   }
-  return clashProxyToNodeIR(clashLikeProxy, {
-    validate: options.validate,
-    sourceUrl: trimmed,
-  });
+  ir.sourceUrl = trimmed;
+
+  if (options.validate === false) return ir;
+  const parsed = NodeIRSchema.safeParse(ir);
+  return parsed.success ? parsed.data : null;
 }
 
 /**
- * 将标准 NodeIR 序列化为代理 URI
+ * 将标准 NodeIR 直接序列化为代理 URI（不经过 ClashProxy 中转）
  */
 export function nodeIRToUrl(ir: NodeIR): string | null {
-  if (!ir || typeof ir !== 'object') return null;
-  const proxy = nodeIRToClashProxy(ir);
-  if (!proxy) return null;
-
-  if (ir.protocol === 'socks5' && (proxy.type === 'socks5-tls' || ir.tls?.enabled)) {
-    const plainProxy = { ...proxy, type: 'socks5' };
-    const baseUrl = convertClashProxyToUrl(plainProxy);
-    if (!baseUrl) return null;
-    const hashIdx = baseUrl.indexOf('#');
-    const beforeHash = hashIdx === -1 ? baseUrl : baseUrl.slice(0, hashIdx);
-    const fragment = hashIdx === -1 ? '' : baseUrl.slice(hashIdx);
-    const params = new URLSearchParams();
-    params.set('tls', '1');
-    if (ir.tls?.sni) params.set('sni', ir.tls.sni);
-    if (ir.tls?.skipCertVerify) params.set('allowInsecure', '1');
-    return `${beforeHash}?${params.toString()}${fragment}`;
-  }
-
-  const url = convertClashProxyToUrl(proxy);
-  if (!url) return null;
-
-  if (ir.protocol === 'naive+http' && url.startsWith('naive+https://')) {
-    return `naive+http://${url.slice('naive+https://'.length)}`;
-  }
-
-  return url;
+  return serializeNodeIRToUrl(ir);
 }
 
 /**
@@ -183,7 +51,7 @@ export function parseUrlsToNodeIRs(urls: string[], options: NodeIRBatchParseOpti
     .map((url): NodeIR | null => {
       const ir = parseUrlToNodeIR(url, { extractMetadata: true });
       if (!ir) return null;
-      if (isLocalProxyEndpoint(ir)) return null;
+      if (!isVirtualInfoNode(ir) && isLocalProxyEndpoint(ir)) return null;
 
       if (options.enableTfo !== undefined) ir.tfo = options.enableTfo;
       if (options.enableUdp !== undefined) {

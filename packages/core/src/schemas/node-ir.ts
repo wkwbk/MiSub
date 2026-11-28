@@ -99,6 +99,7 @@ export const NodeIRTlsSchema = z
     clientFingerprint: z.string().optional(),
     fingerprint: z.string().optional(),
     pinnedPeerCertSha256: z.string().optional(),
+    serverCertFingerprintSha256: z.string().optional(),
     disableSni: z.boolean().optional(),
     reality: NodeIRRealitySchema.optional(),
     ech: NodeIREchSchema.optional(),
