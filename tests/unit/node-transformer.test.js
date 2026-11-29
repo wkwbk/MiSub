@@ -238,4 +238,23 @@ describe('applyNodeTransformPipeline filters', () => {
       testSpy.mockRestore();
     }
   });
+
+  it('renders {subName} in applyNodeTransformPipeline when context.subName is supplied', () => {
+    const urls = ['ss://YWVzLTEyOC1nY206cGFzcw@hk.example.com:8388#NodeA'];
+    const cfg = {
+      enabled: true,
+      rename: {
+        template: {
+          enabled: true,
+          template: '{subName}-{name}',
+        },
+      },
+    };
+
+    const withSubName = applyNodeTransformPipeline(urls, cfg, { subName: 'MyAirport' });
+    expect(decodeURIComponent(withSubName[0])).toContain('#MyAirport-NodeA');
+
+    const withoutSubName = applyNodeTransformPipeline(urls, cfg);
+    expect(decodeURIComponent(withoutSubName[0])).toContain('#-NodeA');
+  });
 });

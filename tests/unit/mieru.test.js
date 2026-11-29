@@ -8,6 +8,8 @@ import { parseNodeList } from '@misub/core/node/node-parser.js';
 import { fetchSubscriptionNodes } from '../../functions/modules/subscription/security/node-fetcher.js';
 import { convertClashProxyToUrl } from '@misub/core/protocols/clash-to-url.js';
 import { urlToClashProxy } from '@misub/core/protocols/url-to-clash.js';
+import { parseMierusUrlToNodeIR } from '@misub/core/ir/url-parsers/modern.js';
+import { parseNodeInfo } from '@misub/core/node/geo-utils.js';
 
 const MIHOMO_MIERU_YAML = `proxies:
   - name: Mieru 文档节点
@@ -128,6 +130,71 @@ describe('Mihomo mieru YAML 导入', () => {
       'handshake-mode': 'standard',
       mtu: 1400,
       profile: 'default',
+    });
+  });
+
+  it('parses standard Ou-Mieru mierus:// URI with user:pass@host?port=&protocol=&multiplexing=#remark and round-trips to Clash YAML', () => {
+    const uri =
+      'mierus://alice:p%40ss%3A123@host.example.com?port=19488&protocol=TCP&multiplexing=MULTIPLEXING_OFF#Mieru-HK';
+    const ir = parseMierusUrlToNodeIR(uri);
+    expect(ir).toMatchObject({
+      name: 'Mieru-HK',
+      protocol: 'mierus',
+      server: 'host.example.com',
+      port: 19488,
+      auth: {
+        username: 'alice',
+        password: 'p@ss:123',
+      },
+      protocolParams: {
+        transport: 'TCP',
+        multiplexing: 'MULTIPLEXING_OFF',
+      },
+    });
+
+    const clashProxy = urlToClashProxy(uri);
+    expect(clashProxy).toMatchObject({
+      type: 'mieru',
+      name: 'Mieru-HK',
+      server: 'host.example.com',
+      port: 19488,
+      username: 'alice',
+      password: 'p@ss:123',
+      transport: 'TCP',
+      multiplexing: 'MULTIPLEXING_OFF',
+    });
+
+    const yamlOutput = yaml.load(generateBuiltinClashConfig(uri));
+    expect(yamlOutput.proxies[0]).toMatchObject({
+      type: 'mieru',
+      server: 'host.example.com',
+      port: 19488,
+      username: 'alice',
+      password: 'p@ss:123',
+      transport: 'TCP',
+      multiplexing: 'MULTIPLEXING_OFF',
+    });
+  });
+
+  it('supports IPv6 query port, rejects missing port without defaulting to 443, and parses host/port in parseNodeInfo', () => {
+    const ipv6Ir = parseMierusUrlToNodeIR('mierus://u:p@[2001:db8::1]?port=19488&protocol=UDP#v6');
+    expect(ipv6Ir).toMatchObject({
+      name: 'v6',
+      protocol: 'mierus',
+      server: '2001:db8::1',
+      port: 19488,
+      auth: { username: 'u', password: 'p' },
+      protocolParams: { transport: 'UDP' },
+    });
+
+    expect(parseMierusUrlToNodeIR('mierus://u:p@host.example.com?protocol=TCP#no-port')).toBeNull();
+
+    const parsedInfo = parseNodeInfo('mierus://user:pass@host.example.com?port=19488&protocol=TCP#Mieru-HK');
+    expect(parsedInfo).toMatchObject({
+      protocol: 'mierus',
+      server: 'host.example.com',
+      port: '19488',
+      name: 'Mieru-HK',
     });
   });
 });

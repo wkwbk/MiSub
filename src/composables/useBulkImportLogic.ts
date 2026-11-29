@@ -36,9 +36,17 @@ function isBatchOutcomeOk(result: unknown): boolean {
 
 export function needsServerParsing(text: string): boolean {
   if (/^v2rayn:\/\//im.test(text)) return true;
-  if (/^\s*proxies\s*:/im.test(text)) return true;
+  if (/^\s*(?:proxies|proxy-providers)\s*:/im.test(text)) return true;
   const trimmed = text.trim();
-  if (trimmed.startsWith('{') && (/"outbounds"\s*:/.test(trimmed) || /"nodes"\s*:/.test(trimmed))) return true;
+  if (
+    trimmed.startsWith('{') &&
+    (/"outbounds"\s*:/.test(trimmed) ||
+      /"nodes"\s*:/.test(trimmed) ||
+      /"proxies"\s*:/.test(trimmed) ||
+      /"proxy-providers"\s*:/.test(trimmed))
+  ) {
+    return true;
+  }
   if (trimmed.startsWith('[') && /"url"\s*:/.test(trimmed)) return true;
   return false;
 }

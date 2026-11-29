@@ -682,8 +682,12 @@ export function parseNodeInfo(nodeUrl: string): ParsedNodeInfo {
       const hIndex = body.indexOf('#');
       if (hIndex !== -1) body = body.substring(0, hIndex);
 
+      let rawQuery = '';
       const qIndex = body.indexOf('?');
-      if (qIndex !== -1) body = body.substring(0, qIndex);
+      if (qIndex !== -1) {
+        rawQuery = body.substring(qIndex + 1);
+        body = body.substring(0, qIndex);
+      }
 
       const atIndex = body.lastIndexOf('@');
       let serverPart = atIndex !== -1 ? body.substring(atIndex + 1) : body;
@@ -727,6 +731,15 @@ export function parseNodeInfo(nodeUrl: string): ParsedNodeInfo {
         if (parts.length >= 2) {
           server = parts[0];
           port = parts[1].split('/')[0];
+        } else if (parts.length === 1 && parts[0]) {
+          server = parts[0].split('/')[0];
+        }
+      }
+
+      if (!port && protocol === 'mierus' && rawQuery) {
+        const queryPort = (new URLSearchParams(rawQuery).get('port') || '').trim();
+        if (/^\d+$/.test(queryPort)) {
+          port = queryPort;
         }
       }
     }

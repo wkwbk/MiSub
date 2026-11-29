@@ -46,11 +46,15 @@ const generatedShortLink = ref('');
 let copyTimeout: ReturnType<typeof setTimeout> | undefined;
 let shortCopyTimeout: ReturnType<typeof setTimeout> | undefined;
 
-const formats = ['universal', 'Base64', 'Clash', 'Sing-Box', 'Surge', 'Loon', 'Shadowrocket'];
+const formats = ['universal', 'nodes', 'Base64', 'Clash', 'Sing-Box', 'Surge', 'Loon', 'Shadowrocket'];
 const selectedFormat = ref('universal');
 const selectedId = ref('default');
 
-const formatLabel = (format: string) => (format === 'universal' ? t('dashboard.linkCard.universalFormat') : format);
+const formatLabel = (format: string) => {
+  if (format === 'universal') return t('dashboard.linkCard.universalFormat');
+  if (format === 'nodes') return t('dashboard.linkCard.plainNodesFormat');
+  return format;
+};
 const isStableToken = (value: unknown): value is string =>
   typeof value === 'string' && value.trim() === value && /^[a-zA-Z0-9-_]+$/.test(value);
 
@@ -160,7 +164,8 @@ const subLink = computed(() => {
 
   const targetMapping: Record<string, string> = { 'Sing-Box': 'singbox', QuanX: 'quanx' };
   const formatKey = targetMapping[selectedFormat.value] || selectedFormat.value.toLowerCase();
-  return `${baseUrl}?${formatKey}`;
+  const separator = baseUrl.includes('?') ? '&' : '?';
+  return `${baseUrl}${separator}${formatKey}`;
 });
 
 const copyToClipboard = async () => {

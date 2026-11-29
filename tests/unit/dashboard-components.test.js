@@ -184,4 +184,18 @@ describe('dashboard UI components', () => {
     await wrapper.find('[data-testid="setup-task-profile"]').trigger('click');
     expect(wrapper.emitted('openProfiles')).toHaveLength(1);
   });
+
+  it('generates a ?nodes link when Plain Node URLs format is selected in RightPanel', async () => {
+    const wrapper = mountRightPanel({
+      config: { myToken: 'main-token', profileToken: 'share-token' },
+      profiles: [{ id: 'p1', customId: 'daily', name: '日常使用' }],
+    });
+
+    const nodesFormatBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '纯节点链接');
+    expect(nodesFormatBtn).toBeTruthy();
+
+    await nodesFormatBtn.trigger('click');
+    const input = wrapper.find('input');
+    expect(input.element.value).toMatch(/\/share-token\/main-token\?nodes$/);
+  });
 });

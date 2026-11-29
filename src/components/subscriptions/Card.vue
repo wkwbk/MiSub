@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import type { SubscriptionItem } from '@misub/core/types.js';
 import {
   Check,
+  Clock,
   Copy,
   ExternalLink,
   Eye,
@@ -247,32 +248,25 @@ function padTwoDigits(num: number): string {
   return String(num).padStart(2, '0');
 }
 
-const nodeCacheInfo = computed(() => {
-  if (props.misub.enableNodeCache !== true) return null;
-
-  const rawUpdatedAt = props.misub.nodeCacheUpdatedAt;
-  const parsedMs = typeof rawUpdatedAt === 'string' && rawUpdatedAt.trim() ? Date.parse(rawUpdatedAt) : Number.NaN;
-  if (!Number.isFinite(parsedMs)) {
-    return {
-      hasCache: false as const,
-      label: t('subscriptions.nodeCacheEmpty'),
-      isStale: false,
-      textClass: 'text-fg-subtle',
-      tooltip: t('subscriptions.nodeCacheEmptyTooltip'),
-    };
-  }
+function formatCardTimestamp(rawValue: unknown): { label: string; fullDateTime: string; ageMs: number } | null {
+  const parsedMs =
+    typeof rawValue === 'number'
+      ? rawValue
+      : typeof rawValue === 'string' && rawValue.trim()
+        ? Date.parse(rawValue)
+        : Number.NaN;
+  if (!Number.isFinite(parsedMs)) return null;
 
   const now = new Date();
-  const cacheDate = new Date(parsedMs);
+  const targetDate = new Date(parsedMs);
   const ageMs = now.getTime() - parsedMs;
-  const isStale = ageMs >= ONE_DAY_MS;
-  const timePart = `${padTwoDigits(cacheDate.getHours())}:${padTwoDigits(cacheDate.getMinutes())}`;
+  const timePart = `${padTwoDigits(targetDate.getHours())}:${padTwoDigits(targetDate.getMinutes())}`;
 
   const todayStart = new Date(now);
   todayStart.setHours(0, 0, 0, 0);
-  const cacheDayStart = new Date(cacheDate);
-  cacheDayStart.setHours(0, 0, 0, 0);
-  const calendarDayDiff = Math.round((todayStart.getTime() - cacheDayStart.getTime()) / ONE_DAY_MS);
+  const targetDayStart = new Date(targetDate);
+  targetDayStart.setHours(0, 0, 0, 0);
+  const calendarDayDiff = Math.round((todayStart.getTime() - targetDayStart.getTime()) / ONE_DAY_MS);
 
   let label = timePart;
   if (calendarDayDiff === 1) {
@@ -282,29 +276,56 @@ const nodeCacheInfo = computed(() => {
   } else if (calendarDayDiff >= 3 && calendarDayDiff <= 7) {
     label = `${t('subscriptions.nodeCacheDaysAgo', { count: calendarDayDiff })} ${timePart}`;
   } else if (calendarDayDiff > 7) {
-    const monthDay = `${padTwoDigits(cacheDate.getMonth() + 1)}-${padTwoDigits(cacheDate.getDate())} ${timePart}`;
-    label = cacheDate.getFullYear() === now.getFullYear() ? monthDay : `${cacheDate.getFullYear()}-${monthDay}`;
+    const monthDay = `${padTwoDigits(targetDate.getMonth() + 1)}-${padTwoDigits(targetDate.getDate())} ${timePart}`;
+    label = targetDate.getFullYear() === now.getFullYear() ? monthDay : `${targetDate.getFullYear()}-${monthDay}`;
   }
 
-  const fullDateTime = `${cacheDate.getFullYear()}-${padTwoDigits(cacheDate.getMonth() + 1)}-${padTwoDigits(cacheDate.getDate())} ${timePart}:${padTwoDigits(cacheDate.getSeconds())}`;
+  const fullDateTime = `${targetDate.getFullYear()}-${padTwoDigits(targetDate.getMonth() + 1)}-${padTwoDigits(targetDate.getDate())} ${timePart}:${padTwoDigits(targetDate.getSeconds())}`;
+  return { label, fullDateTime, ageMs };
+}
+
+const nodeCacheInfo = computed(() => {
+  if (props.misub.enableNodeCache !== true) return null;
+
+  const formatted = formatCardTimestamp(props.misub.nodeCacheUpdatedAt);
+  if (!formatted) {
+    return {
+      hasCache: false as const,
+      label: t('subscriptions.nodeCacheEmpty'),
+      isStale: false,
+      textClass: 'text-fg-subtle',
+      tooltip: t('subscriptions.nodeCacheEmptyTooltip'),
+    };
+  }
+
+  const isStale = formatted.ageMs >= ONE_DAY_MS;
   const statusLabel = isStale ? t('subscriptions.nodeCacheStaleStatus') : t('subscriptions.nodeCacheFreshStatus');
   const count = props.misub.nodeCacheCount;
   const countLabel =
     typeof count === 'number' && Number.isFinite(count) && count > 0
       ? t('subscriptions.nodeCacheTooltipCount', { count })
       : '';
-  const tooltip = [t('subscriptions.nodeCacheTimeLabel'), fullDateTime, statusLabel, countLabel]
+  const tooltip = [t('subscriptions.nodeCacheTimeLabel'), formatted.fullDateTime, statusLabel, countLabel]
     .filter(Boolean)
     .join(' · ');
 
   return {
     hasCache: true as const,
-    label,
+    label: formatted.label,
     isStale,
     textClass: isStale
       ? 'font-medium text-amber-600 dark:text-amber-400'
       : 'font-medium text-emerald-600 dark:text-emerald-400',
     tooltip,
+  };
+});
+
+const lastUpdateInfo = computed(() => {
+  const formatted = formatCardTimestamp(props.misub.lastUpdate);
+  if (!formatted) return null;
+  return {
+    label: formatted.label,
+    tooltip: `${t('subscriptions.lastUpdateLabel')} · ${formatted.fullDateTime}`,
   };
 });
 </script>
@@ -578,21 +599,35 @@ const nodeCacheInfo = computed(() => {
         </div>
 
         <div
-          v-if="nodeCacheInfo"
-          class="flex items-center justify-between gap-2 border-t border-line/60 pt-2 text-xs"
+          v-if="lastUpdateInfo || nodeCacheInfo"
+          class="space-y-1.5 border-t border-line/60 pt-2 text-xs"
         >
-          <span class="text-fg-muted">{{ t('subscriptions.nodeCacheTimeLabel') }}</span>
-          <span
-            :class="nodeCacheInfo.textClass"
-            :title="nodeCacheInfo.tooltip"
-            class="inline-flex items-center gap-1 shrink-0 font-mono text-xs leading-none"
-            data-testid="subscription-node-cache-badge"
-          >
-            <ShieldAlert v-if="nodeCacheInfo.hasCache && nodeCacheInfo.isStale" class="h-3 w-3 shrink-0" />
-            <ShieldCheck v-else-if="nodeCacheInfo.hasCache" class="h-3 w-3 shrink-0" />
-            <Shield v-else class="h-3 w-3 shrink-0" />
-            <span>{{ nodeCacheInfo.label }}</span>
-          </span>
+          <div v-if="lastUpdateInfo" class="flex items-center justify-between gap-2">
+            <span class="text-fg-muted">{{ t('subscriptions.lastUpdateLabel') }}</span>
+            <span
+              :title="lastUpdateInfo.tooltip"
+              class="inline-flex items-center gap-1 shrink-0 font-mono text-xs leading-none text-fg-muted"
+              data-testid="subscription-last-update"
+            >
+              <Clock class="h-3 w-3 shrink-0" />
+              <span>{{ lastUpdateInfo.label }}</span>
+            </span>
+          </div>
+
+          <div v-if="nodeCacheInfo" class="flex items-center justify-between gap-2">
+            <span class="text-fg-muted">{{ t('subscriptions.nodeCacheTimeLabel') }}</span>
+            <span
+              :class="nodeCacheInfo.textClass"
+              :title="nodeCacheInfo.tooltip"
+              class="inline-flex items-center gap-1 shrink-0 font-mono text-xs leading-none"
+              data-testid="subscription-node-cache-badge"
+            >
+              <ShieldAlert v-if="nodeCacheInfo.hasCache && nodeCacheInfo.isStale" class="h-3 w-3 shrink-0" />
+              <ShieldCheck v-else-if="nodeCacheInfo.hasCache" class="h-3 w-3 shrink-0" />
+              <Shield v-else class="h-3 w-3 shrink-0" />
+              <span>{{ nodeCacheInfo.label }}</span>
+            </span>
+          </div>
         </div>
       </div>
 

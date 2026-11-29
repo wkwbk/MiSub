@@ -1,4 +1,5 @@
 import { NODE_PROTOCOL_REGEX } from '@misub/core/protocols/constants.js';
+import { parseNodeInfo } from '@misub/core/node/geo-utils.js';
 import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
 import { getItemTags, matchesTagFilter } from '@/utils/tags.js';
 
@@ -136,7 +137,7 @@ export function getManualNodeProtocol(url: string | null | undefined): string {
   if (lowerUrl.startsWith('trojan://')) return 'trojan';
   if (lowerUrl.startsWith('wireguard://') || lowerUrl.startsWith('wg://')) return 'wireguard';
   if (lowerUrl.startsWith('juicity://')) return 'juicity';
-  if (lowerUrl.startsWith('mieru://')) return 'mieru';
+  if (lowerUrl.startsWith('mierus://') || lowerUrl.startsWith('mieru://')) return 'mieru';
   if (lowerUrl.startsWith('ssh://')) return 'ssh';
   if (lowerUrl.startsWith('socks5://') || lowerUrl.startsWith('socks://')) return 'socks5';
   if (lowerUrl.startsWith('snell://')) return 'snell';
@@ -249,6 +250,17 @@ export function collectNodeAttributeOptions(
   return { protocols, countries, networks };
 }
 
+export function extractManualNodeServerHost(url?: string): string {
+  if (!url || typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  const info = parseNodeInfo(trimmed);
+  return String(info?.server || '')
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .toLowerCase();
+}
+
 export function filterManualNodes(
   nodes: StoreMisubItem[],
   searchTerm: string,
@@ -286,6 +298,15 @@ export function filterManualNodes(
       if (info.ip && String(info.ip).toLowerCase().includes(searchQuery)) return true;
       if (info.country && String(info.country).toLowerCase().includes(searchQuery)) return true;
       if (info.countryCode && String(info.countryCode).toLowerCase() === searchQuery) return true;
+    }
+
+    const serverHost = extractManualNodeServerHost(node.url);
+    const normalizedHostQuery = searchQuery.replace(/^\[|\]$/g, '');
+    if (
+      serverHost &&
+      (serverHost.includes(searchQuery) || (normalizedHostQuery && serverHost.includes(normalizedHostQuery)))
+    ) {
+      return true;
     }
 
     return false;

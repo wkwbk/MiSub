@@ -32,9 +32,13 @@ import {
 interface NodeCountPayload {
   count?: number;
   userInfo?: StoreMisubItem['userInfo'];
+  lastUpdate?: string | null;
+  lastUpdated?: string | null;
   data?: {
     count?: number;
     userInfo?: StoreMisubItem['userInfo'];
+    lastUpdate?: string | null;
+    lastUpdated?: string | null;
   };
 }
 
@@ -52,6 +56,7 @@ interface BatchUpdateResultItem {
   success?: boolean;
   nodeCount?: number;
   userInfo?: StoreMisubItem['userInfo'];
+  lastUpdated?: string | null;
   error?: string;
 }
 
@@ -304,6 +309,7 @@ export function useSubscriptions() {
       dataStore.applySubscriptionRuntimeUpdate(subToUpdate.id, {
         nodeCount: data.count || 0,
         userInfo: data.userInfo || null,
+        lastUpdate: data.lastUpdate || data.lastUpdated || new Date().toISOString(),
         lastError: null,
       });
 
@@ -587,6 +593,7 @@ export function useSubscriptions() {
             dataStore.applySubscriptionRuntimeUpdate(sub.id, {
               nodeCount: updateResult.nodeCount ?? 0,
               ...(updateResult.userInfo !== undefined ? { userInfo: updateResult.userInfo } : {}),
+              lastUpdate: updateResult.lastUpdated || new Date().toISOString(),
               lastError: null,
             });
             successCount++;

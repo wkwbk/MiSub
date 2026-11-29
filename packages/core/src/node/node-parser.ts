@@ -33,6 +33,36 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
+function extractClashProxiesFromObject(obj: Record<string, unknown>): string[] {
+  const result: string[] = [];
+  const proxies = obj.proxies || obj.Proxy;
+  if (Array.isArray(proxies)) {
+    proxies.forEach((proxy) => {
+      const url = convertClashProxyToUrl(proxy);
+      if (url) result.push(url);
+    });
+  }
+
+  const providers = obj['proxy-providers'];
+  if (isRecord(providers)) {
+    for (const provider of Object.values(providers)) {
+      if (!isRecord(provider)) continue;
+      if (
+        typeof provider.type === 'string' &&
+        provider.type.trim().toLowerCase() === 'inline' &&
+        Array.isArray(provider.payload)
+      ) {
+        for (const proxy of provider.payload) {
+          const url = convertClashProxyToUrl(proxy);
+          if (url) result.push(url);
+        }
+      }
+    }
+  }
+
+  return result;
+}
+
 /**
  * 从文本中提取所有有效的节点 URL
  * 支持：Clash YAML, Sing-box JSON, Base64, 纯文本列表, Surge/QX 参数文本
@@ -48,6 +78,11 @@ export function extractValidNodes(text: string): string[] {
       const jsonObj: unknown = JSON.parse(trimmed);
       if (isRecord(jsonObj) && Array.isArray(jsonObj.outbounds)) {
         nodes = extractSingboxNodes(jsonObj);
+        if (nodes.length > 0) return nodes;
+      }
+
+      if (isRecord(jsonObj)) {
+        nodes = extractClashProxiesFromObject(jsonObj);
         if (nodes.length > 0) return nodes;
       }
 
@@ -73,17 +108,12 @@ export function extractValidNodes(text: string): string[] {
   }
 
   const lowerText = text.toLowerCase();
-  if (/\bproxies\s*:/.test(lowerText)) {
+  if (/\bproxies\s*:/.test(lowerText) || /\bproxy-providers\s*:/.test(lowerText)) {
     try {
       const loaded = yaml.load(text);
       const yamlObj = isRecord(loaded) ? loaded : null;
-      const proxies = yamlObj?.proxies || yamlObj?.Proxy;
-
-      if (Array.isArray(proxies)) {
-        proxies.forEach((proxy) => {
-          const url = convertClashProxyToUrl(proxy);
-          if (url) nodes.push(url);
-        });
+      if (yamlObj) {
+        nodes = extractClashProxiesFromObject(yamlObj);
         if (nodes.length > 0) return nodes;
       }
     } catch (e) {

@@ -130,6 +130,7 @@ const getProtocol = (url?: string) => {
   if (lowerUrl.startsWith('socks5://') || lowerUrl.startsWith('socks://')) return { name: 'SOCKS5', color: 'lime' };
   if (lowerUrl.startsWith('snell://')) return { name: 'Snell', color: 'indigo' };
   if (lowerUrl.startsWith('naive+')) return { name: 'Naive', color: 'pink' };
+  if (lowerUrl.startsWith('mierus://') || lowerUrl.startsWith('mieru://')) return { name: 'Mieru', color: 'teal' };
   if (lowerUrl.startsWith('http')) return { name: 'HTTP', color: 'green' };
   return null;
 };

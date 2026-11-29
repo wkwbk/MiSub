@@ -2,7 +2,7 @@
 import { useI18n } from '@/i18n/index.js';
 import { computed, markRaw, ref, watch } from 'vue';
 import type { ProfileConfig } from '@misub/core/types.js';
-import { Box, Code2, Copy, Download, Link2, Loader2, Monitor, RefreshCw, Send, X, Zap } from '@lucide/vue';
+import { Box, Code2, Copy, Download, FileText, Link2, Loader2, Monitor, RefreshCw, Send, X, Zap } from '@lucide/vue';
 import Modal from '@/components/ui/Modal.vue';
 import { useToastStore } from '@/stores/useToastStore.js';
 import { useSettingsStore } from '@/stores/useSettingsStore.js';
@@ -103,6 +103,13 @@ const clients = computed(() => [
     format: '?base64',
   },
   {
+    name: t('copyLink.plainNodes'),
+    hint: t('copyLink.plainNodesHint'),
+    type: 'nodes',
+    icon: markRaw(FileText),
+    format: '?nodes',
+  },
+  {
     name: 'Quantumult X',
     type: 'quanx',
     icon: markRaw(Monitor),
@@ -116,10 +123,15 @@ const copyToClipboard = async (format: string) => {
     return;
   }
 
-  const link =
-    format === 'shadowrocket-config'
-      ? shadowrocketConfigUrl(baseUrl.value, props.profile?.name)
-      : `${baseUrl.value}${format}`;
+  let link: string;
+  if (format === 'shadowrocket-config') {
+    link = shadowrocketConfigUrl(baseUrl.value, props.profile?.name);
+  } else if (format.startsWith('?')) {
+    const separator = baseUrl.value.includes('?') ? '&' : '?';
+    link = `${baseUrl.value}${separator}${format.slice(1)}`;
+  } else {
+    link = `${baseUrl.value}${format}`;
+  }
   const copied = await copyTextToClipboard(link);
   if (copied) {
     showToast(t('copyLink.copied'), 'success');

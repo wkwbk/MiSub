@@ -5,6 +5,7 @@
 
 import type {
   ManualNodeItem,
+  NodeRecord,
   OperatorRule,
   ProfilePrefixSettings,
   SettingsConfig,
@@ -189,7 +190,11 @@ export async function generateCombinedNodeList(
   // --- 阶段 1: 数据准备与手动节点处理 ---
 
   // [增强修复] 定义统一的订阅源级转换中枢
-  const applySubscriptionTransforms = async (nodes: string[], subSource: SubscriptionSourceItem): Promise<string[]> => {
+  const applySubscriptionTransforms = async (
+    nodes: string[],
+    subSource: SubscriptionSourceItem,
+    isRemoteSubscription = true,
+  ): Promise<string[]> => {
     if (!nodes || nodes.length === 0) return [];
 
     let currentNodes = [...nodes];
@@ -209,7 +214,7 @@ export async function generateCombinedNodeList(
 
     if (subOperators.length > 0) {
       currentNodes = await runOperatorChain(currentNodes, subOperators, {
-        subName: subSource?.name,
+        subName: isRemoteSubscription ? String(subSource?.name || '') : '',
         userAgent,
         config,
       });
@@ -248,7 +253,7 @@ export async function generateCombinedNodeList(
       const finalRawUrl = shouldAddPrefix ? prependNodeName(processedUrl, manualNodePrefix) : processedUrl;
 
       // [核心对齐] 对手动节点应用订阅源级转换（算子+过滤 + 组级诊断）
-      const transformed = await applySubscriptionTransforms([finalRawUrl], sub);
+      const transformed = await applySubscriptionTransforms([finalRawUrl], sub, false);
       if (transformed.length > 0) {
         manualProcessedLines.push(...transformed);
       }
@@ -445,6 +450,23 @@ export async function generateCombinedNodeList(
   const processedSubContents = await Promise.all(subPromises);
 
   // --- 阶段 1: 原始数据汇聚 (Raw Data Aggregation) ---
+  const nodeMetadataByUrl = new Map<string, Partial<NodeRecord>>();
+  for (const rawManualLine of manualProcessedLines) {
+    const trimmedLine = String(rawManualLine || '').trim();
+    if (trimmedLine && !nodeMetadataByUrl.has(trimmedLine)) {
+      nodeMetadataByUrl.set(trimmedLine, { subName: '' });
+    }
+  }
+  processedSubContents.forEach((content, idx) => {
+    const subName = String(httpSubs[idx]?.name || '');
+    for (const rawLine of String(content || '').split('\n')) {
+      const trimmedLine = rawLine.trim();
+      if (trimmedLine && !nodeMetadataByUrl.has(trimmedLine)) {
+        nodeMetadataByUrl.set(trimmedLine, { subName });
+      }
+    }
+  });
+
   const rawCombinedLines = (processedManualNodeList + '\n' + processedSubContents.join('\n'))
     .split('\n')
     .map((line) => line.trim())
@@ -454,7 +476,14 @@ export async function generateCombinedNodeList(
   let currentLines = [...new Set(rawCombinedLines)];
 
   if (!shouldKeepEmoji) {
-    currentLines = currentLines.map((line) => removeFlagEmoji(line));
+    currentLines = currentLines.map((line) => {
+      const cleaned = removeFlagEmoji(line);
+      if (cleaned !== line && nodeMetadataByUrl.has(line) && !nodeMetadataByUrl.has(cleaned)) {
+        const meta = nodeMetadataByUrl.get(line);
+        if (meta) nodeMetadataByUrl.set(cleaned, meta);
+      }
+      return cleaned;
+    });
   }
 
   // --- 阶段 2: 核心转换引擎 (Logic Transformation Engine) ---
@@ -481,6 +510,7 @@ export async function generateCombinedNodeList(
       subName: profilePrefixSettings?.name,
       userAgent,
       config,
+      nodeMetadataByUrl,
     });
   }
 

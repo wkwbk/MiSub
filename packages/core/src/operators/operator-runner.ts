@@ -104,7 +104,12 @@ function opFilter(nodes: NodeRecord[], params?: OperatorFilterParams): NodeRecor
   return result;
 }
 
-function opRename(nodes: NodeRecord[], params?: OperatorRenameParams): NodeRecord[] {
+function resolveRecordSubName(record: NodeRecord, context?: OperatorContext): string {
+  if (typeof record.subName === 'string') return record.subName;
+  return typeof context?.subName === 'string' ? context.subName : '';
+}
+
+function opRename(nodes: NodeRecord[], params?: OperatorRenameParams, context?: OperatorContext): NodeRecord[] {
   if (!params) return nodes;
   const { regex, template } = params;
   let result = [...nodes];
@@ -122,6 +127,7 @@ function opRename(nodes: NodeRecord[], params?: OperatorRenameParams): NodeRecor
           emoji: enriched.emoji,
           server: r.server,
           port: r.port,
+          subName: resolveRecordSubName(r, context),
         };
 
         // 核心增强：允许在正则替换中使用 {regionZh} 等变量
@@ -176,6 +182,7 @@ function opRename(nodes: NodeRecord[], params?: OperatorRenameParams): NodeRecor
         emoji: enriched.emoji,
         server: r.server,
         port: r.port,
+        subName: resolveRecordSubName(r, context),
         index: groupIndex + (Number(template.offset || template.indexStart) || 1) - 1,
         globalIndex: index + (Number(template.offset || template.indexStart) || 1),
       };
@@ -233,6 +240,7 @@ async function opScript(
             ...node,
             index: index + 1,
             target: context?.target || '',
+            subName: resolveRecordSubName(node, context),
           }) || node.name;
         if (nextName === node.name) return node;
         return {
@@ -295,7 +303,7 @@ export async function runOperatorChain(
         records = opFilter(records, params as OperatorFilterParams);
         break;
       case 'rename':
-        records = opRename(records, params as OperatorRenameParams);
+        records = opRename(records, params as OperatorRenameParams, enrichedContext);
         break;
       case 'script':
         records = await opScript(records, params as OperatorScriptParams, enrichedContext);

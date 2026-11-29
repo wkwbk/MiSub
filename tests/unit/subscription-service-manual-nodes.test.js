@@ -201,4 +201,57 @@ describe('subscription-service 手动节点健壮性', () => {
     expect(proxies[0].type).toBe('ssr');
     expect(proxies[0].name).toContain('月兔 - 台湾 1');
   });
+
+  it('在订阅组 rename 算子中使用 {subName} 时仅机场节点带订阅名，手动节点回退为空', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('ss://YWVzLTEyOC1nY206cGFzcw@hk.example.com:8388#HK-1', { status: 200 })),
+    );
+
+    const result = await generateCombinedNodeList(
+      {},
+      { enableAccessLog: false, enableFlagEmoji: false },
+      'Base64',
+      [
+        {
+          id: 'manual-1',
+          name: '自建节点',
+          url: 'trojan://pass@manual.example.com:443#Self',
+          enabled: true,
+        },
+        {
+          id: 'sub-1',
+          name: '机场A',
+          url: 'https://example.com/sub',
+          enabled: true,
+        },
+      ],
+      '',
+      {
+        name: '我的订阅组',
+        enableManualNodes: false,
+        enableSubscriptions: false,
+        operators: [
+          {
+            type: 'rename',
+            params: {
+              template: {
+                enabled: true,
+                template: 'Sub:{subName}|{name}',
+                indexScope: 'global',
+              },
+            },
+          },
+        ],
+      },
+      false,
+    );
+
+    const lines = result
+      .trim()
+      .split('\n')
+      .map((line) => decodeURIComponent(line));
+    expect(lines.some((line) => line.includes('#Sub:|自建节点'))).toBe(true);
+    expect(lines.some((line) => line.includes('#Sub:机场A|HK-1'))).toBe(true);
+  });
 });

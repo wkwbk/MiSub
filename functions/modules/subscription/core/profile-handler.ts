@@ -280,9 +280,19 @@ export async function handleProfileMode(
 
   if (applyTransform) {
     const nodeUrls = allNodes.map((node) => node.url);
-    const nodeMetadataByUrl = new Map<string, Partial<NodeRecord>>(
-      allNodes.map((node) => [node.url, { tags: Array.isArray(node.tags) ? node.tags : [] }]),
-    );
+    const nodeMetadataByUrl = new Map<string, Partial<NodeRecord>>();
+    for (const result of allResults) {
+      if (!result.success) continue;
+      const subName = result.isManualNode ? '' : String(result.subscriptionName || '');
+      for (const node of result.nodes) {
+        if (!nodeMetadataByUrl.has(node.url)) {
+          nodeMetadataByUrl.set(node.url, {
+            tags: Array.isArray(node.tags) ? node.tags : [],
+            subName,
+          });
+        }
+      }
+    }
 
     let activeOperators = ensureArray<OperatorRule>(profile?.operators);
     if (!activeOperators.length && profileNodeTransform?.enabled && profileNodeTransform?.operators) {
@@ -313,10 +323,14 @@ export async function handleProfileMode(
           ? (effectiveNodeTransform.rename as { template?: { template?: string } })
           : null;
       const effectiveTemplate = renameObj?.template?.template || defaultTemplate;
-      transformedUrls = applyNodeTransformPipeline(nodeUrls, {
-        ...effectiveNodeTransform,
-        enableEmoji: settings.enableFlagEmoji !== false && effectiveTemplate.includes('{emoji}'),
-      });
+      transformedUrls = applyNodeTransformPipeline(
+        nodeUrls,
+        {
+          ...effectiveNodeTransform,
+          enableEmoji: settings.enableFlagEmoji !== false && effectiveTemplate.includes('{emoji}'),
+        },
+        { subName: profile?.name },
+      );
     }
 
     processedNodes = transformedUrls.map((transformedUrl) => {

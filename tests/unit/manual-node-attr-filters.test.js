@@ -116,4 +116,52 @@ describe('manual node dynamic attribute filtering', () => {
     // Original node tags remain completely untouched
     expect(dataStore.subscriptions[0].tags).toEqual(['Evoxt']);
   });
+
+  it('identifies mierus:// as mieru protocol', () => {
+    expect(getManualNodeProtocol('mierus://user:pass@host.example.com?port=19488#m')).toBe('mieru');
+  });
+
+  it('matches server domain, IPv4, IPv6, and VMess host while ignoring query-parameter noise', () => {
+    const vmessPayload = Buffer.from(
+      JSON.stringify({ v: '2', ps: 'VMess-SG', add: 'vmess.edge.example.net', port: '443', id: 'uuid' }),
+      'utf8',
+    ).toString('base64');
+
+    const hostNodes = [
+      {
+        id: 'd1',
+        name: 'HK-Line',
+        url: 'vless://uuid@hk.node.example.com:443?sni=noise.example.org&host=cdn.noise.net#HK-Line',
+        enabled: true,
+      },
+      {
+        id: 'ip4',
+        name: 'US-Direct',
+        url: 'trojan://pass@203.0.113.10:443#US-Direct',
+        enabled: true,
+      },
+      {
+        id: 'ip6',
+        name: 'JP-v6',
+        url: 'hysteria2://pass@[2001:db8::42]:443#JP-v6',
+        enabled: true,
+      },
+      {
+        id: 'vm',
+        name: 'VMess-SG',
+        url: `vmess://${vmessPayload}`,
+        enabled: true,
+      },
+    ];
+
+    expect(filterManualNodes(hostNodes, 'hk.node.example.com').map((n) => n.id)).toEqual(['d1']);
+    expect(filterManualNodes(hostNodes, '203.0.113.10').map((n) => n.id)).toEqual(['ip4']);
+    expect(filterManualNodes(hostNodes, '2001:db8::42').map((n) => n.id)).toEqual(['ip6']);
+    expect(filterManualNodes(hostNodes, '[2001:db8::42]').map((n) => n.id)).toEqual(['ip6']);
+    expect(filterManualNodes(hostNodes, 'vmess.edge.example.net').map((n) => n.id)).toEqual(['vm']);
+
+    // Query parameter noise must not match
+    expect(filterManualNodes(hostNodes, 'noise.example.org')).toEqual([]);
+    expect(filterManualNodes(hostNodes, 'cdn.noise.net')).toEqual([]);
+  });
 });

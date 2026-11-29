@@ -292,4 +292,33 @@ describe('protective node cache metadata & card display', () => {
     expect(store.subscriptions[0].nodeCacheUpdatedAt).toBe('2026-11-28T06:00:00.000Z');
     expect(store.subscriptions[0].nodeCacheCount).toBe(18);
   });
+
+  it('renders lastUpdate with relative time and full-datetime tooltip even when protective cache is disabled', () => {
+    const updatedTs = new Date(2026, 10, 28, 9, 5, 30).toISOString();
+    const zhWrapper = mountCard(makeSub(null, { enableNodeCache: false, lastUpdate: updatedTs }), 'zh-CN');
+    expect(zhWrapper.find('[data-testid="subscription-node-cache-badge"]').exists()).toBe(false);
+
+    const zhEl = zhWrapper.get('[data-testid="subscription-last-update"]');
+    expect(zhEl.text()).toBe('09:05');
+    expect(zhEl.attributes('title')).toBe('最近更新 · 2026-11-28 09:05:30');
+
+    const threeDaysAgoTs = new Date(2026, 10, 25, 11, 45, 0).toISOString();
+    const enWrapper = mountCard(makeSub(null, { enableNodeCache: false, lastUpdate: threeDaysAgoTs }), 'en-US');
+    const enEl = enWrapper.get('[data-testid="subscription-last-update"]');
+    expect(enEl.text()).toBe('3 days ago 11:45');
+    expect(enEl.attributes('title')).toBe('Last updated · 2026-11-25 11:45:00');
+  });
+
+  it('hides lastUpdate when absent, null, or invalid, and displays both lastUpdate and cache badge cleanly together', () => {
+    expect(mountCard(makeSub(null, { enableNodeCache: false, lastUpdate: undefined })).find('[data-testid="subscription-last-update"]').exists()).toBe(false);
+    expect(mountCard(makeSub(null, { enableNodeCache: false, lastUpdate: null })).find('[data-testid="subscription-last-update"]').exists()).toBe(false);
+    expect(mountCard(makeSub(null, { enableNodeCache: false, lastUpdate: 'invalid-date' })).find('[data-testid="subscription-last-update"]').exists()).toBe(false);
+
+    const cacheTs = new Date(2026, 10, 27, 8, 30, 0).toISOString();
+    const updatedTs = new Date(2026, 10, 28, 10, 15, 0).toISOString();
+    const bothWrapper = mountCard(makeSub(cacheTs, { enableNodeCache: true, lastUpdate: updatedTs }), 'zh-CN');
+
+    expect(bothWrapper.get('[data-testid="subscription-last-update"]').text()).toBe('10:15');
+    expect(bothWrapper.get('[data-testid="subscription-node-cache-badge"]').text()).toBe('昨天 08:30');
+  });
 });
