@@ -9,7 +9,9 @@ import { fetchSubscriptionNodes } from '../../functions/modules/subscription/sec
 import { convertClashProxyToUrl } from '@misub/core/protocols/clash-to-url.js';
 import { urlToClashProxy } from '@misub/core/protocols/url-to-clash.js';
 import { parseMierusUrlToNodeIR } from '@misub/core/ir/url-parsers/modern.js';
+import { parseUrlToNodeIRRaw } from '@misub/core/ir/url-parsers/index.js';
 import { parseNodeInfo } from '@misub/core/node/geo-utils.js';
+import { extractHostAndPort } from '@/lib/utils.js';
 
 const MIHOMO_MIERU_YAML = `proxies:
   - name: Mieru 文档节点
@@ -195,6 +197,41 @@ describe('Mihomo mieru YAML 导入', () => {
       server: 'host.example.com',
       port: '19488',
       name: 'Mieru-HK',
+    });
+  });
+
+  it('supports mieru://, wg://, hy://, socks:// in parseUrlToNodeIRRaw and extracts Mieru ?port= via extractHostAndPort', () => {
+    const legacyMieru = 'mieru://user:pass@legacy-mieru.example.com?port=19488&protocol=TCP#Legacy-Mieru';
+    expect(parseUrlToNodeIRRaw(legacyMieru)).toMatchObject({
+      protocol: 'mierus',
+      server: 'legacy-mieru.example.com',
+      port: 19488,
+      name: 'Legacy-Mieru',
+    });
+    expect(parseNodeInfo(legacyMieru)).toMatchObject({
+      protocol: 'mieru',
+      server: 'legacy-mieru.example.com',
+      port: '19488',
+    });
+    expect(extractHostAndPort('mierus://user:pass@host.example.com?port=19488&protocol=TCP#Mieru-HK')).toEqual({
+      host: 'host.example.com',
+      port: '19488',
+    });
+
+    expect(parseUrlToNodeIRRaw('wg://privkey@wg.example.com:51820?publickey=pub#WG')).toMatchObject({
+      protocol: 'wireguard',
+      server: 'wg.example.com',
+      port: 51820,
+    });
+    expect(parseUrlToNodeIRRaw('hy://auth@hy.example.com:443#HY')).toMatchObject({
+      protocol: 'hysteria',
+      server: 'hy.example.com',
+      port: 443,
+    });
+    expect(parseUrlToNodeIRRaw('socks://user:pass@socks.example.com:1080#SOCKS')).toMatchObject({
+      protocol: 'socks5',
+      server: 'socks.example.com',
+      port: 1080,
     });
   });
 });

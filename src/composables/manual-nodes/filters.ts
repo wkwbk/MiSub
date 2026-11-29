@@ -1,6 +1,7 @@
-import { NODE_PROTOCOL_REGEX } from '@misub/core/protocols/constants.js';
-import { isHttpProxyNodeUrl } from '@misub/core/utils/url-validators.js';
+import { detectNodeProtocol, NODE_PROTOCOL_REGEX } from '@misub/core/protocols/constants.js';
+import { isManualNodeItem } from '@misub/core/utils/url-validators.js';
 import { parseNodeInfo } from '@misub/core/node/geo-utils.js';
+import { getCountrySearchAliases } from '@/constants/manual-node-country-aliases.js';
 import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
 import { getItemTags, matchesTagFilter } from '@/utils/tags.js';
 
@@ -30,75 +31,12 @@ export interface NodeAttributeOptions {
   networks: Array<{ value: string; count: number }>;
 }
 
-const countryCodeMap: Record<string, string[]> = {
-  hk: ['🇭🇰', '香港', 'HK'],
-  tw: ['🇨🇳', '台湾', '臺灣'],
-  sg: ['🇸🇬', '新加坡', '狮城'],
-  jp: ['🇯🇵', '日本'],
-  us: ['🇺🇸', '美国', '美國'],
-  kr: ['🇰🇷', '韩国', '韓國'],
-  gb: ['🇬🇧', '英国', '英國'],
-  de: ['🇩🇪', '德国', '德國'],
-  fr: ['🇫🇷', '法国', '法國'],
-  ca: ['🇨🇦', '加拿大'],
-  au: ['🇦🇺', '澳大利亚', '澳洲', '澳大利亞'],
-  cn: ['🇨🇳', '中国', '大陸', '内地'],
-  my: ['🇲🇾', '马来西亚', '馬來西亞'],
-  th: ['🇹🇭', '泰国', '泰國'],
-  vn: ['🇻🇳', '越南'],
-  ph: ['🇵🇭', '菲律宾', '菲律賓'],
-  id: ['🇮🇩', '印度尼西亚', '印尼'],
-  in: ['🇮🇳', '印度'],
-  pk: ['🇵🇰', '巴基斯坦'],
-  bd: ['🇧🇩', '孟加拉国', '孟加拉國'],
-  ae: ['🇦🇪', '阿联酋', '阿聯酋'],
-  sa: ['🇸🇦', '沙特阿拉伯'],
-  tr: ['🇹🇷', '土耳其'],
-  ru: ['🇷🇺', '俄罗斯', '俄羅斯'],
-  br: ['🇧🇷', '巴西'],
-  mx: ['🇲🇽', '墨西哥'],
-  ar: ['🇦🇷', '阿根廷'],
-  cl: ['🇨🇱', '智利'],
-  za: ['🇿🇦', '南非'],
-  eg: ['🇪🇬', '埃及'],
-  ng: ['🇳🇬', '尼日利亚', '尼日利亞'],
-  ke: ['🇰🇪', '肯尼亚', '肯尼亞'],
-  il: ['🇮🇱', '以色列'],
-  ir: ['🇮🇷', '伊朗'],
-  iq: ['🇮🇶', '伊拉克'],
-  ua: ['🇺🇦', '乌克兰', '烏克蘭'],
-  pl: ['🇵🇱', '波兰', '波蘭'],
-  cz: ['🇨🇿', '捷克'],
-  hu: ['🇭🇺', '匈牙利'],
-  ro: ['🇷🇴', '罗马尼亚', '羅馬尼亞'],
-  gr: ['🇬🇷', '希腊', '希臘'],
-  pt: ['🇵🇹', '葡萄牙'],
-  es: ['🇪🇸', '西班牙'],
-  it: ['🇮🇹', '意大利'],
-  nl: ['🇳🇱', '荷兰', '荷蘭'],
-  be: ['🇧🇪', '比利时', '比利時'],
-  se: ['🇸🇪', '瑞典'],
-  no: ['🇳🇴', '挪威'],
-  dk: ['🇩🇰', '丹麦', '丹麥'],
-  fi: ['🇫🇮', '芬兰', '芬蘭'],
-  ch: ['🇨🇭', '瑞士'],
-  at: ['🇦🇹', '奥地利', '奧地利'],
-  ie: ['🇮🇪', '爱尔兰', '愛爾蘭'],
-  nz: ['🇳🇿', '新西兰', '紐西蘭'],
-};
-
 export function isManualNodeEntry(item: Partial<StoreMisubItem> | null | undefined): boolean {
-  if (!item?.url) return false;
-  if (typeof item.url !== 'string') return false;
-
+  if (!item?.url || typeof item.url !== 'string') return false;
   const trimmedUrl = item.url.trim();
   if (!trimmedUrl) return false;
-
   if (!/^https?:\/\//i.test(trimmedUrl)) return NODE_PROTOCOL_REGEX.test(trimmedUrl);
-  if (item.isManualNode === true) return true;
-  if (item.isManualNode === false) return false;
-
-  return isHttpProxyNodeUrl(trimmedUrl);
+  return isManualNodeItem(item);
 }
 
 const PROTOCOL_LABELS: Record<string, string> = {
@@ -122,40 +60,25 @@ const PROTOCOL_LABELS: Record<string, string> = {
 };
 
 export function getManualNodeProtocol(url: string | null | undefined): string {
-  if (!url || typeof url !== 'string') return 'unknown';
-  const lowerUrl = url.trim().toLowerCase();
-  if (lowerUrl.startsWith('anytls://')) return 'anytls';
-  if (lowerUrl.startsWith('hysteria2://') || lowerUrl.startsWith('hy2://')) return 'hysteria2';
-  if (lowerUrl.startsWith('hysteria://') || lowerUrl.startsWith('hy://')) return 'hysteria';
-  if (lowerUrl.startsWith('ssr://')) return 'ssr';
-  if (lowerUrl.startsWith('tuic://')) return 'tuic';
-  if (lowerUrl.startsWith('ss://')) return 'ss';
-  if (lowerUrl.startsWith('vmess://')) return 'vmess';
-  if (lowerUrl.startsWith('vless://')) return 'vless';
-  if (lowerUrl.startsWith('trojan://')) return 'trojan';
-  if (lowerUrl.startsWith('wireguard://') || lowerUrl.startsWith('wg://')) return 'wireguard';
-  if (lowerUrl.startsWith('juicity://')) return 'juicity';
-  if (lowerUrl.startsWith('mierus://') || lowerUrl.startsWith('mieru://')) return 'mieru';
-  if (lowerUrl.startsWith('ssh://')) return 'ssh';
-  if (lowerUrl.startsWith('socks5://') || lowerUrl.startsWith('socks://')) return 'socks5';
-  if (lowerUrl.startsWith('snell://')) return 'snell';
-  if (
-    lowerUrl.startsWith('naive+https://') ||
-    lowerUrl.startsWith('naive+http://') ||
-    lowerUrl.startsWith('naive+quic://')
-  ) {
-    return 'naive';
-  }
-  if (lowerUrl.startsWith('http://') || lowerUrl.startsWith('https://')) return 'http';
-  return 'unknown';
+  const detected = detectNodeProtocol(url || '');
+  if (detected === 'unknown') return 'unknown';
+  const normalized = detected === 'mierus' ? 'mieru' : detected === 'https' ? 'http' : detected;
+  return Object.prototype.hasOwnProperty.call(PROTOCOL_LABELS, normalized) ? normalized : 'unknown';
 }
 
 function getManualNodeProtocolLabel(protocol: string): string {
   return PROTOCOL_LABELS[protocol] || String(protocol || 'LINK').toUpperCase();
 }
 
+export interface FilterableManualNode {
+  id?: string;
+  name?: string | null;
+  url?: string | null;
+  tags?: unknown;
+}
+
 export function matchesNodeAttributeFilters(
-  node: StoreMisubItem | null | undefined,
+  node: FilterableManualNode | StoreMisubItem | null | undefined,
   attrFilters: NodeAttributeFilters | null = null,
   inspectMap: NodeInspectMap | null = null,
 ): boolean {
@@ -194,7 +117,7 @@ export function matchesNodeAttributeFilters(
 }
 
 export function collectNodeAttributeOptions(
-  nodes: StoreMisubItem[],
+  nodes: readonly FilterableManualNode[],
   inspectMap: NodeInspectMap = {},
 ): NodeAttributeOptions {
   const list = Array.isArray(nodes) ? nodes : [];
@@ -248,25 +171,27 @@ export function collectNodeAttributeOptions(
   return { protocols, countries, networks };
 }
 
-export function extractManualNodeServerHost(url?: string): string {
-  if (!url || typeof url !== 'string') return '';
+export function extractManualNodeServerHostPort(url?: string): { server: string; port: string } {
+  if (!url || typeof url !== 'string') return { server: '', port: '' };
   const trimmed = url.trim();
-  if (!trimmed) return '';
+  if (!trimmed) return { server: '', port: '' };
   const info = parseNodeInfo(trimmed);
-  return String(info?.server || '')
+  const server = String(info?.server || '')
     .trim()
     .replace(/^\[|\]$/g, '')
     .toLowerCase();
+  const port = String(info?.port || '').trim();
+  return { server, port };
 }
 
-export function filterManualNodes(
-  nodes: StoreMisubItem[],
+export function filterManualNodes<T extends FilterableManualNode = StoreMisubItem>(
+  nodes: readonly T[],
   searchTerm: string,
-  activeTagFilters: string[],
+  activeTagFilters: string[] = [],
   attrFilters: NodeAttributeFilters | null = null,
   inspectMap: NodeInspectMap | null = null,
-): StoreMisubItem[] {
-  let filtered = Array.isArray(nodes) ? nodes : [];
+): T[] {
+  let filtered = Array.isArray(nodes) ? [...nodes] : [];
 
   filtered = filtered.filter(
     (node) => matchesTagFilter(node, activeTagFilters) && matchesNodeAttributeFilters(node, attrFilters, inspectMap),
@@ -280,7 +205,7 @@ export function filterManualNodes(
   if (!searchQuery) {
     return filtered;
   }
-  const alternativeTerms = countryCodeMap[searchQuery] || [];
+  const alternativeTerms = getCountrySearchAliases(searchQuery);
 
   return filtered.filter((node) => {
     const nodeName = String(node.name || '').toLowerCase();
@@ -298,13 +223,22 @@ export function filterManualNodes(
       if (info.countryCode && String(info.countryCode).toLowerCase() === searchQuery) return true;
     }
 
-    const serverHost = extractManualNodeServerHost(node.url);
+    const { server: serverHost, port: serverPort } = extractManualNodeServerHostPort(node.url || undefined);
     const normalizedHostQuery = searchQuery.replace(/^\[|\]$/g, '');
-    if (
-      serverHost &&
-      (serverHost.includes(searchQuery) || (normalizedHostQuery && serverHost.includes(normalizedHostQuery)))
-    ) {
-      return true;
+    if (serverHost) {
+      if (
+        serverHost.includes(searchQuery) ||
+        (normalizedHostQuery && serverHost.includes(normalizedHostQuery))
+      ) {
+        return true;
+      }
+      if (serverPort) {
+        const hostPort = serverHost.includes(':') ? `[${serverHost}]:${serverPort}` : `${serverHost}:${serverPort}`;
+        const bareHostPort = `${serverHost}:${serverPort}`;
+        if (hostPort.includes(searchQuery) || bareHostPort.includes(searchQuery)) {
+          return true;
+        }
+      }
     }
 
     return false;

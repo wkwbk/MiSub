@@ -3,6 +3,8 @@
  */
 
 import { extractNodeName as extractCoreNodeName } from '@misub/core/node/node-name.js';
+import { NODE_PROTOCOL_REGEX } from '@misub/core/protocols/constants.js';
+import { isHttpProxyNodeUrl } from '@misub/core/utils/url-validators.js';
 
 /** Telegram 单文件下载大小上限（字节），防止大文件拖垮 Worker */
 const TG_MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -54,33 +56,14 @@ export function extractNodeName(url: string): string {
  * 提取节点链接（支持多种协议）
  */
 export function extractNodeUrls(text: string): string[] {
-  const protocols = [
-    'ss://',
-    'ssr://',
-    'vmess://',
-    'vless://',
-    'trojan://',
-    'hysteria://',
-    'hysteria2://',
-    'hy2://',
-    'tuic://',
-    'snell://',
-    'anytls://',
-    'wireguard://',
-    'socks5://',
-    'socks5-tls://',
-  ];
   const urls: string[] = [];
   const lines = text.split('\n');
 
   for (const line of lines) {
     const trimmed = line.trim();
-    const lowerTrimmed = trimmed.toLowerCase();
-    for (const protocol of protocols) {
-      if (lowerTrimmed.startsWith(protocol)) {
-        urls.push(trimmed);
-        break;
-      }
+    if (!trimmed) continue;
+    if ((NODE_PROTOCOL_REGEX.test(trimmed) && !/^https?:\/\//i.test(trimmed)) || isHttpProxyNodeUrl(trimmed)) {
+      urls.push(trimmed);
     }
   }
 
@@ -100,7 +83,7 @@ export function extractSubscriptionUrls(text: string): string[] {
   for (const raw of matches) {
     // 去掉尾部常见的标点残留
     const url = raw.replace(/[.,;:!?]+$/, '');
-    if (!url || seen.has(url)) continue;
+    if (!url || seen.has(url) || isHttpProxyNodeUrl(url)) continue;
     try {
       new URL(url);
     } catch {

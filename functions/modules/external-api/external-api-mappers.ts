@@ -5,6 +5,7 @@ import {
   NODE_PROTOCOL_REGEX,
 } from '@misub/core/protocols/constants.js';
 import { isManualNodeItem, isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
+import { sanitizeCustomHeaders } from '@misub/core/utils/custom-headers.js';
 
 export interface ExternalSubscriptionDto {
   id: string;
@@ -15,6 +16,7 @@ export interface ExternalSubscriptionDto {
   autoUpdate: boolean;
   tags: string[];
   userAgent: string;
+  customHeaders: Record<string, string>;
   proxy: string;
   nodeCount: number;
   userInfo: SubscriptionUserInfo | null;
@@ -100,6 +102,7 @@ export function toExternalSubscription(item: SubscriptionRecordLike): ExternalSu
     autoUpdate: item.autoUpdate !== false,
     tags: Array.isArray(item.tags) ? item.tags : [],
     userAgent: item.userAgent || item.customUserAgent || '',
+    customHeaders: sanitizeCustomHeaders(item.customHeaders),
     proxy: item.proxy || item.fetchProxy || '',
     nodeCount: Number(item.nodeCount) || 0,
     userInfo: item.userInfo || null,

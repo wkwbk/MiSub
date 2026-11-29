@@ -4,6 +4,11 @@
 
 import { base64ToUtf8 } from '@misub/core/utils/base64.js';
 import { extractValidNodes } from '@misub/core/node/node-parser.js';
+import {
+  isManualNodeItem,
+  isRemoteSubscriptionItem,
+  isValidRemoteSubscriptionUrl,
+} from '@misub/core/utils/url-validators.js';
 import type { Env } from '../../../types.js';
 import { clearAllNodeCaches } from '../../../services/node-cache-service.js';
 import { createJsonResponse, escapeHtml, generateId } from '../../utils.js';
@@ -430,7 +435,20 @@ export async function handleImportCommand(
     const input = args.join(' ').trim();
     let nodeUrls: string[] = [];
 
-    // 判断是订阅链接还是 Base64
+    const extractImportedNodes = (rawContent: string): string[] => {
+      const valid = extractValidNodes(rawContent);
+      if (valid.length > 0) return valid;
+      try {
+        const decoded = base64ToUtf8(rawContent.trim());
+        const fromDecoded = extractValidNodes(decoded);
+        if (fromDecoded.length > 0) return fromDecoded;
+        return extractNodeUrls(decoded);
+      } catch {
+        return extractNodeUrls(rawContent);
+      }
+    };
+
+    // 判断是订阅链接还是节点内容/Base64
     if (input.startsWith('http://') || input.startsWith('https://')) {
       // 获取订阅内容
       await sendTelegramMessage(chatId, '⏳ 正在获取订阅内容...', env);
@@ -449,28 +467,13 @@ export async function handleImportCommand(
         }
 
         const content = await response.text();
-
-        // 尝试 Base64 解码
-        try {
-          const decoded = base64ToUtf8(content.trim());
-          nodeUrls = extractNodeUrls(decoded);
-        } catch {
-          // 直接尝试提取
-          nodeUrls = extractNodeUrls(content);
-        }
+        nodeUrls = extractImportedNodes(content);
       } catch (fetchError: unknown) {
         await sendTelegramMessage(chatId, `❌ 获取订阅失败: ${getErrorMessage(fetchError)}`, env);
         return;
       }
     } else {
-      // 尝试 Base64 解码
-      try {
-        const decoded = base64ToUtf8(input);
-        nodeUrls = extractNodeUrls(decoded);
-      } catch {
-        // 直接尝试提取
-        nodeUrls = extractNodeUrls(input);
-      }
+      nodeUrls = extractImportedNodes(input);
     }
 
     if (nodeUrls.length === 0) {
@@ -488,6 +491,7 @@ export async function handleImportCommand(
         id: generateId(),
         name: extractNodeName(url),
         url: url,
+        ...(/^https?:\/\//i.test(url) ? { isManualNode: true } : {}),
         enabled: true,
         source: 'telegram',
         telegram_user_id: userId,
@@ -879,13 +883,14 @@ export async function handleNodeInput(
         continue;
       }
 
-      const isSubscription = /^https?:\/\//i.test(url);
+      const isSubscription = isValidRemoteSubscriptionUrl(url);
       const defaultName = isSubscription ? `订阅源 ${new URL(url).hostname}` : extractNodeName(url);
 
       const node = {
         id: generateId(),
         name: defaultName,
         url: url,
+        ...(!isSubscription && /^https?:\/\//i.test(url) ? { isManualNode: true } : {}),
         enabled: true,
         source: 'telegram',
         // 同一批导入的节点赋予同一标签，便于在网页端按标签筛选和管理
@@ -934,8 +939,8 @@ export async function handleNodeInput(
 
       if (targetProfile) {
         // 分类 ID
-        const subIds = addedNodes.filter((n) => /^https?:\/\//i.test(n.url)).map((n) => n.id);
-        const nodeIds = addedNodes.filter((n) => !/^https?:\/\//i.test(n.url)).map((n) => n.id);
+        const subIds = addedNodes.filter((n) => isRemoteSubscriptionItem(n)).map((n) => n.id);
+        const nodeIds = addedNodes.filter((n) => isManualNodeItem(n)).map((n) => n.id);
 
         let updated = false;
 
@@ -973,7 +978,7 @@ export async function handleNodeInput(
 
     if (addedNodes.length === 1) {
       const node = addedNodes[0];
-      const isSub = /^https?:\/\//i.test(node.url);
+      const isSub = isRemoteSubscriptionItem(node);
       const typeLabel = isSub ? '📡 订阅源' : '🚀 节点';
 
       message =
@@ -990,7 +995,7 @@ export async function handleNodeInput(
     } else {
       message = `✅ <b>成功添加 ${addedNodes.length} 个项目</b>${ignoreMsg}\n\n`;
       addedNodes.slice(0, 5).forEach((node, index) => {
-        const isSub = /^https?:\/\//i.test(node.url);
+        const isSub = isRemoteSubscriptionItem(node);
         const label = isSub ? '[订阅]' : `[${node.url.split('://')[0].toUpperCase()}]`;
         message += `${index + 1}. ${escapeHtml(node.name)} ${label}\n`;
       });

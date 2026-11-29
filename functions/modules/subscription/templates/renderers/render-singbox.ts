@@ -16,11 +16,13 @@ import {
 import { SINGBOX_SNIFF_RULE } from '../../core/sniffing-config.js';
 import {
   buildSingboxConfigEnvelope,
+  buildSingboxEndpointFromIR,
   buildSingboxOutboundFromIR,
   DEFAULT_TEST_URL,
   filterAutoGroupMembers,
   resolveModelNodeIRs,
 } from '../../core/client-shared.js';
+import { isSingbox114OrLater, isSingboxBefore114 } from '../../core/user-agent-utils.js';
 
 export interface RenderSingboxOptions {
   nodeList?: string;
@@ -351,20 +353,35 @@ export function renderSingboxFromTemplateModel(
   model: UnifiedTemplateModelInput,
   options: RenderSingboxOptions = {},
 ): string {
+  const userAgent = typeof options.userAgent === 'string' ? options.userAgent : '';
+  const rawSearchParams = options.searchParams;
+  const searchParams =
+    rawSearchParams && typeof (rawSearchParams as URLSearchParams).get === 'function'
+      ? (rawSearchParams as URLSearchParams)
+      : undefined;
+  const useHttpClients = isSingbox114OrLater(userAgent, searchParams);
+  const allowSnell = !isSingboxBefore114(userAgent, searchParams);
+
   const normalizedModel = normalizeUnifiedTemplateModel(model);
   const nodeIRs = resolveModelNodeIRs(normalizedModel, options);
   const proxyOutbounds: Array<Record<string, unknown>> = [];
+  const endpoints: Array<Record<string, unknown>> = [];
   const skippedProxyTags = new Set<string>();
   for (const ir of nodeIRs) {
-    const outbound = buildSingboxOutboundFromIR(ir);
+    const endpoint = buildSingboxEndpointFromIR(ir);
+    if (endpoint) {
+      endpoints.push(endpoint);
+      continue;
+    }
+    const outbound = buildSingboxOutboundFromIR(ir, { allowSnell });
     if (outbound) {
       proxyOutbounds.push(outbound);
     } else if (ir.name) {
       skippedProxyTags.add(sanitizeTag(ir.name));
     }
   }
-  for (const outbound of proxyOutbounds) {
-    if (typeof outbound.tag === 'string') skippedProxyTags.delete(outbound.tag);
+  for (const item of [...proxyOutbounds, ...endpoints]) {
+    if (typeof item.tag === 'string') skippedProxyTags.delete(item.tag);
   }
   const groupOutbounds = buildGroupOutbounds(
     normalizedModel.groups.filter((g) => Array.isArray(g.members) && g.members.length > 0),
@@ -392,10 +409,12 @@ export function renderSingboxFromTemplateModel(
   const config = buildSingboxConfigEnvelope({
     dnsConfig,
     proxyOutbounds,
+    endpoints,
     groupOutbounds,
     finalOutbound: defaultOutbound,
     ruleSets: ruleSetObjects,
     routeRules,
+    useHttpClients,
   });
 
   return JSON.stringify(config, null, 2) + '\n';

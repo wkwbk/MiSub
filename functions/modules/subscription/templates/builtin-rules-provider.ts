@@ -44,7 +44,7 @@ export interface SingboxRuleSetDefinition {
   format: 'binary' | 'source';
   url: string;
   update_interval: string;
-  download_detour: string;
+  download_detour?: string;
 }
 
 export const AI_SERVICE_RULES = Object.freeze([

@@ -152,4 +152,25 @@ describe('Main handler template url', () => {
         'https://raw.githubusercontent.com/Luckylos/shellcrashyaml/refs/heads/main/subconverter-shellcrash-needs.yaml',
     });
   });
+
+  it('should include Sing-box 1.13+ WireGuard endpoints in extractProxySectionFromBuiltin for ?list=true', () => {
+    const singboxJson = JSON.stringify({
+      endpoints: [
+        {
+          type: 'wireguard',
+          tag: 'WG-Node',
+          address: ['10.0.0.2/32'],
+          private_key: 'priv',
+          peers: [{ address: 'wg.example.com', port: 51820, public_key: 'pub', allowed_ips: ['0.0.0.0/0'] }],
+        },
+      ],
+      outbounds: [
+        { type: 'direct', tag: 'DIRECT' },
+        { type: 'trojan', tag: 'HK-Trojan', server: 'hk.example.com', server_port: 443, password: 'pw' },
+      ],
+    });
+
+    const parsedList = JSON.parse(extractProxySectionFromBuiltin(singboxJson, 'singbox'));
+    expect(parsedList.map((item) => item.tag)).toEqual(['HK-Trojan', 'WG-Node']);
+  });
 });

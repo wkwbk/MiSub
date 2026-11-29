@@ -276,4 +276,40 @@ describe('handleBatchUpdateNodesRequest', () => {
     expect(savedSub?.nodeCount).toBe(18);
     expect(savedSub?.userInfo).toEqual(cachedUserInfo);
   });
+
+  it('回退按行统计路径同样应拒绝 127.0.0.1 伪节点', async () => {
+    // 使用无效的 AES-GCM / SSR 等在 parseNodeList 可能无法提取或降级统计时的整行伪节点文本
+    const fallbackPseudoBody = Buffer.from(
+      'ss://method@127.0.0.1:443#%E5%89%A9%E4%BD%99%E6%B5%81%E9%87%8F\nvless://00000000-0000-0000-0000-000000000000@localhost:443#%E5%88%B0%E6%9C%9F',
+      'utf8',
+    ).toString('base64');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(fallbackPseudoBody, { status: 200 })),
+    );
+
+    const env = makeEnv([
+      {
+        id: 'sub-fallback-pseudo',
+        name: '回退伪节点测试',
+        url: 'https://fallback-pseudo.example.com/sub',
+        enabled: true,
+        enableNodeCache: true,
+        nodeCount: 15,
+      },
+    ]);
+
+    const res = await handleBatchUpdateNodesRequest(
+      new Request('http://local/api/batch_update_nodes', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ subscriptionIds: ['sub-fallback-pseudo'] }),
+      }),
+      env,
+    );
+    const data = await res.json();
+    expect(data.results[0].success).toBe(false);
+    expect(data.results[0].nodeCount).toBe(0);
+  });
 });

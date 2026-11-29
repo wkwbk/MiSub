@@ -3,6 +3,7 @@
  */
 
 import type { Env } from '../../../types.js';
+import { isManualNodeItem, isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 import { clearAllNodeCaches } from '../../../services/node-cache-service.js';
 import { escapeHtml } from '../../utils.js';
 import { createRequestCache, getCachedStorageAdapter, getCachedSubscriptions } from './storage.js';
@@ -25,8 +26,8 @@ export async function handleTagSelect(
   const allNodes = await getUserNodes(userId, env);
   const nodes =
     type === 'sub'
-      ? allNodes.filter((n) => /^https?:\/\//i.test(n.url || ''))
-      : allNodes.filter((n) => !/^https?:\/\//i.test(n.url || ''));
+      ? allNodes.filter((n) => isRemoteSubscriptionItem(n))
+      : allNodes.filter((n) => isManualNodeItem(n));
 
   // 统计标签
   const tagCounts = new Map<string, number>();
@@ -100,8 +101,8 @@ export async function handleTagManage(
   const allNodes = await getUserNodes(userId, env);
   const nodes =
     type === 'sub'
-      ? allNodes.filter((n) => /^https?:\/\//i.test(n.url || ''))
-      : allNodes.filter((n) => !/^https?:\/\//i.test(n.url || ''));
+      ? allNodes.filter((n) => isRemoteSubscriptionItem(n))
+      : allNodes.filter((n) => isManualNodeItem(n));
 
   const tagCounts = new Map<string, number>();
   let untagged = 0;
@@ -162,8 +163,8 @@ export async function handleTagActions(
   const allNodes = await getUserNodes(userId, env);
   const nodes =
     type === 'sub'
-      ? allNodes.filter((n) => /^https?:\/\//i.test(n.url || ''))
-      : allNodes.filter((n) => !/^https?:\/\//i.test(n.url || ''));
+      ? allNodes.filter((n) => isRemoteSubscriptionItem(n))
+      : allNodes.filter((n) => isManualNodeItem(n));
   const count = nodes.filter((n) => getTelegramItemTags(n).includes(tagName)).length;
 
   const text = `🏷️ <b>${escapeHtml(tagName)}</b>\n\n` + `关联 ${count} 项\n\n` + '选择要执行的操作：';
@@ -215,7 +216,7 @@ export async function applyTagOperation(
   allSubscriptions.forEach((sub) => {
     const currentTags = getTelegramItemTags(sub);
     if (!currentTags.includes(tagName)) return;
-    const isSub = /^https?:\/\//i.test(sub.url || '');
+    const isSub = isRemoteSubscriptionItem(sub);
     if (type === 'sub' ? !isSub : isSub) return;
 
     if (op === 'rename') {
@@ -235,7 +236,7 @@ export async function applyTagOperation(
   if (op === 'delete') {
     const deletedIds: string[] = [];
     for (const sub of allSubscriptions) {
-      const isSub = /^https?:\/\//i.test(sub.url || '');
+      const isSub = isRemoteSubscriptionItem(sub);
       const sameType = type === 'sub' ? isSub : !isSub;
       const hasTag = getTelegramItemTags(sub).includes(tagName);
       if (sameType && hasTag && sub.id) {

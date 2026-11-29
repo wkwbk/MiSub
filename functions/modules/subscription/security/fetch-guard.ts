@@ -25,6 +25,7 @@ export interface BuildEdgeCacheRequestOptions {
   isChinaClient?: boolean;
   cacheVersion?: string | number;
   isProfileExpired?: boolean;
+  singboxSchema?: string;
 }
 
 export interface CheckStrictFetchCooldownOptions {
@@ -179,6 +180,7 @@ export function buildEdgeCacheRequest({
   isChinaClient = false,
   cacheVersion = '0',
   isProfileExpired = false,
+  singboxSchema,
 }: BuildEdgeCacheRequestOptions): Request {
   const url = new URL(requestUrl);
   const normalizedParams = new URLSearchParams();
@@ -197,6 +199,9 @@ export function buildEdgeCacheRequest({
   normalizedParams.set('__cn', isChinaClient ? '1' : '0');
   normalizedParams.set('__exp', isProfileExpired ? '1' : '0');
   normalizedParams.set('__v', String(cacheVersion || '0'));
+  if (singboxSchema) {
+    normalizedParams.set('__sb', singboxSchema);
+  }
 
   const cacheUrl = `${url.origin}${url.pathname}?${normalizedParams.toString()}`;
   return new Request(cacheUrl, { method: 'GET' });

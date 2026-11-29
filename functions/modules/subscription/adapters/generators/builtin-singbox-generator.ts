@@ -19,6 +19,7 @@ import {
 } from '../../core/visual-rules-builder.js';
 import {
   buildSingboxConfigEnvelope,
+  buildSingboxEndpointFromIR,
   buildSingboxOutboundFromIR,
   DEFAULT_TEST_URL,
   materializeRelayChainNodes,
@@ -26,8 +27,10 @@ import {
   resolveBuiltinPolicyGroups,
   SINGBOX_LOCAL_ROUTE_RULES,
   type BuiltinGeneratorOptions,
+  type SingboxEndpoint,
   type SingboxOutbound,
 } from '../../core/client-shared.js';
+import { isSingbox114OrLater, isSingboxBefore114 } from '../../core/user-agent-utils.js';
 
 function sanitizeName(name: string | undefined | null): string {
   if (!name) return 'Untitled';
@@ -40,32 +43,55 @@ function sanitizeName(name: string | undefined | null): string {
 
 export function generateBuiltinSingboxConfig(nodeList: string, options: BuiltinGeneratorOptions = {}): string {
   const nodeUrls = parseNodeUrlLines(nodeList);
+  const useHttpClients = isSingbox114OrLater(options.userAgent, options.searchParams);
+  const allowSnell = !isSingboxBefore114(options.userAgent, options.searchParams);
 
   const outbounds: SingboxOutbound[] = [];
+  const endpoints: SingboxEndpoint[] = [];
+  const allProxyItems: Array<Record<string, unknown> & { name: string; tag?: string }> = [];
   const usedNames = new Map<string, number>();
-  const nodeEntries: Array<{ tag: string; outbound: SingboxOutbound }> = [];
+  const nodeEntries: Array<{ tag: string; item: SingboxOutbound | SingboxEndpoint }> = [];
 
   const nodeIRs = parseUrlsToNodeIRs(nodeUrls, options);
 
   for (const ir of nodeIRs) {
     const baseName = sanitizeName(ir.name);
     const uniqueName = getUniqueName(baseName, usedNames);
+    const irWithUniqueName = { ...ir, name: uniqueName };
 
-    const outbound = buildSingboxOutboundFromIR({ ...ir, name: uniqueName });
+    const endpoint = buildSingboxEndpointFromIR(irWithUniqueName);
+    if (endpoint) {
+      endpoints.push(endpoint);
+      nodeEntries.push({ tag: endpoint.tag, item: endpoint });
+      allProxyItems.push({
+        ...endpoint,
+        name: endpoint.tag,
+        protocol: ir.protocol,
+        server: ir.server,
+        port: ir.port,
+        auth: ir.auth,
+        metadata: ir.metadata,
+      });
+      continue;
+    }
+
+    const outbound = buildSingboxOutboundFromIR(irWithUniqueName, { allowSnell });
     if (outbound) {
       outbounds.push(outbound);
-      nodeEntries.push({ tag: outbound.tag, outbound });
+      nodeEntries.push({ tag: outbound.tag, item: outbound });
+      allProxyItems.push({
+        ...outbound,
+        name: outbound.tag,
+        protocol: ir.protocol,
+        server: ir.server,
+        port: ir.port,
+        auth: ir.auth,
+        metadata: ir.metadata,
+      });
     }
   }
 
-  if (outbounds.length === 0) {
-    outbounds.push({ tag: 'DIRECT', type: 'direct' });
-  }
-
-  const resolved = resolveBuiltinPolicyGroups(
-    outbounds.map((o) => ({ ...o, name: o.tag })),
-    options,
-  );
+  const resolved = resolveBuiltinPolicyGroups(allProxyItems, options);
   const { smartPreset, isRelay, customVisualRules, advancedBaseConfig } = resolved;
   let proxyGroups = resolved.proxyGroups;
 
@@ -73,12 +99,21 @@ export function generateBuiltinSingboxConfig(nodeList: string, options: BuiltinG
     const relay = materializeRelayChainNodes({
       nameKey: 'tag',
       linkKey: 'detour',
-      publicItems: nodeEntries.map(({ outbound }) => outbound),
+      publicItems: nodeEntries.map(({ item }) => item),
       proxyGroups,
-      allProxiesForPrune: outbounds.map((o) => ({ ...o, name: o.tag })),
+      allProxiesForPrune: allProxyItems,
     });
     if (relay.items.length > 0) {
-      outbounds.splice(0, outbounds.length, ...(relay.items as SingboxOutbound[]));
+      outbounds.splice(
+        0,
+        outbounds.length,
+        ...(relay.items.filter((item) => item.type !== 'wireguard') as SingboxOutbound[]),
+      );
+      endpoints.splice(
+        0,
+        endpoints.length,
+        ...(relay.items.filter((item) => item.type === 'wireguard') as SingboxEndpoint[]),
+      );
     }
     proxyGroups = relay.proxyGroups;
   }
@@ -136,10 +171,12 @@ export function generateBuiltinSingboxConfig(nodeList: string, options: BuiltinG
   let config: Record<string, unknown> = buildSingboxConfigEnvelope({
     dnsConfig,
     proxyOutbounds: outbounds,
+    endpoints,
     groupOutbounds,
     finalOutbound: FINAL_FALLBACK_GROUP,
     ruleSets,
     routeRules,
+    useHttpClients,
     clashApi: advancedBaseConfig?.enableClashApi
       ? {
           external_controller: advancedBaseConfig.externalController || '0.0.0.0:9090',

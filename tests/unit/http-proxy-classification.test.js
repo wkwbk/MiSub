@@ -12,7 +12,10 @@ import { parseHttpsUrlToNodeIR } from '@misub/core/ir/url-parsers/basic.js';
 import { isManualNodeRecord } from '../../functions/storage/d1-schema.js';
 import { generateCombinedNodeList } from '../../functions/services/subscription-service.js';
 import { handleProfileMode } from '../../functions/modules/subscription/core/profile-handler.js';
-import { handleApiRequest } from '../../functions/modules/api-router.js';
+import { handleMisubRequest } from '../../functions/modules/subscription/core/main-handler.js';
+import { shouldCheckSubscriptionNotification } from '../../functions/modules/api-handler.js';
+import { extractNodeUrls, extractSubscriptionUrls } from '../../functions/modules/handlers/telegram/utils.js';
+import { extractSubscriptionTagNames } from '@/composables/useSubscriptionBulkImport.js';
 import { createSignedToken, getSessionSigningSecret } from '../../functions/modules/auth-middleware.js';
 import { COOKIE_NAME } from '../../functions/modules/config.js';
 import { isManualNodeEntry } from '@/composables/manual-nodes/filters.js';
@@ -20,6 +23,7 @@ import { useDataStore } from '@/stores/useDataStore.js';
 import { useSubscriptions } from '@/composables/useSubscriptions.js';
 import { useManualNodes } from '@/composables/useManualNodes.js';
 import { createMemoryD1 } from '../helpers/memory-d1.js';
+import { handleApiRequest as handleRouterRequest } from '../../functions/modules/api-router.js';
 
 vi.mock('@/stores/useToastStore.js', () => ({
   useToastStore: () => ({ showToast: vi.fn() }),
@@ -142,7 +146,7 @@ describe('#515 HTTP(S) 代理节点与机场订阅分类统一', () => {
     const db = createMemoryD1();
     const { env, cookie } = await createAuthedEnv(db);
 
-    const res = await handleApiRequest(
+    const res = await handleRouterRequest(
       makeAuthedRequest('/api/nodes', cookie, {
         method: 'POST',
         body: {
@@ -229,5 +233,84 @@ describe('#515 HTTP(S) 代理节点与机场订阅分类统一', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(profileResult.success).toBe(true);
     expect(profileResult.totalCount).toBe(2);
+  });
+
+  it('main-handler 包含 profile.manualNodes 中的 HTTP(S) 手动代理节点，不会因 !startsWith(http) 丢弃', async () => {
+    const db = createMemoryD1({
+      main: { profileToken: 'sub' },
+      nodes: [
+        {
+          id: 'n-http',
+          name: 'HTTP-Manual',
+          url: 'http://u:p@1.2.3.4:8080#HTTP-Manual',
+          isManualNode: true,
+          enabled: true,
+        },
+        {
+          id: 'n-https-noauth',
+          name: 'HTTPS-Explicit',
+          url: 'https://9.10.11.12:8443',
+          isManualNode: true,
+          enabled: true,
+        },
+      ],
+      profiles: [
+        {
+          id: 'p-http',
+          customId: 'p-http',
+          name: 'HTTP-Nodes-Profile',
+          enabled: true,
+          subscriptions: [],
+          manualNodes: ['n-http', 'n-https-noauth'],
+        },
+      ],
+    });
+
+    const response = await handleMisubRequest({
+      request: new Request('https://example.com/sub/p-http?nodes', {
+        headers: { 'User-Agent': 'clash-verge/v2.4.3' },
+      }),
+      env: { MISUB_DB: db },
+    });
+
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain('http://u:p@1.2.3.4:8080');
+    expect(body).toContain('https://9.10.11.12:8443');
+  });
+
+  it('extractSubscriptionTagNames、通知检查及 Telegram 解析器均不误将 HTTP 代理节点当作订阅源', () => {
+    const tags = extractSubscriptionTagNames([
+      { id: 's1', url: 'https://airport.example.com/sub', tags: ['机场'] },
+      { id: 'n1', url: 'http://198.51.100.2:8080', isManualNode: true, tags: ['HTTP节点'] },
+      { id: 'n2', url: 'http://u:p@1.2.3.4:8080#Proxy', tags: ['认证HTTP'] },
+    ]);
+    expect(tags).toEqual(['机场']);
+
+    expect(
+      shouldCheckSubscriptionNotification({ id: 'n1', url: 'http://198.51.100.2:8080', isManualNode: true, enabled: true }, undefined),
+    ).toBe(false);
+    expect(
+      shouldCheckSubscriptionNotification({ id: 'n2', url: 'http://u:p@1.2.3.4:8080#Proxy', enabled: true }, undefined),
+    ).toBe(false);
+    expect(
+      shouldCheckSubscriptionNotification({ id: 's1', url: 'https://airport.example.com/sub', enabled: true }, undefined),
+    ).toBe(true);
+
+    const sampleText = [
+      'http://user:pass@1.2.3.4:8080#Proxy',
+      'https://airport.example.com/sub?token=abc',
+      'mierus://u:p@m.example.com?port=19488#M1',
+      'mieru://u:p@m2.example.com?port=19489#M2',
+      'wg://priv@1.1.1.1:51820#WG1',
+    ].join('\n');
+
+    expect(extractNodeUrls(sampleText)).toEqual([
+      'http://user:pass@1.2.3.4:8080#Proxy',
+      'mierus://u:p@m.example.com?port=19488#M1',
+      'mieru://u:p@m2.example.com?port=19489#M2',
+      'wg://priv@1.1.1.1:51820#WG1',
+    ]);
+    expect(extractSubscriptionUrls(sampleText)).toEqual(['https://airport.example.com/sub?token=abc']);
   });
 });

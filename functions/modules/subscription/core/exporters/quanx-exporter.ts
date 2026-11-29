@@ -1,5 +1,4 @@
-import type { ClashProxy, NodeIR } from '@misub/core/types.js';
-import { ensureNodeIR } from '@misub/core/ir';
+import type { NodeIR } from '@misub/core/types.js';
 import { sanitizeIniNodeName } from '../name-utils-ini.js';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -168,15 +167,4 @@ export function buildQuanxProxyLineFromIR(
   }
 
   return null;
-}
-
-/**
- * 兼容入口：接受 NodeIR 或 ClashProxy 构建 Quantumult X 单行配置
- */
-export function buildQuanxProxyLine(
-  proxy: NodeIR | ClashProxy | Record<string, unknown> | null | undefined,
-  options: { sanitizeTag?: boolean; includeFastOpen?: boolean } = {},
-): string | null {
-  const ir = ensureNodeIR(proxy);
-  return ir ? buildQuanxProxyLineFromIR(ir, options) : null;
 }

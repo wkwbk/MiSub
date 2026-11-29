@@ -1,17 +1,16 @@
 import { computed, ref, watch, type Ref } from 'vue';
 import { DEFAULT_LIST_PAGE_SIZE, normalizeListPageSize } from '@/constants/pagination.js';
-import { MANUAL_NODE_COUNTRY_ALIAS_MAP } from '@/constants/manual-node-country-aliases.js';
 import {
-  matchesNodeAttributeFilters,
+  filterManualNodes,
+  type FilterableManualNode,
   type NodeAttributeFilters,
   type NodeInspectMap,
 } from '@/composables/manual-nodes/filters.js';
 import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
-import { getItemTags, matchesTagFilter } from '@/utils/tags.js';
 
-export interface UseManualNodeSearchPaginationOptions {
-  manualNodes: Ref<StoreMisubItem[]>;
-  paginatedManualNodes: Ref<StoreMisubItem[]>;
+export interface UseManualNodeSearchPaginationOptions<T extends FilterableManualNode = StoreMisubItem> {
+  manualNodes: Ref<T[]>;
+  paginatedManualNodes: Ref<T[]>;
   initialSearchTerm: Ref<string>;
   activeTagFilters?: Ref<string[]>;
   attrFilters?: Ref<NodeAttributeFilters>;
@@ -21,9 +20,9 @@ export interface UseManualNodeSearchPaginationOptions {
   onSearchTermChange?: (value: string) => void;
 }
 
-const countryAliasMap = MANUAL_NODE_COUNTRY_ALIAS_MAP as Record<string, string[]>;
-
-export function useManualNodeSearchPagination(options: UseManualNodeSearchPaginationOptions) {
+export function useManualNodeSearchPagination<T extends FilterableManualNode = StoreMisubItem>(
+  options: UseManualNodeSearchPaginationOptions<T>,
+) {
   const {
     manualNodes,
     paginatedManualNodes,
@@ -76,47 +75,13 @@ export function useManualNodeSearchPagination(options: UseManualNodeSearchPagina
   });
 
   const filteredNodes = computed(() => {
-    const inspectMap = nodeInspectMap?.value || null;
-    const activeAttrs = attrFilters?.value || null;
-    const matched = (manualNodes.value || []).filter(
-      (node) =>
-        matchesTagFilter(node, activeTagFilters?.value) && matchesNodeAttributeFilters(node, activeAttrs, inspectMap),
+    return filterManualNodes(
+      manualNodes.value || [],
+      localSearchTerm.value,
+      activeTagFilters?.value || [],
+      attrFilters?.value || null,
+      nodeInspectMap?.value || null,
     );
-
-    if (!localSearchTerm.value) {
-      return matched;
-    }
-
-    const searchQuery = localSearchTerm.value.toLowerCase().trim();
-    if (!searchQuery) {
-      return matched;
-    }
-
-    return matched.filter((node) => {
-      const nodeName = String(node.name || '').toLowerCase();
-      if (nodeName && nodeName.includes(searchQuery)) {
-        return true;
-      }
-
-      const alternativeTerms = countryAliasMap[searchQuery] || [];
-      if (nodeName && alternativeTerms.some((term) => nodeName.includes(term.toLowerCase()))) {
-        return true;
-      }
-
-      const tags = getItemTags(node);
-      if (tags.some((tag) => tag.toLowerCase().includes(searchQuery))) {
-        return true;
-      }
-
-      const info = inspectMap?.[node.id];
-      if (info) {
-        if (info.ip && String(info.ip).toLowerCase().includes(searchQuery)) return true;
-        if (info.country && String(info.country).toLowerCase().includes(searchQuery)) return true;
-        if (info.countryCode && String(info.countryCode).toLowerCase() === searchQuery) return true;
-      }
-
-      return false;
-    });
   });
 
   const totalSearchPages = computed(() => {

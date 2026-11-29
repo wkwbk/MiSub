@@ -5,7 +5,7 @@
 
 import type { SubscriptionItem, SubscriptionUserInfo } from '@misub/core/types.js';
 import { parseNodeList } from '@misub/core/node/node-parser.js';
-import { NODE_PROTOCOL_GLOBAL_REGEX } from '@misub/core/protocols/constants.js';
+import { NODE_PROTOCOL_REGEX } from '@misub/core/protocols/constants.js';
 import { tryDecodeBase64Utf8 } from '@misub/core/utils/base64.js';
 import { getProcessedUserAgent } from '@misub/core/utils/format-utils.js';
 import {
@@ -30,7 +30,7 @@ import { assertPublicNetworkUrl } from '../security-utils.js';
 import { createConcurrencyLimiter } from '../../services/fetch-utils.js';
 import { buildFetchProxyUrl } from '../../utils/fetch-proxy-utils.js';
 import { isSuspiciousNodeCountDrop } from '../../services/node-cache-service.js';
-import { isRealProxyNode } from '../../services/subscription/airport-metadata.js';
+import { isRealProxyNode, parseSubscriptionUserInfoHeader } from '../../services/subscription/airport-metadata.js';
 
 const NODE_COUNT_TIMEOUT_MS = 15000;
 const BATCH_UPDATE_CONCURRENCY = 4;
@@ -109,16 +109,17 @@ async function resolveNodeCountFetchCfOptions(env: Env): Promise<RequestInit> {
 
 // 辅助函数：从响应头提取用户信息
 function extractUserInfo(response: Response): Record<string, string | number> | null {
-  const userInfoHeader = response?.headers?.get('subscription-userinfo');
-  if (userInfoHeader) {
-    const info: Record<string, string | number> = {};
-    userInfoHeader.split(';').forEach((part) => {
-      const [key, value] = part.trim().split('=');
-      if (key && value) info[key] = /^\d+$/.test(value) ? Number(value) : value;
-    });
-    return info;
-  }
-  return null;
+  return (parseSubscriptionUserInfoHeader(response?.headers?.get('subscription-userinfo')) || null) as Record<
+    string,
+    string | number
+  > | null;
+}
+
+function countFallbackRealProxyLines(rawText: string): number {
+  return String(rawText || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => NODE_PROTOCOL_REGEX.test(line) && isRealProxyNode(line)).length;
 }
 
 function decodeBase64SubscriptionText(text: string): string {
@@ -343,21 +344,17 @@ export async function handleNodeCountRequest(request: Request, env: Env): Promis
 
             try {
               const processedText = tryDecodeBase64Utf8(text);
-              const lineMatches = (processedText.match(NODE_PROTOCOL_GLOBAL_REGEX) || []).filter((nodeUrl) =>
-                isRealProxyNode(nodeUrl),
-              );
-              if (lineMatches.length > 0) {
-                result.count = lineMatches.length;
+              const fallbackCount = countFallbackRealProxyLines(processedText);
+              if (fallbackCount > 0) {
+                result.count = fallbackCount;
                 nodeCountRequestSucceeded = true;
               }
             } catch (error: unknown) {
               // 最后降级到原始文本统计
               console.debug('[NodeHandler] Failed to decode node count response, falling back to raw text:', error);
-              const lineMatches = (text.match(NODE_PROTOCOL_GLOBAL_REGEX) || []).filter((nodeUrl) =>
-                isRealProxyNode(nodeUrl),
-              );
-              if (lineMatches.length > 0) {
-                result.count = lineMatches.length;
+              const fallbackCount = countFallbackRealProxyLines(text);
+              if (fallbackCount > 0) {
+                result.count = fallbackCount;
                 nodeCountRequestSucceeded = true;
               }
             }
@@ -619,14 +616,10 @@ export async function handleBatchUpdateNodesRequest(request: Request, env: Env):
             console.error('Batch update decode error:', e);
             try {
               const processedText = decodeBase64SubscriptionText(text);
-              nodeCount = (processedText.match(NODE_PROTOCOL_GLOBAL_REGEX) || []).filter((nodeUrl) =>
-                isRealProxyNode(nodeUrl),
-              ).length;
+              nodeCount = countFallbackRealProxyLines(processedText);
             } catch {
               // 如果都失败，使用原始文本进行统计
-              nodeCount = (text.match(NODE_PROTOCOL_GLOBAL_REGEX) || []).filter((nodeUrl) =>
-                isRealProxyNode(nodeUrl),
-              ).length;
+              nodeCount = countFallbackRealProxyLines(text);
             }
           }
 

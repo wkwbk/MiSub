@@ -10,7 +10,7 @@ import { sendEnhancedTgNotification, tgEscape } from '../../notifications.js';
 import { DEFAULT_SETTINGS as defaultSettings } from '../../config.js';
 import { normalizeSubPath } from '@misub/core/domain/reserved-paths.js';
 import { getProfileSubscriptionId } from '@misub/core/domain/profile-subscription-ref.js';
-import { isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
+import { isManualNodeItem, isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 import { createBlockedResponse, isBrowserSubAccessAllowed, isCrawlerSubAccessBlocked } from '../../access-control.js';
 import { isSafeUserRegexPattern } from '../../security-utils.js';
 import {
@@ -47,6 +47,8 @@ import {
   isBrowserAgent,
   isCrawlerOrImAgent,
   isMetaCore,
+  isSingbox114OrLater,
+  isSingboxBefore114,
   shouldRouteToBrowserPortal,
 } from './user-agent-utils.js';
 import { renderSubscriptionPortalPage } from './portal-page.js';
@@ -343,6 +345,14 @@ export async function handleMisubRequest(context: BoundRequestContext): Promise<
     const baseVersion = await getEdgeCacheVersion(storageAdapter);
     const profileUpdatedAt = activeProfile?.updatedAt ? String(activeProfile.updatedAt) : '';
     const cacheVersion = profileUpdatedAt ? `${baseVersion}:${profileUpdatedAt}` : baseVersion;
+    const singboxSchema =
+      targetFormat === 'singbox'
+        ? isSingbox114OrLater(userAgentHeader, url.searchParams)
+          ? '1.14'
+          : isSingboxBefore114(userAgentHeader, url.searchParams)
+            ? 'legacy'
+            : 'default'
+        : undefined;
     edgeCacheRequest = buildEdgeCacheRequest({
       requestUrl: request.url,
       targetFormat: isPortalHtmlResponse ? 'portal-html' : targetFormat,
@@ -350,6 +360,7 @@ export async function handleMisubRequest(context: BoundRequestContext): Promise<
       isChinaClient,
       cacheVersion,
       isProfileExpired: expired,
+      singboxSchema,
     });
     return await readEdgeCachedResponse(edgeCacheRequest, storageAdapter);
   };
@@ -444,7 +455,12 @@ export async function handleMisubRequest(context: BoundRequestContext): Promise<
             if (!id) return;
 
             const baseSub = misubMap.get(id);
-            if (baseSub && baseSub.enabled && typeof baseSub.url === 'string' && baseSub.url.startsWith('http')) {
+            if (
+              baseSub &&
+              baseSub.enabled &&
+              (isRemoteSubscriptionItem(baseSub) ||
+                (typeof baseSub.url === 'string' && /^https?:\/\//i.test(baseSub.url) && isManualNodeItem(baseSub)))
+            ) {
               // 如果是对象，则合并覆盖配置（Profile 级别的设置优先级更高）
               const sub = isObject ? { ...baseSub, ...(item as Record<string, unknown>) } : baseSub;
               targetMisubs.push(sub);
@@ -456,7 +472,7 @@ export async function handleMisubRequest(context: BoundRequestContext): Promise<
         if (Array.isArray(profileNodeIds)) {
           profileNodeIds.forEach((id) => {
             const node = misubMap.get(id);
-            if (node && node.enabled && typeof node.url === 'string' && !node.url.startsWith('http')) {
+            if (node && node.enabled && isManualNodeItem(node)) {
               targetMisubs.push(node);
             }
           });
@@ -749,11 +765,10 @@ export async function handleMisubRequest(context: BoundRequestContext): Promise<
 
   const expectedRemoteNodeCount =
     targetMisubs.reduce((total, sub) => {
-      if (!sub?.enabled || typeof sub?.url !== 'string' || !sub.url.startsWith('http')) return total;
+      if (!sub?.enabled || !isRemoteSubscriptionItem(sub)) return total;
       const knownCount = Math.max(Number(sub.lastGoodNodeCount) || 0, Number(sub.nodeCount) || 0);
       return total + (Number.isFinite(knownCount) && knownCount > 0 ? knownCount : 0);
-    }, 0) +
-    targetMisubs.filter((sub) => sub?.enabled && typeof sub?.url === 'string' && !sub.url.startsWith('http')).length;
+    }, 0) + targetMisubs.filter((sub) => sub?.enabled && isManualNodeItem(sub)).length;
 
   const { combinedNodeList, cacheHeaders } = await resolveNodeListWithCache({
     storageAdapter,

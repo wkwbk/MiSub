@@ -27,7 +27,7 @@ export function parseUrlToNodeIRRaw(url: string): NodeIR | null {
   const lower = trimmed.toLowerCase();
 
   if (lower.startsWith('v2rayn://')) return parseV2raynUrlToNodeIR(trimmed);
-  if (lower.startsWith('mierus://')) return parseMierusUrlToNodeIR(trimmed);
+  if (lower.startsWith('mierus://') || lower.startsWith('mieru://')) return parseMierusUrlToNodeIR(trimmed);
   if (lower.startsWith('vless://')) return parseVlessUrlToNodeIR(trimmed);
   if (lower.startsWith('trojan://')) return parseTrojanUrlToNodeIR(trimmed);
   if (lower.startsWith('vmess://')) return parseVmessUrlToNodeIR(trimmed);
@@ -35,14 +35,16 @@ export function parseUrlToNodeIRRaw(url: string): NodeIR | null {
   if (lower.startsWith('ssd://')) return parseSsdUrlToNodeIR(trimmed);
   if (lower.startsWith('ss://')) return parseSsUrlToNodeIR(trimmed);
   if (lower.startsWith('hysteria2://') || lower.startsWith('hy2://')) return parseHysteria2UrlToNodeIR(trimmed);
-  if (lower.startsWith('hysteria://')) return parseHysteriaV1UrlToNodeIR(trimmed);
+  if (lower.startsWith('hysteria://') || lower.startsWith('hy://')) return parseHysteriaV1UrlToNodeIR(trimmed);
   if (lower.startsWith('tuic://')) return parseTuicUrlToNodeIR(trimmed);
   if (lower.startsWith('snell://')) return parseSnellUrlToNodeIR(trimmed);
-  if (lower.startsWith('wireguard://')) return parseWireguardUrlToNodeIR(trimmed);
+  if (lower.startsWith('wireguard://') || lower.startsWith('wg://')) return parseWireguardUrlToNodeIR(trimmed);
   if (lower.startsWith('anytls://')) return parseAnytlsUrlToNodeIR(trimmed);
   if (lower.startsWith('https://')) return parseHttpsUrlToNodeIR(trimmed, true);
   if (lower.startsWith('http://')) return parseHttpsUrlToNodeIR(trimmed, false);
-  if (lower.startsWith('socks5://')) return parseSocks5UrlToNodeIR(trimmed);
+  if (lower.startsWith('socks5://') || lower.startsWith('socks://') || lower.startsWith('socks5-tls://')) {
+    return parseSocks5UrlToNodeIR(trimmed);
+  }
   if (lower.startsWith('naive+https://')) return parseNaiveUrlToNodeIR(trimmed, 'naive+https');
   if (lower.startsWith('naive+quic://')) return parseNaiveUrlToNodeIR(trimmed, 'naive+quic');
   if (lower.startsWith('naive+http://')) return parseNaiveUrlToNodeIR(trimmed, 'naive+http');

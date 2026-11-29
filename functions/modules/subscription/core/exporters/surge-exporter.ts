@@ -1,7 +1,6 @@
-import type { ClashProxy, NodeIR } from '@misub/core/types.js';
+import type { NodeIR } from '@misub/core/types.js';
 import {
   resolveNodeIRWireguardAddresses,
-  ensureNodeIR,
   extractWireguardBareIpPair,
 } from '@misub/core/ir';
 import { quoteIniValue, sanitizeIniNodeName } from '../name-utils-ini.js';
@@ -110,20 +109,6 @@ export function buildIniWireGuardSectionFromIR(
   }
 
   return wgLines.join('\n');
-}
-
-/**
- * 兼容入口：接受 NodeIR 或 ClashProxy 构建 `[WireGuard ...]` 区块
- */
-export function buildIniWireGuardSection(
-  proxy: NodeIR | ClashProxy | Record<string, unknown>,
-  options: IniWireGuardSectionOptions = {},
-): string {
-  const ir = ensureNodeIR(proxy);
-  if (!ir) {
-    return `[WireGuard ${options.sectionName || 'WG_WireGuard'}]`;
-  }
-  return buildIniWireGuardSectionFromIR(ir, options);
 }
 
 function appendSurgeTlsParams(parts: string[], ir: NodeIR): void {

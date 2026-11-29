@@ -3,6 +3,8 @@
  * （subscriptions / nodes / profiles / guestbook / settings / cache / access_logs / error_reports）
  * 严格禁止 PRAGMA user_version（模拟 Cloudflare D1 鉴权限制）并校验 DDL/列/DML 状态。
  */
+import { isManualNodeItem } from '@misub/core/utils/url-validators.js';
+
 export function createMemoryD1(initial = {}, options = {}) {
   const ALL_BASE_TABLES = [
     'subscriptions',
@@ -75,10 +77,7 @@ export function createMemoryD1(initial = {}, options = {}) {
 
   const resolveInitialVersion = (item) => Math.max(1, Number(item?.configVersion ?? item?.version) || 1);
 
-  const isManualNode = (item) => {
-    const url = typeof item?.url === 'string' ? item.url.trim() : '';
-    return Boolean(url && !/^https?:\/\//i.test(url));
-  };
+  const isManualNode = (item) => isManualNodeItem(item);
 
   const isCacheKey = (k) =>
     k === 'misub_webdav_backup_lock' ||

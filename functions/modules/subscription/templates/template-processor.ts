@@ -1,5 +1,6 @@
 import { groupNodeLinesByRegion, type RegionGroupBucket } from '../core/region-groups.js';
 import { removePolicyGroupCycles } from '../core/policy-group-topology.js';
+import { isInfoOnlyProxyNode } from '../core/visual-rules-builder.js';
 import { AI_SERVICE_RULES } from './builtin-rules-provider.js';
 import { DNS_PROXY_GROUP } from '../security/safe-dns.js';
 import type { TemplateGroup, TemplateRuleObject, UnifiedTemplateModel } from './template-model.js';
@@ -211,13 +212,18 @@ function pruneInvalidMembers(model: UnifiedTemplateModel): void {
 
 function ensureDnsProxyGroup(model: UnifiedTemplateModel): void {
   if (model.groups.some((group) => group.name === DNS_PROXY_GROUP)) return;
-  const proxyNames = model.proxies
+  const allProxyNames = model.proxies
     .map((proxy) => proxy.name || proxy.tag)
     .filter((name): name is string => Boolean(name));
+  const routableProxyNames = model.proxies
+    .filter((proxy) => !isInfoOnlyProxyNode(proxy))
+    .map((proxy) => proxy.name || proxy.tag)
+    .filter((name): name is string => Boolean(name));
+  const members = routableProxyNames.length > 0 ? routableProxyNames : allProxyNames;
   model.groups.push({
     name: DNS_PROXY_GROUP,
     type: 'url-test',
-    members: proxyNames.length > 0 ? proxyNames : ['REJECT'],
+    members: members.length > 0 ? members : ['REJECT'],
     filters: [],
     options: {
       url: 'http://www.gstatic.com/generate_204',

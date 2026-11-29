@@ -80,7 +80,10 @@ export function parseHttpsUrlToNodeIR(url: string, isTls = true): NodeIR | null 
  */
 export function parseSocks5UrlToNodeIR(url: string): NodeIR | null {
   try {
-    const body = url.substring(9);
+    const schemeIdx = url.indexOf('://');
+    if (schemeIdx === -1) return null;
+    const scheme = url.slice(0, schemeIdx).toLowerCase();
+    const body = url.slice(schemeIdx + 3);
     const hashIdx = body.indexOf('#');
     const bodyNoHash = hashIdx !== -1 ? body.substring(0, hashIdx) : body;
     const queryIdx = bodyNoHash.indexOf('?');
@@ -106,7 +109,8 @@ export function parseSocks5UrlToNodeIR(url: string): NodeIR | null {
       username = safeDecode(userInfo);
     }
 
-    const useTls = params.get('tls') === '1' || params.get('tls') === 'true' || params.get('secure') === '1';
+    const useTls =
+      scheme === 'socks5-tls' || params.get('tls') === '1' || params.get('tls') === 'true' || params.get('secure') === '1';
     const tls: NodeIRTls = {
       enabled: useTls,
       security: useTls ? 'tls' : 'none',

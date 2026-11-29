@@ -128,7 +128,9 @@ export function parseHysteria2UrlToNodeIR(url: string): NodeIR | null {
  */
 export function parseHysteriaV1UrlToNodeIR(url: string): NodeIR | null {
   try {
-    const { userInfo, server, port } = parseAuthorityAndHost(url, 'hysteria://'.length);
+    const schemeIdx = url.indexOf('://');
+    if (schemeIdx === -1) return null;
+    const { userInfo, server, port } = parseAuthorityAndHost(url, schemeIdx + 3);
     if (!server || !Number.isInteger(port) || port < 1 || port > 65535) return null;
 
     const params = parseQueryParams(url);
@@ -284,7 +286,9 @@ export function parseTuicUrlToNodeIR(url: string): NodeIR | null {
  */
 export function parseWireguardUrlToNodeIR(url: string): NodeIR | null {
   try {
-    const body = url.substring('wireguard://'.length);
+    const schemeIdx = url.indexOf('://');
+    if (schemeIdx === -1) return null;
+    const body = url.slice(schemeIdx + 3);
     const atIndex = body.indexOf('@');
     if (atIndex === -1) return null;
 

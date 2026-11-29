@@ -260,10 +260,12 @@ export function useManualNodes() {
     updatedNode: StoreMisubItem,
     options: RecordPatchOptions = {},
   ): Promise<MutationResult<StoreMisubItem>> {
+    const cleanedUrl = cleanNodeUrl(updatedNode.url);
     const normalizedNode = applyItemTags(
       {
         ...updatedNode,
-        url: cleanNodeUrl(updatedNode.url),
+        url: cleanedUrl,
+        ...(/^https?:\/\//i.test(cleanedUrl) ? { isManualNode: true } : {}),
       },
       updatedNode.tags,
     );

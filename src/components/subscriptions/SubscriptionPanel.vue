@@ -18,10 +18,9 @@ import { useDataStore, type ResourceRenameUpdate } from '@/stores/useDataStore.j
 import type { ResourceScope } from '@/composables/common/resource-batch-rename.js';
 import { hasDragOrderChanged, type DragEndEvent } from '@/composables/useSortingMode.js';
 import { scrollToPaginationStart } from '@/utils/scroll.js';
+import { filterSubscriptions } from '@/utils/subscription-filter.js';
 import {
   collectTags,
-  getItemTags,
-  matchesTagFilter,
   normalizeActiveTagFilters,
   toggleTagFilterValue,
 } from '@/utils/tags.js';
@@ -174,30 +173,7 @@ const toggleTag = (tag: string) => {
 const availableTags = computed(() => (Array.isArray(props.tags) ? props.tags : collectTags(props.subscriptions)));
 
 const matchedSubscriptions = computed(() => {
-  const list = (props.subscriptions || []).filter((sub) => matchesTagFilter(sub, currentTagFilters.value));
-
-  const query = String(props.searchQuery || '')
-    .trim()
-    .toLowerCase();
-  if (!query) return list;
-
-  return list.filter((sub) =>
-    [
-      sub.name,
-      sub.description,
-      sub.remark,
-      sub.note,
-      sub.notes,
-      sub.website,
-      sub.url,
-      sub.customId,
-      ...getItemTags(sub),
-    ].some((value) =>
-      String(value || '')
-        .toLowerCase()
-        .includes(query),
-    ),
-  );
+  return filterSubscriptions(props.subscriptions || [], props.searchQuery, currentTagFilters.value);
 });
 
 const visibleCount = computed(() => {

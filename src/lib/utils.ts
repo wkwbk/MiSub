@@ -1,10 +1,9 @@
 import { t } from '@/i18n/index.js';
 import { cleanNodeUrl, cleanNodeUrlsText } from '@misub/core/node/node-cleaner.js';
+import { parseNodeInfo } from '@misub/core/node/geo-utils.js';
 import { extractNodeName } from '@misub/core/node/node-name.js';
 
 export { cleanNodeUrl, cleanNodeUrlsText, extractNodeName };
-
-const isDev = import.meta.env.DEV;
 
 export interface HostAndPort {
   host: string;
@@ -17,104 +16,29 @@ export interface ClientInfo {
 }
 
 /**
- * [新增] 从节点链接中提取主机和端口
- * 支持 VMess 的 JSON Base64、SS/SSR 的编码片段等特殊格式，
- * 如果无法解析会返回包含回退文本的对象。
+ * 从节点链接中提取主机和端口（统一复用 parseNodeInfo，支持 VMess / SS / SSR / Mieru / WireGuard / v2rayN 等）
  * @param url - 节点链接
  * @returns 解析失败时返回 { host: '解析失败', port: 'N/A' }
  */
 export function extractHostAndPort(url: string): HostAndPort {
-  if (!url) return { host: '', port: '' };
+  if (!url || typeof url !== 'string') return { host: '', port: '' };
+  const trimmed = url.trim();
+  if (!trimmed) return { host: '', port: '' };
 
-  try {
-    const protocolEndIndex = url.indexOf('://');
-    if (protocolEndIndex === -1) throw new Error(t('utils.invalidUrlMissingProtocol'));
-
-    const protocol = url.substring(0, protocolEndIndex);
-
-    const fragmentStartIndex = url.indexOf('#');
-    const mainPartEndIndex = fragmentStartIndex === -1 ? url.length : fragmentStartIndex;
-    let mainPart = url.substring(protocolEndIndex + 3, mainPartEndIndex);
-
-    // --- VMess 专用处理 ---
-    if (protocol === 'vmess') {
-      const decodedString = atob(mainPart);
-      const nodeConfig = JSON.parse(decodedString) as { add?: unknown; port?: unknown };
-      return {
-        host: typeof nodeConfig.add === 'string' ? nodeConfig.add : '',
-        port: nodeConfig.port !== undefined && nodeConfig.port !== null ? String(nodeConfig.port) : '',
-      };
-    }
-
-    let decoded = false;
-    // --- SS/SSR Base64 解码处理 ---
-    if ((protocol === 'ss' || protocol === 'ssr') && mainPart.indexOf('@') === -1) {
-      try {
-        // 处理URL编码的base64部分
-        let base64Part = mainPart;
-        if (base64Part.includes('%')) {
-          base64Part = decodeURIComponent(base64Part);
-        }
-        mainPart = atob(base64Part);
-        decoded = true;
-      } catch (e) {
-        if (isDev) {
-          console.debug('[Utils] Failed to decode base64 host segment, using raw text:', e);
-        }
-      }
-    }
-
-    // --- SSR 解码后专门处理 ---
-    if (protocol === 'ssr' && decoded) {
-      const parts = mainPart.split(':');
-      if (parts.length >= 2) {
-        return { host: parts[0], port: parts[1] };
-      }
-    }
-
-    // --- 通用解析逻辑 (适用于 VLESS, Trojan, SS原文, 解码后的SS等) ---
-    const atIndex = mainPart.lastIndexOf('@');
-    let serverPart = atIndex !== -1 ? mainPart.substring(atIndex + 1) : mainPart;
-
-    const queryIndex = serverPart.indexOf('?');
-    if (queryIndex !== -1) {
-      serverPart = serverPart.substring(0, queryIndex);
-    }
-    const pathIndex = serverPart.indexOf('/');
-    if (pathIndex !== -1) {
-      serverPart = serverPart.substring(0, pathIndex);
-    }
-
-    const lastColonIndex = serverPart.lastIndexOf(':');
-
-    if (serverPart.startsWith('[') && serverPart.includes(']')) {
-      const bracketEndIndex = serverPart.lastIndexOf(']');
-      const host = serverPart.substring(1, bracketEndIndex);
-      if (lastColonIndex > bracketEndIndex) {
-        return { host, port: serverPart.substring(lastColonIndex + 1) };
-      }
-      return { host, port: '' };
-    }
-
-    if (lastColonIndex !== -1) {
-      const potentialHost = serverPart.substring(0, lastColonIndex);
-      const potentialPort = serverPart.substring(lastColonIndex + 1);
-      if (potentialHost.includes(':')) {
-        // 处理无端口的 IPv6
-        return { host: serverPart, port: '' };
-      }
-      return { host: potentialHost, port: potentialPort };
-    }
-
-    if (serverPart) {
-      return { host: serverPart, port: '' };
-    }
-
-    throw new Error(t('utils.customParseFailed'));
-  } catch (e) {
-    console.error('提取主机和端口失败:', url, e);
+  if (!trimmed.includes('://')) {
     return { host: t('utils.parseHostFailed'), port: 'N/A' };
   }
+
+  const info = parseNodeInfo(trimmed);
+  const host = String(info?.server || '')
+    .trim()
+    .replace(/^\[|\]$/g, '');
+  if (!host) {
+    return { host: t('utils.parseHostFailed'), port: 'N/A' };
+  }
+
+  const port = info?.port !== undefined && info?.port !== null ? String(info.port).trim() : '';
+  return { host, port };
 }
 
 /**

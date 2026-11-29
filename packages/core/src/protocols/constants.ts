@@ -25,6 +25,7 @@ export const COMMON_NODE_PROTOCOLS = [
   'wireguard',
   'wg',
   'mierus',
+  'mieru',
   'v2rayn',
 ];
 
@@ -62,8 +63,9 @@ export function detectNodeProtocol(url: string): string {
   const scheme = match[1].toLowerCase();
   if (scheme === 'hy2') return 'hysteria2';
   if (scheme === 'hy') return 'hysteria';
-  if (scheme === 'socks') return 'socks5';
+  if (scheme === 'socks' || scheme === 'socks5-tls') return 'socks5';
   if (scheme === 'wg') return 'wireguard';
-  if (scheme.startsWith('naive+')) return 'naive';
+  if (scheme === 'mieru') return 'mierus';
+  if (scheme === 'naive' || scheme.startsWith('naive+')) return 'naive';
   return scheme;
 }

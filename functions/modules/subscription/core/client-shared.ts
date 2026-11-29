@@ -41,13 +41,15 @@ import type { ShadowrocketSourceItem } from './shadowrocket-order.js';
 import type { ShadowrocketRuleBundleEntry } from './shadowrocket-rule-bundle.js';
 import {
   buildSingboxConfigEnvelope,
-  buildSingboxOutbound,
+  buildSingboxEndpointFromIR,
   buildSingboxOutboundFromIR,
+  type BuildSingboxOutboundOptions,
+  type SingboxEndpoint,
   type SingboxOutbound,
   type SingboxTlsConfig,
 } from './exporters/singbox-exporter.js';
-import { buildIniWireGuardSection, buildIniWireGuardSectionFromIR } from './exporters/surge-exporter.js';
-import { buildQuanxProxyLine, buildQuanxProxyLineFromIR } from './exporters/quanx-exporter.js';
+import { buildIniWireGuardSectionFromIR } from './exporters/surge-exporter.js';
+import { buildQuanxProxyLineFromIR } from './exporters/quanx-exporter.js';
 
 export {
   DEFAULT_TEST_URL,
@@ -56,12 +58,12 @@ export {
   sanitizeIniNodeName,
   quoteIniValue,
   buildSingboxConfigEnvelope,
-  buildSingboxOutbound,
+  buildSingboxEndpointFromIR,
   buildSingboxOutboundFromIR,
-  buildIniWireGuardSection,
   buildIniWireGuardSectionFromIR,
-  buildQuanxProxyLine,
   buildQuanxProxyLineFromIR,
+  type BuildSingboxOutboundOptions,
+  type SingboxEndpoint,
   type SingboxOutbound,
   type SingboxTlsConfig,
 };

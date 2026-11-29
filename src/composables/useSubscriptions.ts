@@ -17,12 +17,12 @@ import { t } from '@/i18n/index.js';
 import { isAutoUpdateEnabled } from '@misub/core/domain/auto-update.js';
 import { isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 import { useListPagination } from '@/composables/useListPagination.js';
+import { filterSubscriptions } from '@/utils/subscription-filter.js';
 import {
   applyItemTags,
   collectTags,
   computeBatchUpdatedTags,
   getItemTags,
-  matchesTagFilter,
   normalizeActiveTagFilters,
   normalizeTagList,
   normalizeTagName,
@@ -171,28 +171,7 @@ export function useSubscriptions() {
   }
 
   const filteredSubscriptions = computed<StoreMisubItem[]>(() => {
-    const tagMatched = subscriptions.value.filter((sub) => matchesTagFilter(sub, activeTagFilters.value));
-
-    const query = searchQuery.value.trim().toLowerCase();
-    if (!query) return tagMatched;
-
-    return tagMatched.filter((sub) =>
-      [
-        sub.name,
-        sub.description,
-        sub.remark,
-        sub.note,
-        sub.notes,
-        sub.website,
-        sub.url,
-        sub.customId,
-        ...getItemTags(sub),
-      ].some((value) =>
-        String(value || '')
-          .toLowerCase()
-          .includes(query),
-      ),
-    );
+    return filterSubscriptions(subscriptions.value, searchQuery.value, activeTagFilters.value);
   });
 
   const {
@@ -562,8 +541,7 @@ export function useSubscriptions() {
     const subsToUpdate = subscriptions.value.filter(
       (sub) =>
         sub.enabled &&
-        sub.url &&
-        sub.url.startsWith('http') &&
+        isRemoteSubscriptionItem(sub) &&
         isAutoUpdateEnabled({ autoUpdate: sub.autoUpdate }) &&
         !sub.isUpdating,
     );
@@ -661,8 +639,7 @@ export function useSubscriptions() {
       const subsToUpdate = subscriptions.value.filter(
         (sub) =>
           sub.enabled &&
-          sub.url &&
-          sub.url.startsWith('http') &&
+          isRemoteSubscriptionItem(sub) &&
           isAutoUpdateEnabled({ autoUpdate: sub.autoUpdate }) &&
           !sub.isUpdating,
       );
