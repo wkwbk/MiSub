@@ -146,6 +146,6 @@ export const DEFAULT_SETTINGS: SettingsConfig & {
 };
 
 export const SYSTEM_CONSTANTS = {
-  VERSION: '2.9.2',
+  VERSION: '2.9.3',
   FETCHER_USER_AGENT: 'v2rayN/7.23',
 };
