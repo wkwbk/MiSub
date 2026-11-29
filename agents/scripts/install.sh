@@ -10,6 +10,18 @@ set -euo pipefail
 REPO="${MISUB_REPO:-wkwbk/MiSub}"
 VERSION="${MISUB_VERSION:-latest}"
 GITHUB_PROXY="${MISUB_GITHUB_PROXY:-}"
+TMP_DIRS=()
+
+cleanup_tmp_dirs() {
+  if [[ ${#TMP_DIRS[@]} -eq 0 ]]; then
+    return
+  fi
+  local d
+  for d in "${TMP_DIRS[@]}"; do
+    [[ -n "$d" ]] && rm -rf "$d"
+  done
+}
+trap cleanup_tmp_dirs EXIT
 
 log_info() {
   printf '[misub-install] %s\n' "$*"
@@ -130,7 +142,7 @@ download_and_verify() {
 
   local tmp_dir
   tmp_dir="$(mktemp -d)"
-  trap 'rm -rf "$tmp_dir"' RETURN
+  TMP_DIRS+=("$tmp_dir")
 
   local bin_url checksum_url
   bin_url="$(gh_url "https://github.com/${REPO}/releases/download/${tag}/${asset_name}")"
@@ -185,7 +197,7 @@ install_xray() {
 
   local tmp_dir
   tmp_dir="$(mktemp -d)"
-  trap 'rm -rf "$tmp_dir"' RETURN
+  TMP_DIRS+=("$tmp_dir")
 
   local url
   url="$(gh_url "https://github.com/XTLS/Xray-core/releases/latest/download/${asset}")"
@@ -233,7 +245,7 @@ install_singbox() {
 
   local tmp_dir
   tmp_dir="$(mktemp -d)"
-  trap 'rm -rf "$tmp_dir"' RETURN
+  TMP_DIRS+=("$tmp_dir")
 
   log_info "Installing sing-box (${arch})..."
   curl -fSL --retry 3 --connect-timeout 15 -o "${tmp_dir}/sing-box.tar.gz" "$(gh_url "$dl_url")"
