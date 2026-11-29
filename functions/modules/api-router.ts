@@ -60,6 +60,23 @@ import { handleAppStoreReleaseRequest, handleGithubReleaseRequest } from './hand
 import { handleParseSubscription } from './handlers/parse-subscription-handler.js';
 import { handleShortLinkCreate, handleShortLinkTest } from './handlers/shortlink-handler.js';
 import {
+  handleAgentConfigGet,
+  handleAgentConfigSave,
+  handleAgentHealth,
+  handleAgentInboundClientOp,
+  handleAgentInboundCreate,
+  handleAgentInboundDelete,
+  handleAgentInboundsList,
+  handleAgentInboundUpdate,
+  handleAgentProbe,
+  handleAgentRealityKeyPair,
+  handleAgentResetTraffic,
+  handleAgentUUID,
+  handleAgentWorkerOutbounds,
+  handleAgentWorkerRouting,
+  handleAgentWorkers,
+} from './handlers/agent-handler.js';
+import {
   handleNodeCreate,
   handleNodeDelete,
   handleNodePatch,
@@ -433,6 +450,82 @@ function createApiRouter() {
   apiApp.all('/subconverter/test', (c) => handleSubconverterTestRequest(c.req.raw, c.env));
   apiApp.all('/shortlink/test', (c) => handleShortLinkTest(c.req.raw, c.env));
   apiApp.all('/shortlink/create', (c) => handleShortLinkCreate(c.req.raw, c.env));
+
+  // --- Master Agent / Worker Agent 控制面桥接 ---
+  apiApp.get('/agent/config', (c) => handleAgentConfigGet(c.env));
+  apiApp.post('/agent/config', (c) => handleAgentConfigSave(c.req.raw, c.env));
+  apiApp.all('/agent/health', (c) => handleAgentHealth(c.req.raw, c.env));
+  apiApp.get('/agent/workers', (c) => handleAgentWorkers(c.env));
+  apiApp.get('/agent/workers/:workerId/outbounds', (c) =>
+    handleAgentWorkerOutbounds(c.req.raw, c.env, c.req.param('workerId')),
+  );
+  apiApp.post('/agent/workers/:workerId/outbounds', (c) =>
+    handleAgentWorkerOutbounds(c.req.raw, c.env, c.req.param('workerId')),
+  );
+  apiApp.put('/agent/workers/:workerId/outbounds/:outboundId', (c) =>
+    handleAgentWorkerOutbounds(c.req.raw, c.env, c.req.param('workerId'), c.req.param('outboundId')),
+  );
+  apiApp.delete('/agent/workers/:workerId/outbounds/:outboundId', (c) =>
+    handleAgentWorkerOutbounds(c.req.raw, c.env, c.req.param('workerId'), c.req.param('outboundId')),
+  );
+  apiApp.get('/agent/workers/:workerId/routing', (c) =>
+    handleAgentWorkerRouting(c.req.raw, c.env, c.req.param('workerId')),
+  );
+  apiApp.post('/agent/workers/:workerId/routing', (c) =>
+    handleAgentWorkerRouting(c.req.raw, c.env, c.req.param('workerId')),
+  );
+  apiApp.put('/agent/workers/:workerId/routing', (c) =>
+    handleAgentWorkerRouting(c.req.raw, c.env, c.req.param('workerId')),
+  );
+  apiApp.delete('/agent/workers/:workerId/routing/:ruleId', (c) =>
+    handleAgentWorkerRouting(c.req.raw, c.env, c.req.param('workerId'), c.req.param('ruleId')),
+  );
+  apiApp.get('/agent/inbounds', (c) => handleAgentInboundsList(c.env));
+  apiApp.post('/agent/inbounds', (c) =>
+    handleAgentInboundCreate(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.put('/agent/inbounds/:id', (c) =>
+    handleAgentInboundUpdate(c.req.raw, c.env, c.req.param('id'), getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.delete('/agent/inbounds/:id', (c) =>
+    handleAgentInboundDelete(c.env, c.req.param('id'), getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.post('/agent/inbounds/:id/reset-traffic', (c) =>
+    handleAgentResetTraffic(c.req.raw, c.env, c.req.param('id'), undefined, getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.post('/agent/inbounds/:id/clients', (c) =>
+    handleAgentInboundClientOp(c.req.raw, c.env, c.req.param('id'), undefined, getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.post('/agent/inbounds/:id/clients/:clientId/reset-traffic', (c) =>
+    handleAgentResetTraffic(
+      c.req.raw,
+      c.env,
+      c.req.param('id'),
+      c.req.param('clientId'),
+      getBoundContext(c.req.raw, c.env),
+    ),
+  );
+  apiApp.put('/agent/inbounds/:id/clients/:clientId', (c) =>
+    handleAgentInboundClientOp(
+      c.req.raw,
+      c.env,
+      c.req.param('id'),
+      c.req.param('clientId'),
+      getBoundContext(c.req.raw, c.env),
+    ),
+  );
+  apiApp.delete('/agent/inbounds/:id/clients/:clientId', (c) =>
+    handleAgentInboundClientOp(
+      c.req.raw,
+      c.env,
+      c.req.param('id'),
+      c.req.param('clientId'),
+      getBoundContext(c.req.raw, c.env),
+    ),
+  );
+  apiApp.post('/agent/xray/reality-keypair', (c) => handleAgentRealityKeyPair(c.env));
+  apiApp.get('/agent/xray/uuid', (c) => handleAgentUUID(c.env));
+  apiApp.post('/agent/probe', (c) => handleAgentProbe(c.req.raw, c.env));
 
   apiApp.get('/logs', async (c) => {
     const { LogService } = await import('../services/log-service.js');

@@ -1,5 +1,5 @@
 import { markRaw } from 'vue';
-import { Boxes, CloudDownload, LayoutDashboard, Server, Settings } from '@lucide/vue';
+import { Boxes, CloudDownload, Cpu, LayoutDashboard, Server, Settings } from '@lucide/vue';
 
 export const MAIN_NAV_ITEMS = [
   {
@@ -25,6 +25,12 @@ export const MAIN_NAV_ITEMS = [
     name: '分享管理',
     path: '/dashboard/subscriptions',
     icon: markRaw(CloudDownload),
+  },
+  {
+    key: 'nav.agents',
+    name: '节点引擎',
+    path: '/dashboard/agents',
+    icon: markRaw(Cpu),
   },
   {
     key: 'nav.settings',

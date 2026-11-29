@@ -98,6 +98,8 @@ test-chrome-mcp.js
 test-new-protocols.js
 test-screenshots/
 .ace-tool/
+agents/data/
+agents/dist/
 .agent/
 .shared/
 # Docker (Closed Source)

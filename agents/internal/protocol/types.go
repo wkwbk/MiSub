@@ -1,0 +1,243 @@
+package protocol
+
+import "time"
+
+// WorkerInfo describes a connected headless worker agent.
+type WorkerInfo struct {
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Region         string    `json:"region,omitempty"`
+	PublicHost     string    `json:"publicHost"`
+	OS             string    `json:"os"`
+	Arch           string    `json:"arch"`
+	Version        string    `json:"version"`
+	XrayInstalled  bool      `json:"xrayInstalled"`
+	XrayRunning    bool      `json:"xrayRunning"`
+	XrayVersion    string    `json:"xrayVersion,omitempty"`
+	DryRun         bool      `json:"dryRun"`
+	ConfigVersion  int64     `json:"configVersion"`
+	AppliedVersion int64     `json:"appliedVersion"`
+	InboundsCount  int       `json:"inboundsCount"`
+	Online         bool      `json:"online"`
+	LastSeen       time.Time `json:"lastSeen"`
+	LastError      string    `json:"lastError,omitempty"`
+}
+
+// ClientSpec represents a single user inside a multi-client inbound.
+type ClientSpec struct {
+	ID         string `json:"id"`
+	Email      string `json:"email"`
+	UUID       string `json:"uuid,omitempty"`
+	Password   string `json:"password,omitempty"`
+	Flow       string `json:"flow,omitempty"`
+	Enable     bool   `json:"enable"`
+	ExpiryTime int64  `json:"expiryTime"` // Unix milliseconds, 0 = never expires
+	TotalGB    int64  `json:"totalGB"`    // Traffic limit in bytes, 0 = unlimited
+	Up         int64  `json:"up"`         // Accumulated uplink bytes
+	Down       int64  `json:"down"`       // Accumulated downlink bytes
+	SubSync    bool   `json:"subSync"`    // Sync this client's shareLink to MiSub
+	ShareLink  string `json:"shareLink,omitempty"`
+}
+
+// WSSettings configures WebSocket transport.
+type WSSettings struct {
+	Path string `json:"path,omitempty"`
+	Host string `json:"host,omitempty"`
+}
+
+// GRPCSettings configures gRPC transport.
+type GRPCSettings struct {
+	ServiceName string `json:"serviceName,omitempty"`
+	MultiMode   bool   `json:"multiMode,omitempty"`
+}
+
+// XHTTPSettings configures XHTTP transport.
+type XHTTPSettings struct {
+	Path string `json:"path,omitempty"`
+	Host string `json:"host,omitempty"`
+	Mode string `json:"mode,omitempty"` // auto | packet-up | stream-up | stream-one
+}
+
+// TLSSettings configures TLS security layer.
+type TLSSettings struct {
+	ServerName string   `json:"serverName,omitempty"`
+	ALPN       []string `json:"alpn,omitempty"`
+	CertFile   string   `json:"certFile,omitempty"`
+	KeyFile    string   `json:"keyFile,omitempty"`
+}
+
+// RealitySettings configures Xray REALITY security layer.
+type RealitySettings struct {
+	Dest        string   `json:"dest,omitempty"`
+	ServerNames []string `json:"serverNames,omitempty"`
+	PrivateKey  string   `json:"privateKey,omitempty"`
+	PublicKey   string   `json:"publicKey,omitempty"`
+	ShortIds    []string `json:"shortIds,omitempty"`
+	Fingerprint string   `json:"fingerprint,omitempty"`
+	SpiderX     string   `json:"spiderX,omitempty"`
+}
+
+// StreamSettings configures transport network and security layer.
+type StreamSettings struct {
+	Network         string           `json:"network"`  // tcp | ws | grpc | xhttp
+	Security        string           `json:"security"` // none | tls | reality
+	WSSettings      *WSSettings      `json:"wsSettings,omitempty"`
+	GRPCSettings    *GRPCSettings    `json:"grpcSettings,omitempty"`
+	XHTTPSettings   *XHTTPSettings   `json:"xhttpSettings,omitempty"`
+	TLSSettings     *TLSSettings     `json:"tlsSettings,omitempty"`
+	RealitySettings *RealitySettings `json:"realitySettings,omitempty"`
+}
+
+// SniffingSettings configures Xray sniffing.
+type SniffingSettings struct {
+	Enabled      bool     `json:"enabled"`
+	DestOverride []string `json:"destOverride,omitempty"`
+}
+
+// InboundSpec is the declarative 3x-ui-aligned inbound configuration managed by Master Agent.
+type InboundSpec struct {
+	ID             string           `json:"id"`
+	WorkerID       string           `json:"workerId"`
+	Tag            string           `json:"tag"`
+	Remark         string           `json:"remark"`
+	Protocol       string           `json:"protocol"` // vless | vmess | trojan | shadowsocks
+	Listen         string           `json:"listen"`
+	Port           int              `json:"port"`
+	Enabled        bool             `json:"enabled"`
+	Method         string           `json:"method,omitempty"`   // Shadowsocks cipher method
+	Password       string           `json:"password,omitempty"` // Shadowsocks server password (required for SS2022 multi-user)
+	StreamSettings StreamSettings   `json:"streamSettings"`
+	Sniffing       SniffingSettings `json:"sniffing"`
+	Clients        []ClientSpec     `json:"clients"`
+	Up             int64            `json:"up"`   // Accumulated inbound uplink bytes
+	Down           int64            `json:"down"` // Accumulated inbound downlink bytes
+	ShareLink      string           `json:"shareLink,omitempty"` // Primary (first enabled) client's shareLink for quick display
+	CreatedAt      string           `json:"createdAt"`
+	UpdatedAt      string           `json:"updatedAt,omitempty"`
+}
+
+// OutboundSpec represents a full 3x-ui-aligned Xray outbound (direct/blackhole/chain proxy/wireguard).
+type OutboundSpec struct {
+	ID             string          `json:"id"`
+	Tag            string          `json:"tag"`
+	Remark         string          `json:"remark,omitempty"`
+	Protocol       string          `json:"protocol"` // freedom | blackhole | vless | vmess | trojan | socks | wireguard
+	IsDefault      bool            `json:"isDefault,omitempty"`
+	SourceURI      string          `json:"sourceUri,omitempty"`
+	Settings       map[string]any  `json:"settings,omitempty"`
+	StreamSettings *StreamSettings `json:"streamSettings,omitempty"`
+	CreatedAt      string          `json:"createdAt,omitempty"`
+}
+
+// RoutingRuleSpec represents a single Xray routing rule.
+type RoutingRuleSpec struct {
+	ID          string   `json:"id"`
+	Remark      string   `json:"remark,omitempty"`
+	Enabled     bool     `json:"enabled"`
+	Type        string   `json:"type"` // field
+	Domain      []string `json:"domain,omitempty"`
+	IP          []string `json:"ip,omitempty"`
+	InboundTag  []string `json:"inboundTag,omitempty"`
+	Protocol    []string `json:"protocol,omitempty"` // e.g. ["bittorrent"]
+	OutboundTag string   `json:"outboundTag"`
+}
+
+// UpsertInboundRequest is sent by MiSub Panel to Master Agent for create/update.
+type UpsertInboundRequest struct {
+	WorkerID       string            `json:"workerId"`
+	Remark         string            `json:"remark"`
+	Protocol       string            `json:"protocol"` // vless | vmess | trojan | shadowsocks (also accepts legacy vless-reality)
+	Port           int               `json:"port"`
+	Listen         string            `json:"listen,omitempty"`
+	Enabled        *bool             `json:"enabled,omitempty"`
+	Method         string            `json:"method,omitempty"`
+	Password       string            `json:"password,omitempty"`
+	StreamSettings *StreamSettings   `json:"streamSettings,omitempty"`
+	Sniffing       *SniffingSettings `json:"sniffing,omitempty"`
+	Clients        []ClientSpec      `json:"clients,omitempty"`
+	// Legacy convenience fields for quick creation
+	ServerName string `json:"serverName,omitempty"`
+	Dest       string `json:"dest,omitempty"`
+}
+
+// WorkerRegisterRequest is sent by a Worker Agent when starting up.
+type WorkerRegisterRequest struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Region        string `json:"region,omitempty"`
+	PublicHost    string `json:"publicHost"`
+	OS            string `json:"os"`
+	Arch          string `json:"arch"`
+	Version       string `json:"version"`
+	XrayInstalled bool   `json:"xrayInstalled"`
+	XrayVersion   string `json:"xrayVersion,omitempty"`
+	DryRun        bool   `json:"dryRun"`
+}
+
+// TrafficCounter stores uplink and downlink byte counts.
+type TrafficCounter struct {
+	Up   int64 `json:"up"`
+	Down int64 `json:"down"`
+}
+
+// TrafficReport carries incremental traffic deltas collected from Xray StatsService.
+type TrafficReport struct {
+	Users    map[string]TrafficCounter `json:"users,omitempty"`
+	Inbounds map[string]TrafficCounter `json:"inbounds,omitempty"`
+}
+
+// WorkerHeartbeatRequest is sent periodically by a Worker Agent.
+type WorkerHeartbeatRequest struct {
+	ID             string         `json:"id"`
+	AppliedVersion int64          `json:"appliedVersion"`
+	XrayInstalled  bool           `json:"xrayInstalled"`
+	XrayRunning    bool           `json:"xrayRunning"`
+	XrayVersion    string         `json:"xrayVersion,omitempty"`
+	DryRun         bool           `json:"dryRun"`
+	LastError      string         `json:"lastError,omitempty"`
+	Traffic        *TrafficReport `json:"traffic,omitempty"`
+}
+
+// WorkerHeartbeatResponse tells the Worker Agent whether a new Xray config must be applied.
+type WorkerHeartbeatResponse struct {
+	OK            bool   `json:"ok"`
+	ConfigVersion int64  `json:"configVersion"`
+	NeedsUpdate   bool   `json:"needsUpdate"`
+	XrayConfig    string `json:"xrayConfig,omitempty"`
+}
+
+// ProbeTarget describes a single node or endpoint to probe from Master Agent.
+type ProbeTarget struct {
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+	URL  string `json:"url"`
+}
+
+// ProbeRequest is sent by MiSub Panel to Master Agent.
+type ProbeRequest struct {
+	Targets     []ProbeTarget `json:"targets"`
+	TimeoutMs   int           `json:"timeoutMs,omitempty"`
+	Mode        string        `json:"mode,omitempty"`        // latency | geo | speed
+	TestURL     string        `json:"testUrl,omitempty"`     // default: https://www.gstatic.com/generate_204
+	DownloadURL string        `json:"downloadUrl,omitempty"` // default: https://speed.cloudflare.com/__down?bytes=5000000
+}
+
+// ProbeResult is returned for each probed target.
+type ProbeResult struct {
+	ID         string  `json:"id,omitempty"`
+	Name       string  `json:"name,omitempty"`
+	URL        string  `json:"url"`
+	Host       string  `json:"host,omitempty"`
+	Port       int     `json:"port,omitempty"`
+	OK         bool    `json:"ok"`
+	LatencyMs  int64   `json:"latencyMs"`
+	Mode       string  `json:"mode"`                 // tcp | http | proxy-http
+	ProbeMode  string  `json:"probeMode"`            // core | tcp-fallback
+	CoreEngine string  `json:"coreEngine,omitempty"` // sing-box | mihomo
+	ExitIP     string  `json:"exitIp,omitempty"`
+	Country    string  `json:"country,omitempty"`
+	ASN        string  `json:"asn,omitempty"`
+	Org        string  `json:"org,omitempty"`
+	SpeedMbps  float64 `json:"speedMbps,omitempty"`
+	Error      string  `json:"error,omitempty"`
+}

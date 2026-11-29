@@ -23,6 +23,7 @@ export default {
     groups: '订阅管理',
     nodes: '节点管理',
     subscriptions: '分享管理',
+    agents: '节点引擎',
     settings: '设置',
   },
   nav: {
@@ -30,6 +31,7 @@ export default {
     groups: '订阅管理',
     nodes: '节点管理',
     subscriptions: '分享管理',
+    agents: '节点引擎',
     settings: '设置',
     explore: '公开页',
     feedback: '反馈建议',
