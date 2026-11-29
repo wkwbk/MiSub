@@ -51,7 +51,7 @@ export function inferAirportRootDomain(sourceUrl: string): string {
 
   try {
     const host = new URL(raw).hostname.toLowerCase();
-    if (!host.includes('.')) return '';
+    if (!host.includes('.') || host.includes(':') || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return '';
     if (NON_AIRPORT_HOSTS.some((re) => re.test(host))) return '';
 
     const parts = host.split('.');

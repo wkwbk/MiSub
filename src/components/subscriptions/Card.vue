@@ -119,10 +119,17 @@ const handleDetect = async () => {
     const name = String(result?.name || '').trim();
     if (name) {
       localDetectedName.value = name;
-      emit('applyDetectedName', name);
+      const currentName = String(props.misub?.name || '').trim();
+      if (!currentName) {
+        emit('applyDetectedName', name);
+      } else {
+        showToast(t('subscriptions.detectNameFound', { name }), 'info');
+      }
+    } else {
+      showToast(t('subscriptions.detectNameNotFound', { domain: rootDomain.value }), 'warning');
     }
   } catch {
-    /* 识别失败静默处理，不影响其他功能 */
+    showToast(t('subscriptions.detectNameFailed'), 'error');
   } finally {
     detecting.value = false;
   }
