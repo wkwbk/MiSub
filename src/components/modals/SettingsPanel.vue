@@ -1,9 +1,15 @@
 <script setup lang="ts">
-import { computed, isRef, onMounted, ref, watch } from 'vue';
+import { computed, isRef, nextTick, onMounted, onUnmounted, ref, unref, watch } from 'vue';
 import { useSettingsLogic, type DisguiseConfig } from '@/composables/useSettingsLogic.js';
 import type { AppSettingsConfig } from '@/queries/useAppDataQueries.js';
 import SettingsContent from '@/components/settings/SettingsContent.vue';
-import { resolveSettingsTab, SETTINGS_ACTIVE_TAB_STORAGE_KEY } from '@/utils/dashboard-deeplink.js';
+import { useUIStore } from '@/stores/useUiStore.js';
+import {
+  resolveSettingsFocusAnchor,
+  resolveSettingsFocusTab,
+  resolveSettingsTab,
+  SETTINGS_ACTIVE_TAB_STORAGE_KEY,
+} from '@/utils/dashboard-deeplink.js';
 import { readSessionPreference, writeSessionPreference } from '@/utils/session-preference.js';
 
 const {
@@ -19,16 +25,69 @@ const {
   importBackup,
 } = useSettingsLogic();
 
-const activeTab = ref<string>(resolveSettingsTab(readSessionPreference(SETTINGS_ACTIVE_TAB_STORAGE_KEY)) || 'basic');
+const uiStore = useUIStore();
+const pendingFocus = ref(uiStore.settingsModalFocus);
+const highlightedFocusId = ref('');
+let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+
+const activeTab = ref<string>(
+  resolveSettingsFocusTab(pendingFocus.value) ||
+    resolveSettingsTab(readSessionPreference(SETTINGS_ACTIVE_TAB_STORAGE_KEY)) ||
+    'basic',
+);
 
 watch(activeTab, (tabId: string) => {
   const resolved = resolveSettingsTab(tabId) || 'basic';
   writeSessionPreference(SETTINGS_ACTIVE_TAB_STORAGE_KEY, resolved);
 });
 
+function applyPendingFocus(): void {
+  const focus = pendingFocus.value;
+  const tab = resolveSettingsFocusTab(focus);
+  if (!tab) return;
+
+  activeTab.value = tab;
+  writeSessionPreference(SETTINGS_ACTIVE_TAB_STORAGE_KEY, tab);
+
+  const anchorId = resolveSettingsFocusAnchor(focus);
+  if (!anchorId) return;
+
+  highlightedFocusId.value = anchorId;
+  if (highlightTimer !== null) clearTimeout(highlightTimer);
+  highlightTimer = setTimeout(() => {
+    highlightedFocusId.value = '';
+  }, 2400);
+
+  nextTick(() => {
+    const target = typeof document !== 'undefined' ? document.getElementById(anchorId) : null;
+    target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  });
+}
+
 // 组件挂载时加载设置
 onMounted(() => {
   loadSettings();
+  if (pendingFocus.value) {
+    applyPendingFocus();
+    uiStore.clearSettingsModalFocus();
+  }
+});
+
+watch(
+  () => unref(isLoading),
+  (loading, wasLoading) => {
+    if (wasLoading && !loading && pendingFocus.value) {
+      applyPendingFocus();
+    }
+  },
+);
+
+onUnmounted(() => {
+  if (highlightTimer !== null) {
+    clearTimeout(highlightTimer);
+    highlightTimer = null;
+  }
+  uiStore.clearSettingsModalFocus();
 });
 
 const saveDisabled = computed(() => isSaving.value || hasWhitespace.value);
@@ -69,6 +128,7 @@ defineExpose({
       :export-backup="exportBackup"
       :handle-reset="handleReset"
       :has-whitespace="hasWhitespace"
+      :highlighted-focus-id="highlightedFocusId"
       :import-backup="importBackup"
       :is-loading="isLoading"
       :is-saving="isSaving"

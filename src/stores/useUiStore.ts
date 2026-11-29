@@ -6,15 +6,22 @@ type LayoutMode = 'modern' | 'legacy';
 
 export const useUIStore = defineStore('ui', () => {
   const isSettingsModalVisible = ref(false);
+  const settingsModalFocus = ref('');
   const savedLayout = readRawPreference('layoutMode');
   const layoutMode = ref<LayoutMode>(savedLayout === 'legacy' ? 'legacy' : 'modern');
 
-  function show(): void {
+  function show(focus = ''): void {
+    settingsModalFocus.value = typeof focus === 'string' ? focus.trim() : '';
     isSettingsModalVisible.value = true;
   }
 
   function hide(): void {
     isSettingsModalVisible.value = false;
+    settingsModalFocus.value = '';
+  }
+
+  function clearSettingsModalFocus(): void {
+    settingsModalFocus.value = '';
   }
 
   function toggleLayout(): void {
@@ -24,5 +31,13 @@ export const useUIStore = defineStore('ui', () => {
     window.location.href = '/';
   }
 
-  return { isSettingsModalVisible, layoutMode, show, hide, toggleLayout };
+  return {
+    isSettingsModalVisible,
+    settingsModalFocus,
+    layoutMode,
+    show,
+    hide,
+    clearSettingsModalFocus,
+    toggleLayout,
+  };
 });

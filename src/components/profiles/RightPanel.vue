@@ -6,6 +6,7 @@ import { ArrowRight, Check, Copy, Link2, Loader2, QrCode } from '@lucide/vue';
 import Select from '@/components/ui/Select.vue';
 import { useToastStore } from '@/stores/useToastStore.js';
 import { useDataStore } from '@/stores/useDataStore.js';
+import { useUIStore } from '@/stores/useUiStore.js';
 import { useI18n } from '@/i18n/index.js';
 import { copyTextToClipboard } from '@/utils/clipboard.js';
 import { createShortLink } from '@/lib/api.js';
@@ -28,11 +29,14 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   qrcode: [url: string, title: string];
+  openProfiles: [];
 }>();
 
 const { showToast } = useToastStore();
 const dataStore = useDataStore();
+const uiStore = useUIStore();
 const { t } = useI18n();
+const isLegacyLayout = computed(() => uiStore.layoutMode === 'legacy');
 
 const copied = ref(false);
 const shortCopied = ref(false);
@@ -60,14 +64,23 @@ const subPathReady = computed(
 );
 const mainTokenReady = computed(() => isStableToken(props.config?.myToken));
 
+type SetupTask = {
+  id: 'profile-token' | 'main-token' | 'profile';
+  title: string;
+  description: string;
+  to: string;
+  settingsFocus?: string;
+};
+
 const setupTasks = computed(() => {
-  const tasks: Array<{ id: string; title: string; description: string; to: string }> = [];
+  const tasks: SetupTask[] = [];
   if (!subPathReady.value) {
     tasks.push({
       id: 'profile-token',
       title: t('dashboard.linkCard.profileTokenTitle'),
       description: t('dashboard.linkCard.profileTokenDesc'),
       to: '/dashboard/settings?focus=profileToken',
+      settingsFocus: 'profileToken',
     });
   }
   if (!mainTokenReady.value) {
@@ -76,6 +89,7 @@ const setupTasks = computed(() => {
       title: t('dashboard.linkCard.mainTokenTitle'),
       description: t('dashboard.linkCard.mainTokenDesc'),
       to: '/dashboard/settings?focus=mytoken',
+      settingsFocus: 'mytoken',
     });
   }
   if (!hasProfiles.value) {
@@ -88,6 +102,16 @@ const setupTasks = computed(() => {
   }
   return tasks;
 });
+
+const handleSetupTaskClick = (task: SetupTask) => {
+  if (task.settingsFocus) {
+    uiStore.show(task.settingsFocus);
+    return;
+  }
+  if (task.id === 'profile') {
+    emit('openProfiles');
+  }
+};
 
 const hasSetupTasks = computed(() => setupTasks.value.length > 0);
 
@@ -261,21 +285,39 @@ onUnmounted(() => {
           {{ t('dashboard.linkCard.setupTitle') }}
         </p>
         <div class="mt-2 grid gap-1.5">
-          <router-link
-            v-for="task in setupTasks"
-            :key="task.id"
-            :to="task.to"
-            class="group/task flex items-center justify-between gap-2 rounded-md border border-line bg-transparent px-2.5 py-1.5 text-xs text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
-          >
-            <span class="min-w-0">
-              <span class="block font-medium text-fg">{{ task.title }}</span>
-              <span class="mt-0.5 block text-xs leading-snug text-fg-muted">{{ task.description }}</span>
-            </span>
-            <ArrowRight
-              aria-hidden="true"
-              class="h-4 w-4 shrink-0 text-fg-subtle transition-all group-hover/task:translate-x-0.5 group-hover/task:text-fg"
-            />
-          </router-link>
+          <template v-for="task in setupTasks" :key="task.id">
+            <button
+              v-if="isLegacyLayout"
+              :data-testid="`setup-task-${task.id}`"
+              class="group/task w-full text-left flex items-center justify-between gap-2 rounded-md border border-line bg-transparent px-2.5 py-1.5 text-xs text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors cursor-pointer"
+              type="button"
+              @click="handleSetupTaskClick(task)"
+            >
+              <span class="min-w-0">
+                <span class="block font-medium text-fg">{{ task.title }}</span>
+                <span class="mt-0.5 block text-xs leading-snug text-fg-muted">{{ task.description }}</span>
+              </span>
+              <ArrowRight
+                aria-hidden="true"
+                class="h-4 w-4 shrink-0 text-fg-subtle transition-all group-hover/task:translate-x-0.5 group-hover/task:text-fg"
+              />
+            </button>
+            <router-link
+              v-else
+              :data-testid="`setup-task-${task.id}`"
+              :to="task.to"
+              class="group/task flex items-center justify-between gap-2 rounded-md border border-line bg-transparent px-2.5 py-1.5 text-xs text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+            >
+              <span class="min-w-0">
+                <span class="block font-medium text-fg">{{ task.title }}</span>
+                <span class="mt-0.5 block text-xs leading-snug text-fg-muted">{{ task.description }}</span>
+              </span>
+              <ArrowRight
+                aria-hidden="true"
+                class="h-4 w-4 shrink-0 text-fg-subtle transition-all group-hover/task:translate-x-0.5 group-hover/task:text-fg"
+              />
+            </router-link>
+          </template>
         </div>
       </div>
 
@@ -440,7 +482,16 @@ onUnmounted(() => {
           {{ t('dashboard.linkCard.hintPrefix') }}
           <span>
             {{ t('dashboard.linkCard.fixedTokenHint', { name: requiredToken.name }) }}
+            <button
+              v-if="isLegacyLayout"
+              class="font-medium text-fg underline decoration-line-strong underline-offset-4 transition-colors hover:text-fg-muted cursor-pointer"
+              type="button"
+              @click="uiStore.show(requiredToken.type)"
+            >
+              {{ t('dashboard.linkCard.settingsLink') }}
+            </button>
             <router-link
+              v-else
               class="font-medium text-fg underline decoration-line-strong underline-offset-4 transition-colors hover:text-fg-muted"
               to="/dashboard/settings"
               >{{ t('dashboard.linkCard.settingsLink') }}</router-link

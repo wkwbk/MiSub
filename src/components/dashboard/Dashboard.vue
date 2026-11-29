@@ -630,6 +630,7 @@ const formattedTotalRemainingTraffic = computed(() => formatBytes(totalRemaining
           :compact="true"
           :config="settings"
           :profiles="profiles"
+          @open-profiles="setActiveTab('profiles')"
           @qrcode="
             (url, title) => {
               qrCodeUrl = url;
