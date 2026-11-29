@@ -1086,6 +1086,8 @@ export default {
     serverResponseInvalid: 'Invalid server response',
     operationFailed: 'Operation failed. Try later.',
     updateNodeInfoFailed: 'Failed to update node info',
+    generalSettingsTitle: 'General settings',
+    generalSettingsDesc: 'Configure the default display language and public site URL.',
     subscriptionConfigTitle: 'Subscription config',
     subscriptionConfigDesc: 'Configure the shared subscription URL path and default subscription name/token.',
     defaultLanguageTitle: 'Default display language',
@@ -1101,13 +1103,14 @@ export default {
     tokenGenerated: 'Generated random UUID — save to apply',
     subscriptionTokenRotationHint:
       'All subscription links use /{path}/{id} and are independent from the admin password. Changing the default subscription token immediately invalidates old links.',
-    publicUrlLabel: 'Public site URL (for Cron push links)',
+    publicUrlLabel: 'Public site URL',
     publicUrlHint:
-      'Used when building subscription links in headless Cron runs; falls back to MISUB_PUBLIC_URL or CF_PAGES_URL.',
+      'Public-facing domain used for Telegram alerts, scheduled jobs, and generated subscription links; falls back to MISUB_PUBLIC_URL, CF_PAGES_URL, or the request origin when empty.',
     tokenAutoRotateTitle: 'Default subscription token auto-rotation',
     tokenAutoRotateDesc:
       'When enabled, automatically rotates the default subscription token on schedule and sends Telegram alerts with node counts (off by default).',
     tokenAutoRotateIntervalLabel: 'Token rotation interval (days)',
+    tokenAutoRotateIntervalShort: 'Rotation interval',
     daysUnit: 'days',
     tokenLastRotated: 'Last rotated: {time}',
     rotateTokenNowBtn: 'Rotate & notify now',

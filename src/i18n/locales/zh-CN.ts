@@ -1078,6 +1078,8 @@ export default {
     serverResponseInvalid: '服务器响应格式错误',
     operationFailed: '操作失败,请稍后重试',
     updateNodeInfoFailed: '更新节点信息失败',
+    generalSettingsTitle: '通用设置',
+    generalSettingsDesc: '配置系统默认显示语言与站点对外公开访问地址。',
     subscriptionConfigTitle: '订阅配置',
     subscriptionConfigDesc: '统一配置订阅 URL 路径，以及默认订阅的名称与访问 Token。',
     defaultLanguageTitle: '默认显示语言',
@@ -1093,13 +1095,14 @@ export default {
     tokenGenerated: '已生成随机 UUID，请点击保存生效',
     subscriptionTokenRotationHint:
       '所有订阅链接均使用 /{URL路径}/{标识} 格式，且与管理密码相互独立；修改默认订阅 Token 并保存后，旧链接将立即失效。',
-    publicUrlLabel: '公开站点地址（用于 Cron 推送链接生成）',
+    publicUrlLabel: '公开站点地址',
     publicUrlHint:
-      '外部 Cron 定时触发时若无法获取访问域名，将优先使用此处配置或环境变量 MISUB_PUBLIC_URL / CF_PAGES_URL。',
+      '站点对外访问的公开域名，用于 Telegram 推送、定时任务、订阅链接生成等场景；留空时将自动回退至环境变量 MISUB_PUBLIC_URL / CF_PAGES_URL 或当前请求域名。',
     tokenAutoRotateTitle: '默认订阅 Token 自动轮换',
     tokenAutoRotateDesc:
       '开启后，按设定天数周期自动轮换默认订阅 Token 并通过 Telegram 推送新链接及节点统计（默认关闭）。',
     tokenAutoRotateIntervalLabel: 'Token 轮换周期（天）',
+    tokenAutoRotateIntervalShort: '轮换周期',
     daysUnit: '天',
     tokenLastRotated: '上次轮换：{time}',
     rotateTokenNowBtn: '立即轮换并推送',
