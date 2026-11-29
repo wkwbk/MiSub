@@ -5,6 +5,7 @@ import { Check, Copy, Eye, FileText, Pencil, QrCode, Trash2 } from '@lucide/vue'
 import { getItemTags } from '@/utils/tags.js';
 import { useI18n } from '@/i18n/index.js';
 import Switch from '@/components/ui/Switch.vue';
+import MoreActionsMenu from '@/components/shared/MoreActionsMenu.vue';
 
 const { t } = useI18n();
 
@@ -64,8 +65,8 @@ const isPublic = computed(() => props.profile?.isPublic === true);
     @click="isSelectionMode ? emit('toggle-select') : null"
   >
     <div class="flex items-center justify-between gap-2">
-      <div class="flex min-w-0 items-center gap-1.5 overflow-hidden">
-        <div v-if="isSelectionMode" class="shrink-0 mr-0.5">
+      <div class="flex min-w-0 flex-1 items-center gap-2">
+        <div v-if="isSelectionMode" class="shrink-0">
           <div
             :class="isSelected ? 'bg-accent border-accent text-accent-fg' : 'border-line-strong bg-transparent'"
             class="w-4 h-4 rounded-sm border flex items-center justify-center transition-colors"
@@ -74,120 +75,149 @@ const isPublic = computed(() => props.profile?.isPublic === true);
           </div>
         </div>
 
-        <span
-          class="inline-flex h-5 shrink-0 items-center rounded-md border border-line bg-transparent px-2 text-xs font-mono leading-none text-fg-muted"
-        >
-          {{ t('profiles.badge') }}
-        </span>
-
-        <div
-          v-if="profileTags.length > 0"
-          class="flex min-w-0 items-center gap-1.5 overflow-hidden"
-          data-testid="profile-card-tags"
-        >
-          <button
-            v-for="tag in visibleTags"
-            :key="tag"
-            :title="tag"
-            class="inline-flex h-5 max-w-[96px] sm:max-w-[110px] shrink-0 items-center rounded-md border border-line bg-transparent px-2 text-xs font-medium leading-none text-fg-muted transition-colors hover:bg-hover hover:text-fg cursor-pointer"
-            data-testid="profile-tag-badge"
-            type="button"
-            @click.stop="emit('filter-tag', tag)"
-          >
-            <span class="truncate">{{ tag }}</span>
-          </button>
-          <span
-            v-if="overflowCount > 0"
-            :title="profileTags.join(', ')"
-            class="inline-flex h-5 shrink-0 items-center rounded-md border border-line bg-transparent px-2 text-xs font-mono leading-none text-fg-subtle"
-          >
-            +{{ overflowCount }}
-          </span>
-        </div>
-
-        <span
-          v-if="!isEnabled"
-          class="inline-flex h-5 items-center gap-1.5 shrink-0 rounded-md border border-line bg-transparent px-2 text-xs font-mono leading-none text-fg-muted"
-        >
-          <span class="h-1.5 w-1.5 rounded-full bg-zinc-500 shrink-0"></span>
-          {{ t('profiles.disabled') }}
-        </span>
-        <span
-          v-else-if="isPublic"
-          class="inline-flex h-5 items-center gap-1.5 shrink-0 rounded-md border border-line bg-transparent px-2 text-xs font-mono leading-none text-fg-muted"
-        >
-          <span class="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0"></span>
-          {{ t('profiles.public') }}
-        </span>
+        <h3 :title="profile.name" class="min-w-0 flex-1 truncate text-base font-semibold leading-snug text-fg">
+          {{ profile.name }}
+        </h3>
       </div>
 
       <div
         v-if="!isSelectionMode"
-        class="shrink-0 flex items-center gap-0.5 opacity-100 md:opacity-65 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity duration-200"
+        class="shrink-0 flex items-center gap-0.5 opacity-100 md:opacity-75 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity duration-200"
       >
-        <button
-          :aria-label="t('actions.previewNodes')"
-          :title="t('actions.previewNodes')"
-          class="flex h-8 w-8 md:h-7 md:w-7 items-center justify-center rounded-md border border-transparent hover:border-line-strong hover:bg-hover text-fg-muted hover:text-fg transition-colors"
-          @click.stop="emit('preview')"
-        >
-          <Eye class="w-4 h-4" />
-        </button>
-        <button
-          :aria-label="t('actions.showQrCode')"
-          :title="t('actions.showQrCode')"
-          class="flex h-8 w-8 md:h-7 md:w-7 items-center justify-center rounded-md border border-transparent hover:border-line-strong hover:bg-hover text-fg-muted hover:text-fg transition-colors"
-          @click.stop="emit('qrcode')"
-        >
-          <QrCode class="w-4 h-4" stroke-width="1.5" />
-        </button>
         <button
           :aria-label="t('actions.edit')"
           :title="t('actions.edit')"
-          class="flex h-8 w-8 md:h-7 md:w-7 items-center justify-center rounded-md border border-transparent hover:border-line-strong hover:bg-hover text-fg-muted hover:text-fg transition-colors"
+          class="flex h-7 w-7 items-center justify-center rounded-md border border-transparent hover:border-line-strong hover:bg-hover text-fg-muted hover:text-fg transition-colors"
+          type="button"
           @click.stop="emit('edit')"
         >
           <Pencil class="w-4 h-4" />
         </button>
-        <button
-          :aria-label="t('actions.delete')"
-          :title="t('actions.delete')"
-          class="flex h-8 w-8 md:h-7 md:w-7 items-center justify-center rounded-md border border-transparent hover:border-red-900/60 hover:bg-red-950/40 text-fg-muted hover:text-red-400 transition-colors"
-          @click.stop="emit('delete')"
+        <MoreActionsMenu
+          :aria-label="t('actions.moreActions')"
+          :teleport-to-body="true"
+          menu-width-class="w-36"
+          trigger-class="h-7 w-7 border-transparent"
         >
-          <Trash2 class="w-4 h-4" />
-        </button>
+          <template #menu="{ close }">
+            <button
+              class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left text-xs text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+              data-testid="profile-menu-preview"
+              type="button"
+              @click="
+                emit('preview');
+                close();
+              "
+            >
+              <Eye class="h-3.5 w-3.5 shrink-0" />
+              <span>{{ t('actions.previewNodes') }}</span>
+            </button>
+            <button
+              class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left text-xs text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+              data-testid="profile-menu-qrcode"
+              type="button"
+              @click="
+                emit('qrcode');
+                close();
+              "
+            >
+              <QrCode class="h-3.5 w-3.5 shrink-0" stroke-width="1.5" />
+              <span>{{ t('actions.showQrCode') }}</span>
+            </button>
+            <div class="my-1 border-t border-line"></div>
+            <button
+              class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left text-xs text-red-400 transition-colors hover:bg-red-500/15 hover:text-red-400"
+              data-testid="profile-menu-delete"
+              type="button"
+              @click="
+                emit('delete');
+                close();
+              "
+            >
+              <Trash2 class="h-3.5 w-3.5 shrink-0" />
+              <span>{{ t('actions.delete') }}</span>
+            </button>
+          </template>
+        </MoreActionsMenu>
       </div>
     </div>
 
-    <p :title="profile.name" class="mt-2 truncate text-base font-semibold leading-snug text-fg">
-      {{ profile.name }}
-    </p>
-
-    <p class="mt-1.5 text-xs font-mono text-fg-muted flex flex-wrap items-center gap-x-2 gap-y-1">
-      <span>
-        {{
-          t('profiles.counts', {
-            subscriptions: subscriptionCount,
-            nodes: manualNodeCount,
-          })
-        }}
-      </span>
-      <span aria-hidden="true" class="text-fg-subtle">·</span>
-      <span>
-        {{ t('profiles.downloadCount', { count: profile.downloadCount || 0 }) }}
+    <div class="mt-2 flex flex-wrap items-center gap-1.5">
+      <span
+        v-if="!isEnabled"
+        class="inline-flex h-5 items-center gap-1.5 shrink-0 rounded-md border border-line bg-transparent px-2 text-xs font-mono leading-none text-fg-muted"
+      >
+        <span class="h-1.5 w-1.5 rounded-full bg-zinc-500 shrink-0"></span>
+        {{ t('profiles.disabled') }}
       </span>
       <span
-        v-if="subProfileCount > 0"
-        class="inline-flex items-center px-1.5 py-0.5 rounded-md border border-line bg-transparent text-xs font-mono text-fg-muted"
+        v-else-if="isPublic"
+        class="inline-flex h-5 items-center gap-1.5 shrink-0 rounded-md border border-line bg-transparent px-2 text-xs font-mono leading-none text-fg-muted"
       >
-        {{ t('profileModal.subProfilesCountBadge', { count: subProfileCount }) }}
+        <span class="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0"></span>
+        {{ t('profiles.public') }}
       </span>
-    </p>
+      <span
+        v-else
+        class="inline-flex h-5 items-center gap-1.5 shrink-0 rounded-md border border-line bg-transparent px-2 text-xs font-mono leading-none text-fg-muted"
+      >
+        <span class="h-1.5 w-1.5 rounded-full bg-zinc-500 shrink-0"></span>
+        {{ t('profiles.private') }}
+      </span>
+
+      <div
+        v-if="profileTags.length > 0"
+        class="flex flex-wrap items-center gap-1.5"
+        data-testid="profile-card-tags"
+      >
+        <button
+          v-for="tag in visibleTags"
+          :key="tag"
+          :title="tag"
+          class="inline-flex h-5 max-w-[110px] shrink-0 items-center rounded-md border border-line bg-transparent px-2 text-xs font-medium leading-none text-fg-muted transition-colors hover:bg-hover hover:text-fg cursor-pointer"
+          data-testid="profile-tag-badge"
+          type="button"
+          @click.stop="emit('filter-tag', tag)"
+        >
+          <span class="truncate">{{ tag }}</span>
+        </button>
+        <span
+          v-if="overflowCount > 0"
+          :title="profileTags.join(', ')"
+          class="inline-flex h-5 shrink-0 items-center rounded-md border border-line bg-transparent px-2 text-xs font-mono leading-none text-fg-subtle"
+        >
+          +{{ overflowCount }}
+        </span>
+      </div>
+    </div>
+
+    <div
+      class="mt-2.5 mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-line/70 bg-transparent px-3 py-2 text-xs"
+    >
+      <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+        <span class="font-mono text-fg">
+          {{
+            t('profiles.counts', {
+              subscriptions: subscriptionCount,
+              nodes: manualNodeCount,
+            })
+          }}
+        </span>
+        <span
+          v-if="subProfileCount > 0"
+          class="inline-flex h-5 items-center rounded-md border border-line bg-transparent px-1.5 text-xs font-mono leading-none text-fg-muted"
+        >
+          {{ t('profileModal.subProfilesCountBadge', { count: subProfileCount }) }}
+        </span>
+      </div>
+      <span class="shrink-0 font-mono text-fg-muted">
+        {{ t('profiles.downloadCount', { count: profile.downloadCount || 0 }) }}
+      </span>
+    </div>
 
     <div
       :class="{ 'pointer-events-none': isSelectionMode }"
-      class="mt-2.5 mb-3 grid gap-2 rounded-md border border-line bg-transparent px-3 py-2.5 text-xs"
+      class="mb-2.5 grid gap-2 rounded-md border border-line bg-transparent px-3 py-2.5 text-xs"
     >
       <div class="flex items-center justify-between gap-3 text-fg-muted">
         <span class="shrink-0">{{ t('profiles.enabledStatus') }}</span>

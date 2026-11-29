@@ -183,17 +183,17 @@ describe('protective node cache metadata & card display', () => {
     expect(wrapper.find('[data-testid="subscription-node-cache-badge"]').exists()).toBe(false);
   });
 
-  it('renders empty cache badge in both zh-CN and en-US when no cache timestamp exists', () => {
+  it('renders empty cache status in both zh-CN and en-US when no cache timestamp exists', () => {
     const zhWrapper = mountCard(makeSub(null, { nodeCacheCount: null }), 'zh-CN');
     const zhBadge = zhWrapper.get('[data-testid="subscription-node-cache-badge"]');
     expect(zhBadge.text()).toBe('暂无缓存');
-    expect(zhBadge.classes()).toContain('border-line');
+    expect(zhBadge.classes()).toContain('text-fg-subtle');
     expect(zhBadge.attributes('title')).toContain('已开启保护性缓存');
 
     const enWrapper = mountCard(makeSub(null, { nodeCacheCount: null }), 'en-US');
     const enBadge = enWrapper.get('[data-testid="subscription-node-cache-badge"]');
     expect(enBadge.text()).toBe('No cache yet');
-    expect(enBadge.classes()).toContain('border-line');
+    expect(enBadge.classes()).toContain('text-fg-subtle');
     expect(enBadge.attributes('title')).toContain('Protective cache enabled');
   });
 
