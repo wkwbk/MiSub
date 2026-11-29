@@ -12,6 +12,7 @@ import {
   isValidManualNodeUrl,
   isValidRemoteSubscriptionUrl,
 } from '@misub/core/utils/url-validators.js';
+import { sanitizeCustomHeaders, sanitizeCustomUserAgent } from '@misub/core/utils/custom-headers.js';
 import { generateNodeId, generateProfileId, generateSubscriptionId } from '@misub/core/utils/id.js';
 import { applyManualNodeName } from '@misub/core/node/node-cleaner.js';
 import {
@@ -56,6 +57,7 @@ const SUBSCRIPTION_EDITABLE_FIELDS = [
   'exclude',
   'include',
   'customUserAgent',
+  'customHeaders',
   'fetchProxy',
   'plusAsSpace',
   'tags',
@@ -443,7 +445,7 @@ function buildRenameUpdatedItems(
         return { updatedItems: [], error: desc.invalidUrlMessage };
       }
       nextUrl = candidateUrl;
-    } else {
+    } else if (desc.kind === 'node') {
       nextUrl = applyManualNodeName(current.url, nextName);
     }
 
@@ -744,10 +746,24 @@ const SUBSCRIPTION_DESCRIPTOR: MisubResourceDescriptor = {
   validateUrl: isValidRemoteSubscriptionUrl,
   generateId: generateSubscriptionId,
   getRepo: (repos) => repos.subscriptions as unknown as MisubWriteRepo,
-  prepareCreatedExtras: (rawBody) => ({ autoUpdate: rawBody.autoUpdate !== false }),
+  prepareCreatedExtras: (rawBody) => ({
+    autoUpdate: rawBody.autoUpdate !== false,
+    ...(typeof rawBody.customUserAgent === 'string'
+      ? { customUserAgent: sanitizeCustomUserAgent(rawBody.customUserAgent) }
+      : {}),
+    ...(rawBody.customHeaders !== undefined
+      ? { customHeaders: sanitizeCustomHeaders(rawBody.customHeaders) }
+      : {}),
+  }),
   preparePatchExtras: (patch) => {
     if (Object.prototype.hasOwnProperty.call(patch, 'autoUpdate')) {
       patch.autoUpdate = patch.autoUpdate !== false;
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'customUserAgent')) {
+      patch.customUserAgent = sanitizeCustomUserAgent(patch.customUserAgent);
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'customHeaders')) {
+      patch.customHeaders = sanitizeCustomHeaders(patch.customHeaders);
     }
   },
   clearRuntimeOnUrlChange: (nextObj) => {
@@ -776,6 +792,13 @@ const NODE_DESCRIPTOR: MisubResourceDescriptor = {
   validateUrl: isValidManualNodeUrl,
   generateId: generateNodeId,
   getRepo: (repos) => repos.nodes as unknown as MisubWriteRepo,
+  prepareCreatedExtras: (rawBody) =>
+    /^https?:\/\//i.test(String(rawBody.url || '').trim()) ? { isManualNode: true } : {},
+  preparePatchExtras: (patch) => {
+    if (typeof patch.url === 'string' && /^https?:\/\//i.test(patch.url.trim())) {
+      patch.isManualNode = true;
+    }
+  },
   clearRuntimeOnUrlChange: (nextObj) => {
     for (const field of NODE_RUNTIME_FIELDS) {
       delete nextObj[field];
@@ -1137,7 +1160,9 @@ async function renameMisubBatchFromBody(
     });
   }
 
-  return createJsonResponse({ success: true, data: updatedItems });
+  const responseItems =
+    desc.kind === 'subscription' ? await attachProtectiveCacheMeta(repos.storage, updatedItems) : updatedItems;
+  return createJsonResponse({ success: true, data: responseItems });
 }
 
 async function reorderMisubFromBody(
@@ -1260,6 +1285,11 @@ export const handleSubscriptionsBatchDelete = (req: Request, env: EnvLike, ctx: 
 export const handleSubscriptionsBatchTags = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>
   withJsonWriteContext(req, env, ctx, JSON_BODY_LIMITS.large, (repos, body) =>
     tagsMisubBatchFromBody(SUBSCRIPTION_DESCRIPTOR, repos, body),
+  );
+
+export const handleSubscriptionsBatchRename = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>
+  withJsonWriteContext(req, env, ctx, JSON_BODY_LIMITS.large, (repos, body) =>
+    renameMisubBatchFromBody(SUBSCRIPTION_DESCRIPTOR, repos, body),
   );
 
 export const handleSubscriptionsReorder = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>
@@ -1782,11 +1812,51 @@ async function reorderProfilesFromBody(repos: Repositories, body: RecordObj): Pr
   return createJsonResponse({ success: true, data: reorderedItems });
 }
 
+async function renameProfilesBatchFromBody(repos: Repositories, body: RecordObj): Promise<Response> {
+  if (!Array.isArray(body.updates)) {
+    return createJsonResponse({ success: false, message: 'updates 必须为数组' }, 400);
+  }
+  if (body.updates.length === 0) {
+    return createJsonResponse({ success: true, data: [] });
+  }
+
+  const previousProfiles = await repos.profiles.getAll({ fresh: true });
+  const byId = new Map(previousProfiles.map((p) => [p.id, p]));
+  const timestamp = nowIso();
+  const updatedProfiles: ProfileConfig[] = [];
+
+  for (const entry of body.updates) {
+    if (!isRecord(entry) || typeof entry.id !== 'string') continue;
+    const current = byId.get(entry.id.trim());
+    if (!current) continue;
+    const nextName = String(entry.name ?? '').trim();
+    if (!nextName || nextName === current.name) continue;
+    const next: RecordObj = {
+      ...(current as RecordObj),
+      name: nextName,
+      downloadCount: Number(current.downloadCount) || 0,
+      configVersion: bumpConfigVersion(current.configVersion),
+      updatedAt: timestamp,
+    };
+    delete next.version;
+    updatedProfiles.push(next as unknown as ProfileConfig);
+  }
+
+  if (updatedProfiles.length > 0) {
+    await repos.profiles.putMany(updatedProfiles);
+  }
+
+  return createJsonResponse({ success: true, data: updatedProfiles });
+}
+
 export const handleProfilesBatchDelete = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>
   withJsonWriteContext(req, env, ctx, JSON_BODY_LIMITS.normal, deleteProfilesBatchFromBody);
 
 export const handleProfilesBatchTags = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>
   withJsonWriteContext(req, env, ctx, JSON_BODY_LIMITS.large, tagsProfilesBatchFromBody);
+
+export const handleProfilesBatchRename = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>
+  withJsonWriteContext(req, env, ctx, JSON_BODY_LIMITS.large, renameProfilesBatchFromBody);
 
 export const handleProfilesReorder = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>
   withJsonWriteContext(req, env, ctx, JSON_BODY_LIMITS.normal, reorderProfilesFromBody);

@@ -740,7 +740,11 @@ function parseSurgeVless(line: string) {
     if (protocol.toLowerCase() !== 'vless' || !server || !port) return null;
 
     let uuid = '';
-    const urlParams = ['encryption=none'];
+    let encryption = 'none';
+    let transportType = '';
+    let isHttpUpgrade = false;
+    let security = '';
+    const urlParams: string[] = [];
 
     options.forEach((opt) => {
       const match = opt.match(/^([\w-]+)\s*=\s*(.+)$/);
@@ -749,14 +753,37 @@ function parseSurgeVless(line: string) {
         const v = value.replace(/^["']|["']$/g, '');
         const k = key.toLowerCase();
         if (k === 'username' || k === 'uuid') uuid = v;
-        else if (k === 'sni') urlParams.push(`sni=${encodeURIComponent(v)}`);
-        else if (k === 'ws' && v === 'true') urlParams.push('type=ws');
-        else if (k === 'ws-path') urlParams.push(`path=${encodeURIComponent(v)}`);
+        else if (k === 'flow' && v) urlParams.push(`flow=${encodeURIComponent(v)}`);
+        else if (k === 'encryption' && v && v.toLowerCase() !== 'none') encryption = v;
+        else if (k === 'reality-public-key' && v) {
+          security = 'reality';
+          urlParams.push(`pbk=${encodeURIComponent(v)}`);
+        } else if (k === 'reality-short-id' && v) urlParams.push(`sid=${encodeURIComponent(v)}`);
+        else if (k === 'client-fingerprint' && v) urlParams.push(`fp=${encodeURIComponent(v)}`);
+        else if (k === 'alpn' && v) urlParams.push(`alpn=${encodeURIComponent(v)}`);
+        else if (k === 'sni' && v) urlParams.push(`sni=${encodeURIComponent(v)}`);
+        else if (k === 'ws' && v === 'true') {
+          if (!isHttpUpgrade) transportType = 'ws';
+        } else if (k === 'ws-http-upgrade' && v === 'true') {
+          isHttpUpgrade = true;
+          transportType = 'httpupgrade';
+        } else if (k === 'ws-path' && v) urlParams.push(`path=${encodeURIComponent(v)}`);
         else if (k === 'ws-headers') {
-          const hostMatch = v.match(/Host:(.+)/i);
+          const hostMatch = v.match(/Host:([^|]+)/i);
           if (hostMatch) urlParams.push(`host=${encodeURIComponent(hostMatch[1].trim())}`);
-        } else if (k === 'tls' && v === 'true') urlParams.push('security=tls');
-        else if (k === 'skip-cert-verify' && v === 'true') urlParams.push('allowInsecure=1');
+        } else if (k === 'grpc' && v === 'true') {
+          transportType = 'grpc';
+        } else if (k === 'grpc-service-name' && v) urlParams.push(`serviceName=${encodeURIComponent(v)}`);
+        else if (k === 'grpc-mode' && v) urlParams.push(`mode=${encodeURIComponent(v)}`);
+        else if (k === 'grpc-authority' && v) urlParams.push(`authority=${encodeURIComponent(v)}`);
+        else if (k === 'xhttp' && v === 'true') {
+          transportType = 'xhttp';
+        } else if (k === 'xhttp-path' && v) urlParams.push(`path=${encodeURIComponent(v)}`);
+        else if (k === 'xhttp-host' && v) urlParams.push(`host=${encodeURIComponent(v)}`);
+        else if (k === 'xhttp-mode' && v) urlParams.push(`mode=${encodeURIComponent(v)}`);
+        else if (k === 'tls' && v === 'true') {
+          if (!security) security = 'tls';
+        } else if (k === 'skip-cert-verify' && v === 'true') urlParams.push('allowInsecure=1');
       } else if (!uuid && opt) {
         uuid = opt.replace(/^["']|["']$/g, '');
       }
@@ -764,7 +791,13 @@ function parseSurgeVless(line: string) {
 
     if (!uuid) return null;
 
-    const url = `vless://${uuid}@${server}:${port}?${urlParams.join('&')}#${encodeURIComponent(name)}`;
+    const finalParams = [
+      encryption === 'none' ? 'encryption=none' : `encryption=${encodeURIComponent(encryption)}`,
+      ...(transportType ? [`type=${transportType}`] : []),
+      ...(security ? [`security=${security}`] : []),
+      ...urlParams,
+    ];
+    const url = `vless://${uuid}@${server}:${port}?${finalParams.join('&')}#${encodeURIComponent(name)}`;
 
     return {
       id: generateNodeId(),

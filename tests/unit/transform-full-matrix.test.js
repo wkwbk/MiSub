@@ -153,13 +153,22 @@ function assertSingboxIntegrity(jsonStr) {
   expect(parsed.route).toBeTruthy();
   expect(Array.isArray(parsed.route.rules)).toBe(true);
 
-  const outboundTags = new Set(parsed.outbounds.map((o) => o.tag));
+  const outboundTags = new Set([
+    ...parsed.outbounds.map((o) => o.tag),
+    ...((parsed.endpoints || []).map((e) => e.tag)),
+  ]);
   expect(outboundTags.has(parsed.route.final), `route.final "${parsed.route.final}" must exist in outbounds`).toBe(
     true,
   );
 
   const edgesByTag = new Map();
   for (const outbound of parsed.outbounds) {
+    expect(outbound.type, `Legacy outbound type "${outbound.type}" is invalid in sing-box 1.13+`).not.toBe('block');
+    expect(outbound.type, `Legacy outbound type "${outbound.type}" is invalid in sing-box 1.13+`).not.toBe('dns');
+    expect(outbound.type, `Legacy wireguard outbound is removed in sing-box 1.13+`).not.toBe('wireguard');
+    if (outbound.type === 'shadowsocks' || outbound.type === 'socks' || outbound.type === 'snell') {
+      expect(outbound.tls, `Outbound "${outbound.tag}" (${outbound.type}) must not have tls field`).toBeUndefined();
+    }
     if (outbound.type === 'selector' || outbound.type === 'urltest') {
       expect(Array.isArray(outbound.outbounds)).toBe(true);
       expect(outbound.outbounds.length).toBeGreaterThan(0);
@@ -176,10 +185,26 @@ function assertSingboxIntegrity(jsonStr) {
       expect(outbound.transport.type, `Outbound "${outbound.tag}" has invalid transport.type`).not.toBe('tcp');
     }
   }
+  for (const endpoint of parsed.endpoints || []) {
+    if (endpoint.type === 'wireguard') {
+      expect(Array.isArray(endpoint.address)).toBe(true);
+      expect(typeof endpoint.private_key).toBe('string');
+      expect(Array.isArray(endpoint.peers) && endpoint.peers.length > 0).toBe(true);
+      expect(typeof endpoint.peers[0].address).toBe('string');
+      expect(typeof endpoint.peers[0].port).toBe('number');
+      expect(typeof endpoint.peers[0].public_key).toBe('string');
+      expect(Array.isArray(endpoint.peers[0].allowed_ips)).toBe(true);
+      expect(endpoint.server).toBeUndefined();
+      expect(endpoint.server_port).toBeUndefined();
+      expect(endpoint.local_address).toBeUndefined();
+    }
+  }
   assertAcyclicPolicyGraph(edgesByTag, 'Sing-Box');
 
   const ruleSetTags = new Set((parsed.route.rule_set || []).map((rs) => rs.tag));
   for (const rule of parsed.route.rules) {
+    expect(rule.outbound).not.toBe('REJECT');
+    expect(rule.outbound).not.toBe('REJECT-DROP');
     if (rule.outbound) {
       expect(outboundTags.has(rule.outbound), `Route rule outbound "${rule.outbound}" must exist`).toBe(true);
     }
@@ -233,10 +258,15 @@ describe('Full Matrix: All Protocols x All Routing Modes x All Parameters x All 
             skipCertVerify: true,
           }),
         );
-        expect(singbox.outbounds.filter((o) => o.server).length).toBeGreaterThanOrEqual(16);
-        const singboxWg = singbox.outbounds.find((o) => o.type === 'wireguard');
+        const totalNodes = singbox.outbounds.filter((o) => o.server).length + (singbox.endpoints?.length || 0);
+        expect(totalNodes).toBeGreaterThanOrEqual(16);
+        const singboxWg = (singbox.endpoints || []).find((e) => e.type === 'wireguard');
         expect(singboxWg).toBeTruthy();
-        expect(singboxWg.local_address).toEqual(['10.0.0.2/32']);
+        expect(singboxWg.address).toEqual(['10.0.0.2/32']);
+        expect(singboxWg.peers[0]).toMatchObject({
+          address: 'us-wg.example.com',
+          port: 51820,
+        });
         const nonCnSingbox = singbox.outbounds.find((o) => o.tag === '🌍 非中国');
         expect(nonCnSingbox?.default).toBe(enableRelay ? '🌍 总出口' : '🚀 节点选择');
         expect(nonCnSingbox?.outbounds[0]).toBe(enableRelay ? '🌍 总出口' : '🚀 节点选择');
@@ -254,9 +284,10 @@ describe('Full Matrix: All Protocols x All Routing Modes x All Parameters x All 
         expect(surge).toContain('[Proxy]');
         expect(surge).toContain('[Proxy Group]');
         expect(surge).toContain('[Rule]');
-        // Surge 不支持 VLESS，但应包含 SS/VMess/Trojan/Hy2/TUIC/Snell/WireGuard/AnyTLS
+        // Surge 6+ 应包含 SS/VMess/VLESS/Trojan/Hy2/TUIC/Snell/WireGuard/AnyTLS
         expect(surge).toContain('= ss,');
         expect(surge).toContain('= vmess,');
+        expect(surge).toContain('= vless,');
         expect(surge).toContain('= trojan,');
         expect(surge).toContain('= hysteria2,');
         expect(surge).toContain('= tuic-v5,');
@@ -312,8 +343,14 @@ describe('Full Matrix: All Protocols x All Routing Modes x All Parameters x All 
         );
         const sbTags = singbox.outbounds.map((o) => o.tag);
         expect(sbTags).toContain('🏢 公司内网');
-        expect(sbTags).toContain('🚫 屏蔽域名');
+        expect(sbTags).not.toContain('🚫 屏蔽域名');
+        expect(sbTags).not.toContain('REJECT');
         expect(sbTags).toContain('⭐ 专属代理');
+        expect(singbox.route.rules).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ domain_suffix: ['bad-tracker.example'], action: 'reject' }),
+          ]),
+        );
         expect(singbox.experimental?.clash_api?.external_controller).toBe('0.0.0.0:9090');
 
         const surge = await transformBuiltinSubscription(ALL_PROTOCOL_NODES, 'surge', visualOpts);
@@ -344,7 +381,8 @@ describe('Full Matrix: All Protocols x All Routing Modes x All Parameters x All 
         await transformBuiltinSubscription(ALL_PROTOCOL_NODES, 'singbox', emptyOpts),
       );
       expect(singbox.outbounds.map((o) => o.tag)).not.toContain('♻️ 自动选择');
-      expect(singbox.experimental).toBeUndefined();
+      expect(singbox.experimental?.clash_api).toBeUndefined();
+      expect(singbox.experimental?.cache_file).toEqual({ enabled: true });
     });
 
     it('supports all 18 visual rule categories individually without broken providers', async () => {
@@ -434,7 +472,9 @@ describe('Full Matrix: All Protocols x All Routing Modes x All Parameters x All 
       expect(singbox.log.level).toBe('debug');
       expect(singbox.ntp?.enabled).toBe(true);
       expect(singbox.route.auto_detect_interface).toBe(false);
-      expect(singbox.outbounds.filter((o) => o.server).length).toBeGreaterThanOrEqual(16);
+      expect(singbox.outbounds.filter((o) => o.server).length + (singbox.endpoints?.length || 0)).toBeGreaterThanOrEqual(
+        16,
+      );
 
       const surge = await transformBuiltinSubscription(ALL_PROTOCOL_NODES, 'surge', baseOpts);
       expect(surge).toContain('ipv6 = true');

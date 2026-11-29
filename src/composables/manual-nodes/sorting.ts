@@ -1,11 +1,12 @@
 import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
 import { getPrimaryTag } from '@/utils/tags.js';
+import { isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 
 export function buildAutoSortedSubscriptions(
   allSubscriptions: StoreMisubItem[],
   manualNodes: StoreMisubItem[],
 ): StoreMisubItem[] {
-  const subs = allSubscriptions.filter((s) => s.url && /^https?:\/\//.test(s.url));
+  const subs = allSubscriptions.filter((s) => isRemoteSubscriptionItem(s));
   const nodes = [...manualNodes];
 
   const regionKeywords: Record<string, RegExp[]> = {

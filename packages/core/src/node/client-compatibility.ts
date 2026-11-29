@@ -4,6 +4,8 @@
  * 推断常见代理客户端/内核（Xray、Sing-box、Mihomo、Surge、Loon、QuanX）的支持情况。
  */
 
+import { detectNodeProtocol } from '../protocols/constants.js';
+
 export interface NodeFeatures {
   protocol: string;
   transport: string;
@@ -76,33 +78,27 @@ function normalizeTransport(raw: unknown): string {
   return t;
 }
 
-function detectProtocol(url: string): string {
-  if (!url || typeof url !== 'string') return 'unknown';
-  const lower = url.trim().toLowerCase();
-  if (lower.startsWith('anytls://')) return 'anytls';
-  if (lower.startsWith('hysteria2://') || lower.startsWith('hy2://')) return 'hysteria2';
-  if (lower.startsWith('hysteria://') || lower.startsWith('hy://')) return 'hysteria';
-  if (lower.startsWith('ssr://')) return 'ssr';
-  if (lower.startsWith('tuic://')) return 'tuic';
-  if (lower.startsWith('ss://')) return 'ss';
-  if (lower.startsWith('vmess://')) return 'vmess';
-  if (lower.startsWith('vless://')) return 'vless';
-  if (lower.startsWith('trojan://')) return 'trojan';
-  if (lower.startsWith('socks5://') || lower.startsWith('socks://') || lower.startsWith('socks5-tls://')) {
-    return 'socks5';
-  }
-  if (lower.startsWith('snell://')) return 'snell';
-  if (lower.startsWith('wireguard://') || lower.startsWith('wg://')) return 'wireguard';
-  if (
-    lower.startsWith('naive+https://') ||
-    lower.startsWith('naive+http://') ||
-    lower.startsWith('naive+quic://') ||
-    lower.startsWith('naive://')
-  ) {
-    return 'naive';
-  }
-  if (lower.startsWith('https://') || lower.startsWith('http://')) return 'http';
-  return 'unknown';
+const SUPPORTED_COMPAT_PROTOCOLS = new Set([
+  'anytls',
+  'hysteria2',
+  'hysteria',
+  'ssr',
+  'tuic',
+  'ss',
+  'vmess',
+  'vless',
+  'trojan',
+  'socks5',
+  'snell',
+  'wireguard',
+  'naive',
+  'http',
+]);
+
+function detectCompatProtocol(url: string): string {
+  const detected = detectNodeProtocol(url);
+  const normalized = detected === 'https' ? 'http' : detected;
+  return SUPPORTED_COMPAT_PROTOCOLS.has(normalized) ? normalized : 'unknown';
 }
 
 function parseQueryParams(rawUrl: string): URLSearchParams {
@@ -189,7 +185,7 @@ function parseVMessFeatures(rawUrl: string): { transport: string; security: stri
  */
 export function parseNodeFeatures(url: string): NodeFeatures {
   const raw = typeof url === 'string' ? url.trim() : '';
-  const protocol = detectProtocol(raw);
+  const protocol = detectCompatProtocol(raw);
 
   const features: NodeFeatures = {
     protocol,
@@ -350,6 +346,18 @@ function evaluateMihomo(f: NodeFeatures): CompatibilityDecision {
 
 function evaluateSurge(f: NodeFeatures): CompatibilityDecision {
   switch (f.protocol) {
+    case 'vless':
+      if (f.transport && !['tcp', 'ws', 'httpupgrade', 'grpc', 'xhttp'].includes(f.transport)) {
+        return unsupported('clientCompat.reasons.unsupportedTransport', {
+          transport: f.transport,
+        });
+      }
+      if (f.transport === 'grpc' && f.security === 'none') {
+        return unsupported('clientCompat.reasons.unsupportedTransport', {
+          transport: f.transport,
+        });
+      }
+      return SUPPORTED;
     case 'vmess':
       if (f.transport && f.transport !== 'tcp' && f.transport !== 'ws') {
         return unsupported('clientCompat.reasons.unsupportedTransport', {

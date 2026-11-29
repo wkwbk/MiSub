@@ -411,6 +411,7 @@ function buildDslContext(record: NodeRecord): Record<string, unknown> {
     server: record.server,
     port: record.port,
     index: record.index ?? '',
+    subName: typeof record.subName === 'string' ? record.subName : '',
     regionAlias: safeRegionAlias(record.regionZh || record.region),
     protocolAlias: safeProtocolAlias(record.protocol),
   };
@@ -811,7 +812,11 @@ export function recordsToNodeUrls(records: NodeRecord[]): string[] {
   });
 }
 
-export function applyNodeTransformPipeline(nodeUrls: string[], transformConfig: unknown = {}): string[] {
+export function applyNodeTransformPipeline(
+  nodeUrls: string[],
+  transformConfig: unknown = {},
+  context: { subName?: string } = {},
+): string[] {
   const cfg = normalizeConfig(transformConfig);
   if (!cfg.enabled) return nodeUrls;
 
@@ -826,6 +831,10 @@ export function applyNodeTransformPipeline(nodeUrls: string[], transformConfig: 
     needServerPort,
     ensureRegion: false,
   });
+  if (typeof context?.subName === 'string') {
+    const subName = context.subName;
+    records = records.map((r) => ({ ...r, subName }));
+  }
 
   const needRegionEmoji =
     cfg.rename.template.enabled ||
@@ -950,6 +959,7 @@ export function applyNodeTransformPipeline(nodeUrls: string[], transformConfig: 
           name: templateHasEmoji ? stripLeadingEmoji(r.name) : r.name,
           server: r.server,
           port: r.port,
+          subName: typeof r.subName === 'string' ? r.subName : '',
         };
         const newName = renderTemplate(cfg.rename.template.template, vars, r);
         r.name = newName;

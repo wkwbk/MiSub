@@ -13,6 +13,7 @@ import { isNetworkErrorMessage } from '@/utils/network-error.js';
 import { scrollToPaginationStart } from '@/utils/scroll.js';
 import { isUdpOnlyProtocol, pingNode, tcpingNodes } from '@/utils/ping.js';
 import { getDisabledNodeSet, normalizeDisabledNodes } from '@misub/core/domain/disabled-nodes.js';
+import { parseNodeInfo as parseCoreNodeInfo } from '@misub/core/node/geo-utils.js';
 import Modal from '@/components/ui/Modal.vue';
 import Switch from '@/components/ui/Switch.vue';
 import NodeFilters from '@/components/modals/NodePreview/components/NodeFilters.vue';
@@ -507,12 +508,38 @@ const filteredNodes = computed(() => {
   // 搜索过滤
   if (searchQuery.value && searchQuery.value.trim()) {
     const query = searchQuery.value.toLowerCase().trim();
-    result = result.filter(
-      (node) =>
+    const normalizedHostQuery = query.replace(/^\[|\]$/g, '');
+    result = result.filter((node) => {
+      if (
         (node.name || '').toLowerCase().includes(query) ||
         (node.protocol || '').toLowerCase().includes(query) ||
-        (node.region || '').toLowerCase().includes(query),
-    );
+        (node.region || '').toLowerCase().includes(query)
+      ) {
+        return true;
+      }
+
+      const resolvedInfo = parseNodeInfo(node);
+      const serverHost = String(resolvedInfo.server || '')
+        .trim()
+        .replace(/^\[|\]$/g, '')
+        .toLowerCase();
+      if (!serverHost) return false;
+
+      if (serverHost.includes(query) || (normalizedHostQuery && serverHost.includes(normalizedHostQuery))) {
+        return true;
+      }
+
+      const serverPort = String(resolvedInfo.port || '').trim();
+      if (serverPort) {
+        const hostPort = serverHost.includes(':') ? `[${serverHost}]:${serverPort}` : `${serverHost}:${serverPort}`;
+        const bareHostPort = `${serverHost}:${serverPort}`;
+        if (hostPort.includes(query) || bareHostPort.includes(query)) {
+          return true;
+        }
+      }
+
+      return false;
+    });
   }
 
   return result;
@@ -741,39 +768,10 @@ const parseNodeInfo = (node: PreviewNodeItem): ParsedNodeInfo => {
     return result;
   }
 
-  try {
-    const url = new URL(node.url);
-    result.server = url.hostname || '';
-    result.port = url.port || '';
-
-    // 对于vmess协议，需要特殊处理
-    if (node.protocol === 'vmess') {
-      try {
-        const base64Part = node.url.substring('vmess://'.length);
-        const binaryString = atob(base64Part);
-        const bytes = new Uint8Array(binaryString.length);
-        for (let i = 0; i < binaryString.length; i++) {
-          bytes[i] = binaryString.charCodeAt(i);
-        }
-        const jsonString = new TextDecoder('utf-8').decode(bytes);
-        const nodeConfig = JSON.parse(jsonString);
-        result.server = nodeConfig.add || result.server;
-        result.port = nodeConfig.port || result.port;
-      } catch (e) {
-        if (isDev) {
-          console.debug('[Preview] VMess parse failed, using URL fallback:', e);
-        }
-      }
-    }
-  } catch (e) {
-    if (isDev) {
-      console.debug('[Preview] URL parse failed, falling back to regex:', e);
-    }
-    const match = node.url.match(/@([^:/]+):(\d+)/);
-    if (match) {
-      result.server = match[1];
-      result.port = match[2];
-    }
+  const fallback = node.url ? parseCoreNodeInfo(node.url) : null;
+  if (fallback) {
+    result.server = fallback.server || result.server;
+    result.port = fallback.port || result.port;
   }
 
   if (node && typeof node === 'object') {
@@ -928,7 +926,7 @@ const goToPage = (page: number) => {
               :class="
                 pingMode === 'tcping' ? 'bg-active text-fg font-semibold' : 'bg-transparent text-fg-muted hover:text-fg'
               "
-              class="inline-flex h-full items-center px-2.5 whitespace-nowrap transition-colors"
+              class="inline-flex h-full items-center rounded-none px-2.5 whitespace-nowrap transition-colors"
               type="button"
               @click="pingMode = 'tcping'"
             >
@@ -938,7 +936,7 @@ const goToPage = (page: number) => {
               :class="
                 pingMode === 'local' ? 'bg-active text-fg font-semibold' : 'bg-transparent text-fg-muted hover:text-fg'
               "
-              class="inline-flex h-full items-center px-2.5 whitespace-nowrap transition-colors"
+              class="inline-flex h-full items-center rounded-none px-2.5 whitespace-nowrap transition-colors"
               type="button"
               @click="pingMode = 'local'"
             >

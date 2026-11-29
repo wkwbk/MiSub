@@ -132,6 +132,7 @@ const {
   deleteSubscription,
   deleteAllSubscriptions,
   batchUpdateSubscriptionTags,
+  batchRenameSubscriptions,
   batchDeleteSubscriptions,
   addSubscriptionsFromBulk,
   handleUpdateNodeCount,
@@ -231,6 +232,7 @@ const {
   handleDeleteProfile,
   handleDeleteAllProfiles,
   batchUpdateProfileTags,
+  batchRenameProfiles,
   batchDeleteProfiles,
   reorderProfiles,
   filteredProfiles,
@@ -630,6 +632,7 @@ const formattedTotalRemainingTraffic = computed(() => formatBytes(totalRemaining
           :compact="true"
           :config="settings"
           :profiles="profiles"
+          @open-profiles="setActiveTab('profiles')"
           @qrcode="
             (url, title) => {
               qrCodeUrl = url;
@@ -710,6 +713,7 @@ const formattedTotalRemainingTraffic = computed(() => formatBytes(totalRemaining
           @toggle-sort="isSortingSubs = !isSortingSubs"
           @delete-all="showDeleteSubsModal = true"
           @open-batch-tag-modal="(ids) => handleOpenBatchTagModal(ids, 'subscription')"
+          @batch-rename-subscriptions="batchRenameSubscriptions"
           @batch-delete-subscriptions="(ids) => handleBatchDeleteRequest(ids, 'subscription')"
         />
 
@@ -766,6 +770,7 @@ const formattedTotalRemainingTraffic = computed(() => formatBytes(totalRemaining
           :active-tag-filters="profileTagFilters"
           :current-page="profilesCurrentPage"
           :filtered-count="filteredProfiles.length"
+          :filtered-profiles="filteredProfiles"
           :is-sorting="isSortingProfiles"
           :items-per-page="profilesPerPage"
           :paginated-profiles="paginatedProfiles"
@@ -791,6 +796,7 @@ const formattedTotalRemainingTraffic = computed(() => formatBytes(totalRemaining
           @open-copy="handleOpenCopy"
           @toggle-sort="isSortingProfiles = !isSortingProfiles"
           @open-batch-tag-modal="(ids) => handleOpenBatchTagModal(ids, 'profile')"
+          @batch-rename-profiles="batchRenameProfiles"
           @batch-delete-profiles="(ids) => handleBatchDeleteRequest(ids, 'profile')"
         />
       </div>

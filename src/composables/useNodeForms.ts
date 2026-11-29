@@ -6,6 +6,7 @@ import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
 import { cleanNodeUrl, extractNodeName } from '@/lib/utils.js';
 import { generateNodeId } from '@misub/core/utils/id.js';
 import { getItemTags, normalizeTagList } from '@/utils/tags.js';
+import { appendResourcesToProfiles } from '@/utils/profile-assignment.js';
 import { t } from '@/i18n/index.js';
 
 export interface UseNodeFormsOptions {
@@ -44,6 +45,7 @@ export function useNodeForms({ addNode, updateNode }: UseNodeFormsOptions) {
       enabled: true,
       tags: [],
       colorTag: null,
+      targetProfileIds: [],
     };
     showModal.value = true;
   };
@@ -107,8 +109,13 @@ export function useNodeForms({ addNode, updateNode }: UseNodeFormsOptions) {
       lastError: _omitLastError,
       lastUpdate: _omitLastUpdate,
       isUpdating: _omitUpdating,
+      targetProfileIds,
       ...editableNodeFields
     } = editingNode.value;
+
+    const selectedProfileIds = Array.isArray(targetProfileIds)
+      ? targetProfileIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
+      : [];
 
     const nodePayload: StoreMisubItem = {
       ...editableNodeFields,
@@ -151,6 +158,18 @@ export function useNodeForms({ addNode, updateNode }: UseNodeFormsOptions) {
       }
 
       if (result.ok) {
+        const createdId = result.data?.id || nodePayload.id;
+        if (isNew.value && createdId && selectedProfileIds.length > 0 && dataStore) {
+          const assignRes = await appendResourcesToProfiles(
+            dataStore,
+            selectedProfileIds,
+            'manualNodes',
+            [createdId],
+          );
+          if (assignRes.failedCount > 0) {
+            showToast(t('manualNodes.assignProfilesPartialFailed'), 'warning');
+          }
+        }
         conflictState.value = null;
         showModal.value = false;
         return true;

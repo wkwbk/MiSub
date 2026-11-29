@@ -7,6 +7,8 @@ import {
 } from '@/composables/manual-nodes/filters.js';
 import { useManualNodes } from '@/composables/useManualNodes.js';
 import { useDataStore } from '@/stores/useDataStore.js';
+import { getCountrySearchAliases } from '@/constants/manual-node-country-aliases.js';
+import { extractHostAndPort } from '@/lib/utils.js';
 
 vi.mock('@/stores/useToastStore.js', () => ({
   useToastStore: () => ({ showToast: vi.fn() }),
@@ -115,5 +117,115 @@ describe('manual node dynamic attribute filtering', () => {
     expect(paginatedManualNodes.value).toHaveLength(4);
     // Original node tags remain completely untouched
     expect(dataStore.subscriptions[0].tags).toEqual(['Evoxt']);
+  });
+
+  it('identifies mierus:// as mieru protocol', () => {
+    expect(getManualNodeProtocol('mierus://user:pass@host.example.com?port=19488#m')).toBe('mieru');
+  });
+
+  it('matches server domain, IPv4, IPv6, and VMess host while ignoring query-parameter noise', () => {
+    const vmessPayload = Buffer.from(
+      JSON.stringify({ v: '2', ps: 'VMess-SG', add: 'vmess.edge.example.net', port: '443', id: 'uuid' }),
+      'utf8',
+    ).toString('base64');
+
+    const hostNodes = [
+      {
+        id: 'd1',
+        name: 'HK-Line',
+        url: 'vless://uuid@hk.node.example.com:443?sni=noise.example.org&host=cdn.noise.net#HK-Line',
+        enabled: true,
+      },
+      {
+        id: 'ip4',
+        name: 'US-Direct',
+        url: 'trojan://pass@203.0.113.10:443#US-Direct',
+        enabled: true,
+      },
+      {
+        id: 'ip6',
+        name: 'JP-v6',
+        url: 'hysteria2://pass@[2001:db8::42]:443#JP-v6',
+        enabled: true,
+      },
+      {
+        id: 'vm',
+        name: 'VMess-SG',
+        url: `vmess://${vmessPayload}`,
+        enabled: true,
+      },
+    ];
+
+    expect(filterManualNodes(hostNodes, 'hk.node.example.com').map((n) => n.id)).toEqual(['d1']);
+    expect(filterManualNodes(hostNodes, '203.0.113.10').map((n) => n.id)).toEqual(['ip4']);
+    expect(filterManualNodes(hostNodes, '2001:db8::42').map((n) => n.id)).toEqual(['ip6']);
+    expect(filterManualNodes(hostNodes, '[2001:db8::42]').map((n) => n.id)).toEqual(['ip6']);
+    expect(filterManualNodes(hostNodes, 'vmess.edge.example.net').map((n) => n.id)).toEqual(['vm']);
+
+    // Query parameter noise must not match
+    expect(filterManualNodes(hostNodes, 'noise.example.org')).toEqual([]);
+    expect(filterManualNodes(hostNodes, 'cdn.noise.net')).toEqual([]);
+  });
+
+  it('matches host:port, uppercase VMESS://, AEAD vmess://uuid@host:port, and full-base64 ss:// URIs', () => {
+    const uppercaseVmessPayload = Buffer.from(
+      JSON.stringify({ v: '2', ps: 'Upper-VMess', add: 'upper-vmess.example.com', port: '8443', id: 'uuid' }),
+      'utf8',
+    ).toString('base64');
+    const fullSsBase64 = Buffer.from('chacha20-ietf-poly1305:pw123@legacy-ss.example.net:9001', 'utf8').toString(
+      'base64',
+    );
+
+    const edgeNodes = [
+      {
+        id: 'upper-vm',
+        name: 'Upper-VMess',
+        url: `VMESS://${uppercaseVmessPayload}`,
+        enabled: true,
+      },
+      {
+        id: 'aead-vm',
+        name: 'AEAD-VMess',
+        url: 'vmess://11111111-2222-3333-4444-555555555555@aead-vmess.example.org:9443?security=tls#AEAD-VMess',
+        enabled: true,
+      },
+      {
+        id: 'legacy-ss',
+        name: 'Legacy-SS',
+        url: `ss://${fullSsBase64}#Legacy-SS`,
+        enabled: true,
+      },
+      {
+        id: 'wg-bare',
+        name: 'WG-Bare',
+        url: 'wireguard://privkey@wg-domain.example.com?publickey=pubkey#WG-Bare',
+        enabled: true,
+      },
+    ];
+
+    expect(filterManualNodes(edgeNodes, 'upper-vmess.example.com:8443').map((n) => n.id)).toEqual(['upper-vm']);
+    expect(filterManualNodes(edgeNodes, 'aead-vmess.example.org').map((n) => n.id)).toEqual(['aead-vm']);
+    expect(filterManualNodes(edgeNodes, 'aead-vmess.example.org:9443').map((n) => n.id)).toEqual(['aead-vm']);
+    expect(filterManualNodes(edgeNodes, 'legacy-ss.example.net').map((n) => n.id)).toEqual(['legacy-ss']);
+    expect(filterManualNodes(edgeNodes, 'wg-domain.example.com').map((n) => n.id)).toEqual(['wg-bare']);
+
+    expect(extractHostAndPort(`VMESS://${uppercaseVmessPayload}`)).toEqual({
+      host: 'upper-vmess.example.com',
+      port: '8443',
+    });
+    expect(
+      extractHostAndPort('vmess://11111111-2222-3333-4444-555555555555@aead-vmess.example.org:9443?security=tls'),
+    ).toEqual({
+      host: 'aead-vmess.example.org',
+      port: '9443',
+    });
+    expect(extractHostAndPort('mierus://user:pass@host.example.com?port=19488&protocol=TCP#Mieru')).toEqual({
+      host: 'host.example.com',
+      port: '19488',
+    });
+
+    expect(getCountrySearchAliases('hk')).toContain('香港');
+    expect(getCountrySearchAliases('uk')).toContain('英国');
+    expect(getCountrySearchAliases('usa')).toContain('美国');
   });
 });

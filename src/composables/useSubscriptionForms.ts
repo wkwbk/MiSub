@@ -1,16 +1,24 @@
 import { getActivePinia } from 'pinia';
 import { ref, watch } from 'vue';
-import { isValidHttpUrlString } from '@misub/core/utils/url-validators.js';
+import { isValidRemoteSubscriptionUrl } from '@misub/core/utils/url-validators.js';
+import { sanitizeCustomHeaders, sanitizeCustomUserAgent } from '@misub/core/utils/custom-headers.js';
 import { useToastStore } from '@/stores/useToastStore.js';
 import { useDataStore, type MutationResult, type RecordConflictBannerModel, type RecordPatchOptions } from '@/stores/useDataStore.js';
 import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
 import { applyItemTags, getItemTags } from '@/utils/tags.js';
 import { generateSubscriptionId } from '@misub/core/utils/id.js';
+import { appendResourcesToProfiles } from '@/utils/profile-assignment.js';
 import { t } from '@/i18n/index.js';
 
 export interface UseSubscriptionFormsOptions {
-  addSubscription: (sub: StoreMisubItem) => Promise<MutationResult<StoreMisubItem>>;
-  updateSubscription: (sub: StoreMisubItem, options?: RecordPatchOptions) => Promise<MutationResult<StoreMisubItem>>;
+  addSubscription: (
+    sub: StoreMisubItem,
+    options?: { skipInitialFetch?: boolean },
+  ) => Promise<MutationResult<StoreMisubItem>>;
+  updateSubscription: (
+    sub: StoreMisubItem,
+    options?: RecordPatchOptions & { skipInitialFetch?: boolean },
+  ) => Promise<MutationResult<StoreMisubItem>>;
 }
 
 export interface SubscriptionConflictState extends RecordConflictBannerModel {
@@ -22,6 +30,8 @@ export type EditableSubscriptionForm = Partial<StoreMisubItem> & {
   url: string;
   enabled: boolean;
   tags: string[];
+  skipInitialFetch?: boolean;
+  targetProfileIds?: string[];
 };
 
 const isDev = import.meta.env.DEV;
@@ -52,13 +62,16 @@ export function useSubscriptionForms({ addSubscription, updateSubscription }: Us
       disabledNodes: [],
       exclude: '',
       customUserAgent: '',
+      customHeaders: {},
       fetchProxy: '',
       enableNodeCache: false,
+      skipInitialFetch: false,
       plusAsSpace: false,
       excludeTraffic: false,
       website: '',
       notes: '',
       tags: [],
+      targetProfileIds: [],
     };
     showModal.value = true;
   };
@@ -77,6 +90,8 @@ export function useSubscriptionForms({ addSubscription, updateSubscription }: Us
       const cloned = JSON.parse(JSON.stringify(sub)) as EditableSubscriptionForm;
       cloned.autoUpdate = cloned.autoUpdate !== false;
       cloned.disabledNodes = Array.isArray(cloned.disabledNodes) ? cloned.disabledNodes : [];
+      cloned.customHeaders = sanitizeCustomHeaders(cloned.customHeaders);
+      cloned.skipInitialFetch = false;
       cloned.tags = getItemTags(cloned);
       editingSubscription.value = cloned;
       showModal.value = true;
@@ -93,7 +108,7 @@ export function useSubscriptionForms({ addSubscription, updateSubscription }: Us
       showToast(t('subscriptions.urlRequired'), 'error');
       return false;
     }
-    if (!isValidHttpUrlString(editingSubscription.value.url)) {
+    if (!isValidRemoteSubscriptionUrl(editingSubscription.value.url)) {
       showToast(t('subscriptions.invalidUrl'), 'error');
       return false;
     }
@@ -121,24 +136,38 @@ export function useSubscriptionForms({ addSubscription, updateSubscription }: Us
       status: _omitStatus,
       latencyMode: _omitLatencyMode,
       lastTestedAt: _omitLastTestedAt,
+      skipInitialFetch,
+      targetProfileIds,
       ...editableFields
     } = editingSubscription.value;
 
+    const selectedProfileIds = Array.isArray(targetProfileIds)
+      ? targetProfileIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
+      : [];
+
     const payload = applyItemTags(editableFields as EditableSubscriptionForm, editingSubscription.value.tags);
+    if (typeof payload.customUserAgent === 'string') {
+      payload.customUserAgent = sanitizeCustomUserAgent(payload.customUserAgent);
+    }
+    if (payload.customHeaders !== undefined) {
+      payload.customHeaders = sanitizeCustomHeaders(payload.customHeaders);
+    }
 
     isSaving.value = true;
     try {
       let result: MutationResult<StoreMisubItem>;
+      const saveOptions = { skipInitialFetch: Boolean(skipInitialFetch) };
       if (isNew.value) {
-        result = await addSubscription({ ...payload, id: generateSubscriptionId() } as StoreMisubItem);
+        result = await addSubscription({ ...payload, id: generateSubscriptionId() } as StoreMisubItem, saveOptions);
       } else if (payload.id) {
         result = await updateSubscription(
           payload as StoreMisubItem,
           options.force
-            ? { force: true }
+            ? { force: true, ...saveOptions }
             : {
                 expectedConfigVersion,
                 suppressConflictToast: true,
+                ...saveOptions,
               },
         );
         if (!result.ok && result.conflict) {
@@ -163,6 +192,18 @@ export function useSubscriptionForms({ addSubscription, updateSubscription }: Us
       }
 
       if (result.ok) {
+        const createdId = result.data?.id;
+        if (isNew.value && createdId && selectedProfileIds.length > 0 && dataStore) {
+          const assignRes = await appendResourcesToProfiles(
+            dataStore,
+            selectedProfileIds,
+            'subscriptions',
+            [createdId],
+          );
+          if (assignRes.failedCount > 0) {
+            showToast(t('subscriptions.assignProfilesPartialFailed'), 'warning');
+          }
+        }
         conflictState.value = null;
         showModal.value = false;
         return true;
@@ -182,6 +223,8 @@ export function useSubscriptionForms({ addSubscription, updateSubscription }: Us
     const cloned = JSON.parse(JSON.stringify(serverCurrent)) as EditableSubscriptionForm;
     cloned.autoUpdate = cloned.autoUpdate !== false;
     cloned.disabledNodes = Array.isArray(cloned.disabledNodes) ? cloned.disabledNodes : [];
+    cloned.customHeaders = sanitizeCustomHeaders(cloned.customHeaders);
+    cloned.skipInitialFetch = false;
     cloned.tags = getItemTags(cloned);
     editingSubscription.value = cloned;
     conflictState.value = null;

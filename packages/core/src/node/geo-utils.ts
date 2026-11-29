@@ -497,9 +497,12 @@ export function parseNodeInfo(nodeUrl: string): ParsedNodeInfo {
 
   try {
     if (protocol === 'vmess') {
-      const base64Part = nodeUrl.replace('vmess://', '').split('#')[0].split('?')[0].trim();
-      if (base64Part && !base64Part.includes('@')) {
-        // 排除可能是明文的情况(虽然vmess少见)
+      const base64Part = nodeUrl.replace(/^vmess:\/\//i, '').split('#')[0].split('?')[0].trim();
+      if (base64Part && base64Part.includes('@')) {
+        const parsed = parseHostPort(base64Part.substring(base64Part.lastIndexOf('@') + 1));
+        server = parsed.server;
+        port = parsed.port;
+      } else if (base64Part) {
         try {
           // 处理 URL-safe Base64 字符
           let safeBody = base64Part.replace(/-/g, '+').replace(/_/g, '/');
@@ -621,7 +624,7 @@ export function parseNodeInfo(nodeUrl: string): ParsedNodeInfo {
       }
     } else if (protocol === 'wireguard') {
       // WireGuard 格式: wireguard://privatekey@server:port?params#name
-      let body = nodeUrl.substring('wireguard://'.length);
+      let body = nodeUrl.replace(/^wireguard:\/\//i, '');
 
       // 提取名称
       const hIndex = body.indexOf('#');
@@ -640,24 +643,9 @@ export function parseNodeInfo(nodeUrl: string): ParsedNodeInfo {
         const serverPart = body.substring(atIndex + 1);
         const qIndex = serverPart.indexOf('?');
         const addrPart = qIndex !== -1 ? serverPart.substring(0, qIndex) : serverPart;
-
-        // 处理 IPv6
-        if (addrPart.startsWith('[')) {
-          const closeBracket = addrPart.indexOf(']');
-          if (closeBracket !== -1) {
-            server = addrPart.substring(1, closeBracket);
-            const afterBracket = addrPart.substring(closeBracket + 1);
-            if (afterBracket.startsWith(':')) {
-              port = afterBracket.substring(1);
-            }
-          }
-        } else {
-          const parts = addrPart.split(':');
-          if (parts.length >= 2) {
-            server = parts[0];
-            port = parts[1];
-          }
-        }
+        const parsed = parseHostPort(addrPart);
+        server = parsed.server;
+        port = parsed.port;
       }
     } else if (protocol === 'v2rayn') {
       const decoded = decodeV2raynNodeUrl(nodeUrl);
@@ -682,8 +670,12 @@ export function parseNodeInfo(nodeUrl: string): ParsedNodeInfo {
       const hIndex = body.indexOf('#');
       if (hIndex !== -1) body = body.substring(0, hIndex);
 
+      let rawQuery = '';
       const qIndex = body.indexOf('?');
-      if (qIndex !== -1) body = body.substring(0, qIndex);
+      if (qIndex !== -1) {
+        rawQuery = body.substring(qIndex + 1);
+        body = body.substring(0, qIndex);
+      }
 
       const atIndex = body.lastIndexOf('@');
       let serverPart = atIndex !== -1 ? body.substring(atIndex + 1) : body;
@@ -727,6 +719,15 @@ export function parseNodeInfo(nodeUrl: string): ParsedNodeInfo {
         if (parts.length >= 2) {
           server = parts[0];
           port = parts[1].split('/')[0];
+        } else if (parts.length === 1 && parts[0]) {
+          server = parts[0].split('/')[0];
+        }
+      }
+
+      if (!port && (protocol === 'mierus' || protocol === 'mieru') && rawQuery) {
+        const queryPort = (new URLSearchParams(rawQuery).get('port') || '').trim();
+        if (/^\d+$/.test(queryPort)) {
+          port = queryPort;
         }
       }
     }

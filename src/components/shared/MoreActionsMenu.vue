@@ -9,10 +9,14 @@ const props = withDefaults(
   defineProps<{
     teleportToBody?: boolean;
     menuWidthClass?: string;
+    triggerClass?: string;
+    ariaLabel?: string;
   }>(),
   {
     teleportToBody: true,
     menuWidthClass: 'w-36',
+    triggerClass: 'h-8 w-8 border-line',
+    ariaLabel: '',
   },
 );
 
@@ -146,10 +150,13 @@ onUnmounted(() => {
     <button
       :aria-controls="menuId"
       :aria-expanded="isOpen"
-      :aria-label="t('actions.bulkActions')"
+      :aria-label="ariaLabel || t('actions.bulkActions')"
+      :title="ariaLabel || t('actions.bulkActions')"
       aria-haspopup="menu"
-      class="group inline-flex h-8 w-8 items-center justify-center rounded-md border border-line bg-transparent text-fg-muted hover:text-fg hover:bg-hover hover:border-line-strong transition-colors"
-      @click="toggleMenu"
+      :class="triggerClass"
+      class="group inline-flex items-center justify-center rounded-md border bg-transparent text-fg-muted hover:text-fg hover:bg-hover hover:border-line-strong transition-colors"
+      type="button"
+      @click.stop="toggleMenu"
       @keydown="handleTriggerKeydown"
     >
       <MoreHorizontal class="h-4 w-4" />

@@ -9,6 +9,8 @@ import {
   readSubscriptionNodeCache,
 } from '../../../services/subscription-service.js';
 import { encodeArrayBufferToBase64, filterNodeObjects, parseFilterRuleText } from '@misub/core/node/node-cleaner.js';
+import { buildSubscriptionRequestHeaders, sanitizeCustomUserAgent } from '@misub/core/utils/custom-headers.js';
+import { isRealProxyNode } from '../../../services/subscription/airport-metadata.js';
 
 const NODE_FETCH_CONFIG = {
   TIMEOUT: 15000,
@@ -85,7 +87,8 @@ export async function fetchSubscriptionNodes(
 
   let requestUrl = '';
   try {
-    const effectiveUserAgent = customUserAgent && customUserAgent.trim() !== '' ? customUserAgent : userAgent;
+    const customUa = sanitizeCustomUserAgent(customUserAgent);
+    const effectiveUserAgent = customUa || userAgent;
     assertPublicNetworkUrl(url);
 
     // 当配置了 fetchProxy 时，使用代理拉取订阅
@@ -119,13 +122,14 @@ export async function fetchSubscriptionNodes(
   }
 
   try {
-    const effectiveUserAgent = customUserAgent && customUserAgent.trim() !== '' ? customUserAgent : userAgent;
+    const customUa = sanitizeCustomUserAgent(customUserAgent);
+    const effectiveUserAgent = customUa || userAgent;
 
     // 使用统一的 Fetch 工具，复用重试与单源超时控制
     const response = await fetchWithRetry(
       requestUrl,
       {
-        headers: { 'User-Agent': effectiveUserAgent },
+        headers: buildSubscriptionRequestHeaders(effectiveUserAgent, subscription?.customHeaders),
         redirect: 'follow',
         ...(skipCertVerify ? { cf: { insecureSkipVerify: true } } : {}),
       },
@@ -168,9 +172,10 @@ export async function fetchSubscriptionNodes(
       parsedNodes = applyExcludeRulesToNodes(parsedNodes, excludeRules);
     }
 
-    // 订阅过期/失效时上游可能返回 200 + 无有效节点（如过期提示页），
+    // 订阅过期/失效时上游可能返回 200 + 无有效节点（如过期提示页或仅含流量/到期伪节点），
     // 此时与输出链路一致：过滤配置未变化则回退保护性缓存
-    if (parsedNodes.length === 0) {
+    const realNodeCount = parsedNodes.filter((node) => isRealProxyNode(node.url)).length;
+    if (parsedNodes.length === 0 || realNodeCount === 0) {
       const cachedResult = await fallbackToNodeCache(null, true);
       if (cachedResult) return cachedResult;
     }

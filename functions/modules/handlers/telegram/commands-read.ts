@@ -4,6 +4,7 @@
 
 import { utf8ToBase64 } from '@misub/core/utils/base64.js';
 import { getProfileShareIdentifier } from '@misub/core/domain/profile-link.js';
+import { isManualNodeItem, isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 import type { Env } from '../../../types.js';
 import { escapeHtml } from '../../utils.js';
 import { resolvePublicBaseUrl } from '../rotate-token.js';
@@ -136,10 +137,10 @@ export async function handleListCommand(
     let userNodes = allNodes;
     let title = '列表';
     if (type === 'node') {
-      userNodes = allNodes.filter((n) => !/^https?:\/\//i.test(n.url || ''));
+      userNodes = allNodes.filter((n) => isManualNodeItem(n));
       title = '\uD83D\uDE80 节点列表'; // 🚀
     } else if (type === 'sub') {
-      userNodes = allNodes.filter((n) => /^https?:\/\//i.test(n.url || ''));
+      userNodes = allNodes.filter((n) => isRemoteSubscriptionItem(n));
       title = '\uD83D\uDCE1 机场列表'; // 📡
     }
 
@@ -191,7 +192,7 @@ export async function handleListCommand(
     for (let i = startIdx; i < endIdx; i++) {
       const node = userNodes[i];
       const nodeUrl = node.url || '';
-      const isSub = /^https?:\/\//i.test(nodeUrl);
+      const isSub = isRemoteSubscriptionItem(node);
 
       let protocol = '未知';
       if (isSub) {
@@ -217,7 +218,7 @@ export async function handleListCommand(
     const nodeButtons: Array<{ text: string; callback_data: string }> = [];
     for (let i = startIdx; i < endIdx; i++) {
       const actionPrefix =
-        type === 'sub' || (type === 'all' && /^https?:\/\//i.test(userNodes[i].url || ''))
+        type === 'sub' || (type === 'all' && isRemoteSubscriptionItem(userNodes[i]))
           ? 'node_action_sub_'
           : 'node_action_node_';
 
@@ -316,7 +317,7 @@ export async function handleStatsCommand(
     const protocolCounts: Record<string, number> = {};
 
     userNodes.forEach((node) => {
-      const isSub = /^https?:\/\//i.test(node.url);
+      const isSub = isRemoteSubscriptionItem(node);
 
       if (isSub) {
         subCount++;

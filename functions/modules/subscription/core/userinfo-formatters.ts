@@ -55,14 +55,26 @@ export function extractProxySectionFromBuiltin(content: string, targetFormat: st
     try {
       const parsed: unknown = JSON.parse(content);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const outbounds = (parsed as { outbounds?: unknown }).outbounds;
-        if (Array.isArray(outbounds)) {
-          // 过滤掉 direct, block, dns-out 等元 outbound
-          const proxies = outbounds.filter((o) => {
-            if (!o || typeof o !== 'object') return false;
-            const type = (o as { type?: unknown }).type;
-            return type !== 'direct' && type !== 'block' && type !== 'dns';
-          });
+        const doc = parsed as { outbounds?: unknown; endpoints?: unknown };
+        if (Array.isArray(doc.outbounds) || Array.isArray(doc.endpoints)) {
+          // 过滤掉 direct, block, dns-out 等元 outbound，并保留 WireGuard endpoints
+          const proxies: unknown[] = [];
+          if (Array.isArray(doc.outbounds)) {
+            for (const o of doc.outbounds) {
+              if (!o || typeof o !== 'object') continue;
+              const type = (o as { type?: unknown }).type;
+              if (type !== 'direct' && type !== 'block' && type !== 'dns') {
+                proxies.push(o);
+              }
+            }
+          }
+          if (Array.isArray(doc.endpoints)) {
+            for (const ep of doc.endpoints) {
+              if (ep && typeof ep === 'object') {
+                proxies.push(ep);
+              }
+            }
+          }
           return JSON.stringify(proxies, null, 2);
         }
       }

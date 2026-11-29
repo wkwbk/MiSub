@@ -3,6 +3,7 @@
  */
 
 import type { Env } from '../../../types.js';
+import { isManualNodeItem, isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 import { createJsonResponse, escapeHtml } from '../../utils.js';
 import { STORAGE_KEY_SETTINGS } from '../../config.js';
 import {
@@ -332,15 +333,15 @@ export async function handleCallbackQuery(
           let targetList: TelegramSubscriptionItem[] = [];
 
           if (type === 'sub') {
-            targetList = fullList.filter((n) => /^https?:\/\//i.test(n.url || ''));
+            targetList = fullList.filter((n) => isRemoteSubscriptionItem(n));
           } else {
-            targetList = fullList.filter((n) => !/^https?:\/\//i.test(n.url || ''));
+            targetList = fullList.filter((n) => isManualNodeItem(n));
           }
 
           let actionIdx = idx;
           if ((idx < 0 || idx >= targetList.length) && fullList[idx]) {
             const fallbackItem = fullList[idx];
-            const fallbackIsSub = /^https?:\/\//i.test(fallbackItem.url || '');
+            const fallbackIsSub = isRemoteSubscriptionItem(fallbackItem);
             if ((type === 'sub' && fallbackIsSub) || (type === 'node' && !fallbackIsSub)) {
               actionIdx = targetList.findIndex((item) =>
                 fallbackItem.id ? item.id === fallbackItem.id : item === fallbackItem || item.url === fallbackItem.url,
@@ -430,7 +431,7 @@ export async function handleCallbackQuery(
           const storageAdapter = await getStorageAdapter(env);
 
           const allNodes = await getUserNodes(userId, env);
-          const userNodes = allNodes.filter((n) => !/^https?:\/\//i.test(n.url || ''));
+          const userNodes = allNodes.filter((n) => isManualNodeItem(n));
 
           const profiles = await storageAdapter.getAllProfiles();
           const settings = await storageAdapter.get<Record<string, unknown>>(STORAGE_KEY_SETTINGS);
@@ -459,7 +460,7 @@ export async function handleCallbackQuery(
           const storageAdapter = await getStorageAdapter(env);
 
           const allNodes = await getUserNodes(userId, env);
-          const userNodes = allNodes.filter((n) => !/^https?:\/\//i.test(n.url || ''));
+          const userNodes = allNodes.filter((n) => isManualNodeItem(n));
 
           const profiles = await storageAdapter.getAllProfiles();
           const settings = await storageAdapter.get<Record<string, unknown>>(STORAGE_KEY_SETTINGS);
@@ -484,7 +485,7 @@ export async function handleCallbackQuery(
           const storageAdapter = await getStorageAdapter(env);
 
           const allNodes = await getUserNodes(userId, env);
-          const subs = allNodes.filter((n) => /^https?:\/\//i.test(n.url || ''));
+          const subs = allNodes.filter((n) => isRemoteSubscriptionItem(n));
 
           const profiles = await storageAdapter.getAllProfiles();
           const settings = await storageAdapter.get<Record<string, unknown>>(STORAGE_KEY_SETTINGS);
@@ -512,7 +513,7 @@ export async function handleCallbackQuery(
           const storageAdapter = await getStorageAdapter(env);
 
           const allNodes = await getUserNodes(userId, env);
-          const subs = allNodes.filter((n) => /^https?:\/\//i.test(n.url || ''));
+          const subs = allNodes.filter((n) => isRemoteSubscriptionItem(n));
 
           const profiles = await storageAdapter.getAllProfiles();
           const settings = await storageAdapter.get<Record<string, unknown>>(STORAGE_KEY_SETTINGS);
@@ -534,7 +535,7 @@ export async function handleCallbackQuery(
         } else if (data.startsWith('copy_sub_')) {
           const idx = parseInt(data.replace('copy_sub_', ''));
           const allNodes = await getUserNodes(userId, env);
-          const subs = allNodes.filter((n) => /^https?:\/\//i.test(n.url || ''));
+          const subs = allNodes.filter((n) => isRemoteSubscriptionItem(n));
 
           if (idx >= 0 && idx < subs.length) {
             const subUrl = subs[idx].url;
@@ -555,9 +556,9 @@ export async function handleCallbackQuery(
           const fullList = await getUserNodes(userId, env);
           let targetList: TelegramSubscriptionItem[] = [];
           if (isSub) {
-            targetList = fullList.filter((n) => /^https?:\/\//i.test(n.url || ''));
+            targetList = fullList.filter((n) => isRemoteSubscriptionItem(n));
           } else {
-            targetList = fullList.filter((n) => !/^https?:\/\//i.test(n.url || ''));
+            targetList = fullList.filter((n) => isManualNodeItem(n));
           }
 
           if (idx >= 0 && idx < targetList.length) {
@@ -633,10 +634,10 @@ export async function handleCallbackQuery(
           let targetItem: TelegramSubscriptionItem | null = null;
 
           if (type === 'sub') {
-            const subs = allNodes.filter((n) => /^https?:\/\//i.test(n.url || ''));
+            const subs = allNodes.filter((n) => isRemoteSubscriptionItem(n));
             if (idx >= 0 && idx < subs.length) targetItem = subs[idx];
           } else {
-            const nodes = allNodes.filter((n) => !/^https?:\/\//i.test(n.url || ''));
+            const nodes = allNodes.filter((n) => isManualNodeItem(n));
             if (idx >= 0 && idx < nodes.length) targetItem = nodes[idx];
           }
 

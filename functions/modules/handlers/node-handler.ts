@@ -5,10 +5,16 @@
 
 import type { SubscriptionItem, SubscriptionUserInfo } from '@misub/core/types.js';
 import { parseNodeList } from '@misub/core/node/node-parser.js';
-import { NODE_PROTOCOL_GLOBAL_REGEX } from '@misub/core/protocols/constants.js';
+import { NODE_PROTOCOL_REGEX } from '@misub/core/protocols/constants.js';
 import { tryDecodeBase64Utf8 } from '@misub/core/utils/base64.js';
 import { getProcessedUserAgent } from '@misub/core/utils/format-utils.js';
+import {
+  buildSubscriptionRequestHeaders,
+  sanitizeCustomHeaders,
+  sanitizeCustomUserAgent,
+} from '@misub/core/utils/custom-headers.js';
 import { filterAutoUpdateSubscriptions } from '@misub/core/domain/auto-update.js';
+import { isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 import type { BatchItemUpdate, Env, StorageAdapter } from '../../types.js';
 import { StorageFactory } from '../../storage-adapter.js';
 import { createRepositories } from '../../repositories/index.js';
@@ -24,6 +30,7 @@ import { assertPublicNetworkUrl } from '../security-utils.js';
 import { createConcurrencyLimiter } from '../../services/fetch-utils.js';
 import { buildFetchProxyUrl } from '../../utils/fetch-proxy-utils.js';
 import { isSuspiciousNodeCountDrop } from '../../services/node-cache-service.js';
+import { isRealProxyNode, parseSubscriptionUserInfoHeader } from '../../services/subscription/airport-metadata.js';
 
 const NODE_COUNT_TIMEOUT_MS = 15000;
 const BATCH_UPDATE_CONCURRENCY = 4;
@@ -102,16 +109,17 @@ async function resolveNodeCountFetchCfOptions(env: Env): Promise<RequestInit> {
 
 // 辅助函数：从响应头提取用户信息
 function extractUserInfo(response: Response): Record<string, string | number> | null {
-  const userInfoHeader = response?.headers?.get('subscription-userinfo');
-  if (userInfoHeader) {
-    const info: Record<string, string | number> = {};
-    userInfoHeader.split(';').forEach((part) => {
-      const [key, value] = part.trim().split('=');
-      if (key && value) info[key] = /^\d+$/.test(value) ? Number(value) : value;
-    });
-    return info;
-  }
-  return null;
+  return (parseSubscriptionUserInfoHeader(response?.headers?.get('subscription-userinfo')) || null) as Record<
+    string,
+    string | number
+  > | null;
+}
+
+function countFallbackRealProxyLines(rawText: string): number {
+  return String(rawText || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => NODE_PROTOCOL_REGEX.test(line) && isRealProxyNode(line)).length;
 }
 
 function decodeBase64SubscriptionText(text: string): string {
@@ -220,7 +228,8 @@ export async function handleNodeCountRequest(request: Request, env: Env): Promis
     let fetchError: ErrorWithStatus | null = null;
 
     let requestUrl = subUrl;
-    const requestedUserAgent = typeof customUserAgent === 'string' ? customUserAgent.trim() : '';
+    const customHeaders = sanitizeCustomHeaders(body.customHeaders);
+    const requestedUserAgent = sanitizeCustomUserAgent(customUserAgent);
     const processedUserAgent = requestedUserAgent || getProcessedUserAgent('v2rayN/7.23', subUrl);
     try {
       assertPublicNetworkUrl(subUrl);
@@ -234,11 +243,11 @@ export async function handleNodeCountRequest(request: Request, env: Env): Promis
 
     try {
       const fetchOptions: RequestInit = {
-        headers: { 'User-Agent': processedUserAgent },
+        headers: buildSubscriptionRequestHeaders(processedUserAgent, customHeaders),
         redirect: 'follow',
       };
       const trafficFetchOptions: RequestInit = {
-        headers: { 'User-Agent': 'clash-verge/v2.4.3' },
+        headers: buildSubscriptionRequestHeaders('clash-verge/v2.4.3', customHeaders),
         redirect: 'follow',
       };
 
@@ -301,8 +310,9 @@ export async function handleNodeCountRequest(request: Request, env: Env): Promis
             throw bodyError;
           }
 
-          // 使用 parseNodeList 函数，与预览功能完全一致
+          // 使用 parseNodeList 函数，与预览功能完全一致，并剔除 127.0.0.1 等系统伪节点
           const parsedNodes = parseNodeList(text, { plusAsSpace: Boolean(plusAsSpace) });
+          const realNodes = parsedNodes.filter((node) => isRealProxyNode(node.url));
 
           // [回退2] 如果响应头中也没有流量信息，尝试从 body 伪节点中解析
           // 这在使用 FetchProxy（如 Vercel）时非常重要，因为代理会丢弃上游响应头
@@ -314,8 +324,8 @@ export async function handleNodeCountRequest(request: Request, env: Env): Promis
             }
           }
 
-          if (parsedNodes.length > 0) {
-            result.count = parsedNodes.length;
+          if (realNodes.length > 0) {
+            result.count = realNodes.length;
             nodeCountRequestSucceeded = true;
           } else {
             fetchError = fetchError || new Error('No valid nodes returned from subscription');
@@ -329,22 +339,22 @@ export async function handleNodeCountRequest(request: Request, env: Env): Promis
               `[NodeHandler] Skipping node count fallback because upstream returned an error body: ${toHttpError(e).message}`,
             );
           } else {
-            // 解析失败，尝试简单统计
+            // 解析失败，尝试简单统计并过滤本地伪节点
             console.error('Node count parse error:', e);
 
             try {
               const processedText = tryDecodeBase64Utf8(text);
-              const lineMatches = processedText.match(NODE_PROTOCOL_GLOBAL_REGEX);
-              if (lineMatches) {
-                result.count = lineMatches.length;
+              const fallbackCount = countFallbackRealProxyLines(processedText);
+              if (fallbackCount > 0) {
+                result.count = fallbackCount;
                 nodeCountRequestSucceeded = true;
               }
             } catch (error: unknown) {
               // 最后降级到原始文本统计
               console.debug('[NodeHandler] Failed to decode node count response, falling back to raw text:', error);
-              const lineMatches = text.match(NODE_PROTOCOL_GLOBAL_REGEX);
-              if (lineMatches) {
-                result.count = lineMatches.length;
+              const fallbackCount = countFallbackRealProxyLines(text);
+              if (fallbackCount > 0) {
+                result.count = fallbackCount;
                 nodeCountRequestSucceeded = true;
               }
             }
@@ -514,7 +524,7 @@ export async function handleBatchUpdateNodesRequest(request: Request, env: Env):
     // 过滤出要更新的订阅（排除已停用及关闭自动刷新的订阅）
     const candidateSubscriptions = subscriptionIds
       .map((id) => (typeof id === 'string' ? subscriptionMap.get(id) : undefined))
-      .filter((sub): sub is SubscriptionItem => Boolean(sub && sub.enabled && sub.url && sub.url.startsWith('http')));
+      .filter((sub): sub is SubscriptionItem => Boolean(sub && sub.enabled && isRemoteSubscriptionItem(sub)));
 
     if (candidateSubscriptions.length === 0) {
       return createJsonResponse(
@@ -552,9 +562,11 @@ export async function handleBatchUpdateNodesRequest(request: Request, env: Env):
       limiter(async () => {
         try {
           assertPublicNetworkUrl(subscription.url);
-          const effectiveUserAgent =
-            (typeof subscription.customUserAgent === 'string' && subscription.customUserAgent.trim()) ||
-            getProcessedUserAgent(userAgent, subscription.url);
+          const customUa =
+            typeof subscription.customUserAgent === 'string'
+              ? sanitizeCustomUserAgent(subscription.customUserAgent)
+              : '';
+          const effectiveUserAgent = customUa || getProcessedUserAgent(userAgent, subscription.url);
           let requestUrl = subscription.url;
           if (
             subscription.fetchProxy &&
@@ -568,7 +580,7 @@ export async function handleBatchUpdateNodesRequest(request: Request, env: Env):
           const response = await createTimeoutFetch(
             requestUrl,
             {
-              headers: { 'User-Agent': effectiveUserAgent },
+              headers: buildSubscriptionRequestHeaders(effectiveUserAgent, subscription.customHeaders),
               redirect: 'follow',
               ...fetchCfOptions,
             },
@@ -591,24 +603,28 @@ export async function handleBatchUpdateNodesRequest(request: Request, env: Env):
             userInfo = extractUserInfoFromBody(decodeBase64SubscriptionText(text));
           }
 
-          // 使用与预览功能相同的解码和节点统计逻辑
+          // 使用与预览功能相同的解码和真实节点过滤逻辑，避免 0 节点/仅伪节点响应覆写保护性缓存
           let nodeCount = 0;
           try {
             // 使用 parseNodeList 函数，与预览功能完全一致
             const parsedNodes = parseNodeList(text, {
               plusAsSpace: Boolean(subscription.plusAsSpace),
             });
-            nodeCount = parsedNodes.length;
+            nodeCount = parsedNodes.filter((node) => isRealProxyNode(node.url)).length;
           } catch (e: unknown) {
-            // 解码失败，尝试简单统计
+            // 解码失败，尝试简单统计并过滤伪节点
             console.error('Batch update decode error:', e);
             try {
               const processedText = decodeBase64SubscriptionText(text);
-              nodeCount = (processedText.match(NODE_PROTOCOL_GLOBAL_REGEX) || []).length;
+              nodeCount = countFallbackRealProxyLines(processedText);
             } catch {
               // 如果都失败，使用原始文本进行统计
-              nodeCount = (text.match(NODE_PROTOCOL_GLOBAL_REGEX) || []).length;
+              nodeCount = countFallbackRealProxyLines(text);
             }
+          }
+
+          if (nodeCount <= 0) {
+            throw new Error('No valid nodes returned from subscription');
           }
 
           return {

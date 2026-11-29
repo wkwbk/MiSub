@@ -1,5 +1,6 @@
 import { ref } from 'vue';
 import {
+  isExplicitManualHttpProxyUrl,
   isValidHttpUrlString,
   isValidManualNodeUrl,
   isValidRemoteSubscriptionUrl,
@@ -18,6 +19,7 @@ import {
   reconcileImportedManualNodes,
   type IncomingManualNodeEntry,
 } from '@/composables/manual-nodes/node-identity.js';
+import { appendResourcesToProfiles } from '@/utils/profile-assignment.js';
 import { t } from '@/i18n/index.js';
 
 export interface UseBulkImportLogicOptions {
@@ -36,9 +38,17 @@ function isBatchOutcomeOk(result: unknown): boolean {
 
 export function needsServerParsing(text: string): boolean {
   if (/^v2rayn:\/\//im.test(text)) return true;
-  if (/^\s*proxies\s*:/im.test(text)) return true;
+  if (/^\s*(?:proxies|proxy-providers)\s*:/im.test(text)) return true;
   const trimmed = text.trim();
-  if (trimmed.startsWith('{') && (/"outbounds"\s*:/.test(trimmed) || /"nodes"\s*:/.test(trimmed))) return true;
+  if (
+    trimmed.startsWith('{') &&
+    (/"outbounds"\s*:/.test(trimmed) ||
+      /"nodes"\s*:/.test(trimmed) ||
+      /"proxies"\s*:/.test(trimmed) ||
+      /"proxy-providers"\s*:/.test(trimmed))
+  ) {
+    return true;
+  }
   if (trimmed.startsWith('[') && /"url"\s*:/.test(trimmed)) return true;
   return false;
 }
@@ -71,7 +81,11 @@ export function useBulkImportLogic({
     }
   };
 
-  const handleBulkImport = async (importText: string, tagsInput: string | string[] = []): Promise<boolean> => {
+  const handleBulkImport = async (
+    importText: string,
+    tagsInput: string | string[] = [],
+    options: { preferHttpProxyNodes?: boolean; targetProfileIds?: string[] } = {},
+  ): Promise<boolean> => {
     if (!importText || isImporting.value) return false;
     isImporting.value = true;
     try {
@@ -144,7 +158,10 @@ export function useBulkImportLogic({
           normalizedTags,
         );
 
-        if (isValidRemoteSubscriptionUrl(line)) {
+        const shouldTreatAsManualHttpProxy =
+          Boolean(options.preferHttpProxyNodes) && /^https?:\/\//i.test(line) && isExplicitManualHttpProxyUrl(line);
+
+        if (!shouldTreatAsManualHttpProxy && isValidRemoteSubscriptionUrl(line)) {
           if (!existingSubUrls.has(line)) {
             validSubs.push({ ...baseItem, id: generateSubscriptionId() });
             existingSubUrls.add(line);
@@ -154,11 +171,14 @@ export function useBulkImportLogic({
         } else if (!/^v2rayn:\/\//i.test(line) && isValidManualNodeUrl(line)) {
           const explicit = hasExplicitNodeName(line);
           const explicitName = explicit ? extractNodeName(line) : undefined;
+          const nodeItem = /^https?:\/\//i.test(line)
+            ? { ...baseItem, isManualNode: true, id: generateNodeId() }
+            : { ...baseItem, id: generateNodeId() };
           candidateNodeEntries.push({
             url: line,
             name: explicitName,
             hasExplicitName: explicit,
-            item: { ...baseItem, id: generateNodeId() },
+            item: nodeItem,
           });
         }
       });
@@ -170,6 +190,9 @@ export function useBulkImportLogic({
       } = reconcileImportedManualNodes(existingManualNodes, candidateNodeEntries);
       const duplicateCount = subDuplicateCount + nodeDuplicateCount;
 
+      const targetProfileIds = Array.isArray(options.targetProfileIds)
+        ? options.targetProfileIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
+        : [];
       const messageParts: string[] = [];
       let hasFailure = false;
 
@@ -177,6 +200,25 @@ export function useBulkImportLogic({
         const nodesOutcome = await addNodesFromBulk(validNodes, normalizedTags);
         if (isBatchOutcomeOk(nodesOutcome)) {
           messageParts.push(t('bulkImport.importedNodes', { count: validNodes.length }));
+          if (targetProfileIds.length > 0) {
+            const createdNodes =
+              nodesOutcome &&
+              typeof nodesOutcome === 'object' &&
+              'data' in nodesOutcome &&
+              Array.isArray((nodesOutcome as { data?: unknown }).data)
+                ? (nodesOutcome as { data: StoreMisubItem[] }).data
+                : validNodes;
+            const createdNodeIds = createdNodes.map((n) => n?.id).filter((id): id is string => Boolean(id));
+            const assignRes = await appendResourcesToProfiles(
+              dataStore,
+              targetProfileIds,
+              'manualNodes',
+              createdNodeIds,
+            );
+            if (assignRes.failedCount > 0) {
+              hasFailure = true;
+            }
+          }
         } else {
           hasFailure = true;
         }
@@ -198,6 +240,25 @@ export function useBulkImportLogic({
         const subsOutcome = await addSubscriptionsFromBulk(validSubs);
         if (isBatchOutcomeOk(subsOutcome)) {
           messageParts.unshift(t('bulkImport.importedSubscriptions', { count: validSubs.length }));
+          if (targetProfileIds.length > 0) {
+            const createdSubs =
+              subsOutcome &&
+              typeof subsOutcome === 'object' &&
+              'data' in subsOutcome &&
+              Array.isArray((subsOutcome as { data?: unknown }).data)
+                ? (subsOutcome as { data: StoreMisubItem[] }).data
+                : validSubs;
+            const createdSubIds = createdSubs.map((s) => s?.id).filter((id): id is string => Boolean(id));
+            const assignRes = await appendResourcesToProfiles(
+              dataStore,
+              targetProfileIds,
+              'subscriptions',
+              createdSubIds,
+            );
+            if (assignRes.failedCount > 0) {
+              hasFailure = true;
+            }
+          }
         } else {
           hasFailure = true;
         }

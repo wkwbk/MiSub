@@ -174,6 +174,10 @@ export function determineTargetFormat(userAgent: string, searchParams: URLSearch
     ['月兔', 'clash'],
     ['sing-box', 'singbox'],
     ['singbox', 'singbox'],
+    ['sfa/', 'singbox'],
+    ['sfi/', 'singbox'],
+    ['sfm/', 'singbox'],
+    ['sft/', 'singbox'],
     // Shadowrocket / 小火箭 prefers raw base64 subscription content for adaptive links.
     ['shadowrocket', 'base64'],
     ['v2rayn', 'base64'],
@@ -220,4 +224,61 @@ export function isMetaCore(userAgent: string, searchParams?: URLSearchParams): b
   const isModernClash = ua.includes('clash') && !ua.includes('clash-for-windows') && !ua.includes('clash.for.windows');
 
   return isMetaKeyword || isModernClash;
+}
+
+export interface SingboxClientVersion {
+  major: number;
+  minor: number;
+}
+
+/**
+ * 从查询参数 (?sbver=1.14) 或 User-Agent (SFA/1.14.6 ... sing-box 1.14.6) 提取 sing-box 内核版本
+ */
+export function parseSingboxClientVersion(
+  userAgent = '',
+  searchParams?: URLSearchParams,
+): SingboxClientVersion | null {
+  const explicitVer = searchParams?.get('sbver') || searchParams?.get('singbox_version') || '';
+  if (explicitVer) {
+    const queryMatch = explicitVer.trim().match(/^v?(\d+)\.(\d+)/i);
+    if (queryMatch) {
+      return {
+        major: Number.parseInt(queryMatch[1], 10),
+        minor: Number.parseInt(queryMatch[2], 10),
+      };
+    }
+  }
+
+  const ua = String(userAgent || '');
+  if (!ua) return null;
+
+  const singboxMatch = ua.match(/(?:sing-box|sfra)[/\s]+v?(\d+)\.(\d+)/i);
+  if (singboxMatch) {
+    return {
+      major: Number.parseInt(singboxMatch[1], 10),
+      minor: Number.parseInt(singboxMatch[2], 10),
+    };
+  }
+
+  const clientMatch = ua.match(/(?:^|[\s(;])(?:sfa|sfi|sfm|sft)[/\s]+v?(\d+)\.(\d+)/i);
+  if (clientMatch) {
+    return {
+      major: Number.parseInt(clientMatch[1], 10),
+      minor: Number.parseInt(clientMatch[2], 10),
+    };
+  }
+
+  return null;
+}
+
+export function isSingbox114OrLater(userAgent = '', searchParams?: URLSearchParams): boolean {
+  const ver = parseSingboxClientVersion(userAgent, searchParams);
+  if (!ver) return false;
+  return ver.major > 1 || (ver.major === 1 && ver.minor >= 14);
+}
+
+export function isSingboxBefore114(userAgent = '', searchParams?: URLSearchParams): boolean {
+  const ver = parseSingboxClientVersion(userAgent, searchParams);
+  if (!ver) return false;
+  return ver.major < 1 || (ver.major === 1 && ver.minor < 14);
 }

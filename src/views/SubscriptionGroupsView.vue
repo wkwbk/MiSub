@@ -2,7 +2,9 @@
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { Ref } from 'vue';
 import type { SubscriptionItem } from '@misub/core/types.js';
+import { inferAirportRootDomain } from '@misub/core/domain/airport-domain.js';
 import { useRoute, useRouter } from 'vue-router';
+import { rememberDomainName } from '@/utils/domain-name-memory.js';
 import { useDataStore } from '@/stores/useDataStore.js';
 import { useSubscriptions } from '@/composables/useSubscriptions.js';
 import { useSortingMode } from '@/composables/useSortingMode.js';
@@ -58,6 +60,7 @@ const {
   deleteSubscription,
   deleteAllSubscriptions,
   batchUpdateSubscriptionTags,
+  batchRenameSubscriptions,
   batchDeleteSubscriptions,
   addSubscriptionsFromBulk,
   handleUpdateNodeCount,
@@ -159,6 +162,8 @@ const handleApplyDetectedName = async (subscriptionId: string | undefined, name:
   if (!targetSub) return;
   const res = await dataStore.patchSubscription(subscriptionId, { name: target });
   if (res.ok) {
+    const domain = inferAirportRootDomain(targetSub.url);
+    if (domain) rememberDomainName(domain, target);
     showToast(t('subscriptions.nameApplied', { name: target }), 'success');
   }
 };
@@ -280,6 +285,7 @@ const visibleSubscriptions = computed(() =>
       @delete-all="showDeleteSubsModal = true"
       @update-search="subscriptionSearchQuery = $event"
       @open-batch-tag-modal="handleOpenBatchTagModal"
+      @batch-rename-subscriptions="batchRenameSubscriptions"
       @batch-delete-subscriptions="handleBatchDeleteRequest"
     />
 

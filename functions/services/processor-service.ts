@@ -44,6 +44,8 @@ export interface ProcessNodesParams {
 }
 
 export interface RenderOutputBuiltinOptions {
+  userAgent?: string;
+  searchParams?: URLSearchParams;
   hiddifyCompatible?: boolean;
   injectSmartGroups?: boolean;
   enableRelay?: boolean;
@@ -302,6 +304,8 @@ export class ProcessorService {
           nodeList: combinedNodeList,
           fileName: subName,
           targetFormat,
+          userAgent: builtinOptions.userAgent,
+          searchParams: builtinOptions.searchParams,
           injectSmartGroups: builtinOptions.injectSmartGroups ?? !isCustomOrRemoteTemplate,
           interval:
             builtinOptions.interval ||

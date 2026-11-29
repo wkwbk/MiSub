@@ -54,7 +54,8 @@ export function parseVlessUrlToNodeIR(url: string): NodeIR | null {
     const params = parseQueryParams(url);
     const name = extractName(url) || `VLESS-${server}`;
 
-    const rawNetwork = (params.get('type') || 'tcp').toLowerCase();
+    const rawType = (params.get('type') || 'tcp').toLowerCase();
+    const rawNetwork = rawType === 'splithttp' ? 'xhttp' : rawType;
     const transport: NodeIRTransport = { type: rawNetwork as NodeIRTransportType };
 
     if (rawNetwork === 'ws') {
@@ -120,8 +121,10 @@ export function parseVlessUrlToNodeIR(url: string): NodeIR | null {
     } else if (rawNetwork === 'grpc') {
       const serviceName = params.get('serviceName');
       const mode = params.get('mode');
+      const authority = params.get('authority');
       if (serviceName) transport.serviceName = serviceName;
       if (mode) transport.mode = mode;
+      if (authority) (transport as Record<string, unknown>).authority = authority;
     } else if (rawNetwork === 'httpupgrade') {
       const path = params.get('path');
       const host = params.get('host');
@@ -153,6 +156,8 @@ export function parseVlessUrlToNodeIR(url: string): NodeIR | null {
 
     const flowParam = params.get('flow');
     const dpParam = params.get('dp');
+    const encryptionParam = (params.get('encryption') || '').trim();
+    const hasEncryption = Boolean(encryptionParam && encryptionParam.toLowerCase() !== 'none');
 
     return {
       name,
@@ -163,6 +168,7 @@ export function parseVlessUrlToNodeIR(url: string): NodeIR | null {
       auth: {
         uuid,
         ...(flowParam ? { flow: flowParam } : {}),
+        ...(hasEncryption ? { encryption: encryptionParam } : {}),
       },
       transport,
       tls,
@@ -203,7 +209,8 @@ export function parseTrojanUrlToNodeIR(url: string): NodeIR | null {
     const params = parseQueryParams(url);
     const name = extractName(url) || `Trojan-${server}`;
 
-    const rawNetwork = (params.get('type') || 'tcp').toLowerCase();
+    const rawType = (params.get('type') || 'tcp').toLowerCase();
+    const rawNetwork = rawType === 'splithttp' ? 'xhttp' : rawType;
     const transport: NodeIRTransport = { type: rawNetwork as NodeIRTransportType };
     if (rawNetwork === 'ws') {
       const path = params.get('path');

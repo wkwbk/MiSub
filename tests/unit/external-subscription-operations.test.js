@@ -182,4 +182,70 @@ describe('external subscription batch/validate/refresh operations', () => {
       }),
     ]);
   });
+
+  it('forwards and persists customHeaders and preserves cached nodeCount on failure when enableNodeCache is true', async () => {
+    const fetchSpy = vi.fn(async (request) => {
+      if (String(request.url).includes('sub-cached')) {
+        return new Response('Upstream Down', { status: 503, statusText: 'Service Unavailable' });
+      }
+      return new Response(
+        `proxies:\n  - name: HK 01\n    type: trojan\n    server: hk.example.com\n    port: 443\n    password: pass\n`,
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const env = createEnv({
+      subscriptions: [
+        {
+          id: 'sub-cached',
+          name: 'Cached Airport',
+          url: 'https://example.com/sub-cached',
+          enabled: true,
+          enableNodeCache: true,
+          nodeCount: 42,
+          userInfo: { upload: 5, download: 6, total: 100 },
+        },
+      ],
+    });
+
+    const createRes = await handleApiRequest(
+      createRequest('/subscriptions', {
+        method: 'POST',
+        body: {
+          name: 'Custom Header Sub',
+          url: 'https://example.com/sub-headers',
+          userAgent: 'MiSub-Ext/2.0',
+          customHeaders: { 'X-HWID': 'ext-hwid-9', Host: 'blocked.example.com' },
+        },
+      }),
+      env,
+    );
+    expect(createRes.status).toBe(201);
+    const createdBody = await createRes.json();
+    expect(createdBody.data.customHeaders).toEqual({ 'X-HWID': 'ext-hwid-9' });
+
+    const createdId = createdBody.data.id;
+    const refreshNewRes = await handleApiRequest(
+      createRequest(`/subscriptions/${createdId}/refresh`, { method: 'POST', body: {} }),
+      env,
+    );
+    expect(refreshNewRes.status).toBe(200);
+    const headerSubCalls = fetchSpy.mock.calls
+      .filter(([req]) => req.url.includes('sub-headers'))
+      .map(([req]) => req);
+    expect(headerSubCalls.length).toBeGreaterThanOrEqual(2);
+    expect(headerSubCalls.every((req) => req.headers.get('x-hwid') === 'ext-hwid-9')).toBe(true);
+    expect(headerSubCalls.some((req) => req.headers.get('user-agent') === 'MiSub-Ext/2.0')).toBe(true);
+
+    const cachedRefreshRes = await handleApiRequest(
+      createRequest('/subscriptions/sub-cached/refresh', { method: 'POST', body: {} }),
+      env,
+    );
+    expect(cachedRefreshRes.status).toBe(200);
+    const cachedRefreshBody = await cachedRefreshRes.json();
+    expect(cachedRefreshBody.data.success).toBe(false);
+    expect(cachedRefreshBody.data.nodeCount).toBe(42);
+    expect(cachedRefreshBody.data.userInfo).toEqual({ upload: 5, download: 6, total: 100 });
+  });
 });

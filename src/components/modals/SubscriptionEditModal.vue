@@ -12,6 +12,7 @@ import type { RecordConflictBannerModel } from '@/stores/useDataStore.js';
 import EditForm from '@/components/modals/SubscriptionEditModal/EditForm.vue';
 import RuleSection from '@/components/modals/SubscriptionEditModal/RuleSection.vue';
 import AdvancedOptions from '@/components/modals/SubscriptionEditModal/AdvancedOptions.vue';
+import ProfileAssignSelector from '@/components/shared/ProfileAssignSelector.vue';
 
 interface RuleTagOption {
   label: string;
@@ -464,6 +465,14 @@ const switchToVisual = () => {
           @reload="emit('reload-conflict')"
         />
         <EditForm v-model:editing-subscription="editingSubscriptionModel" />
+
+        <ProfileAssignSelector
+          v-if="isNew"
+          :hint="t('subscriptions.assignProfilesHint')"
+          :label="t('subscriptions.assignProfilesLabel')"
+          :model-value="editingSubscriptionModel.targetProfileIds"
+          @update:model-value="updateEditingSubscription({ targetProfileIds: $event })"
+        />
 
         <RuleSection
           v-model:editing-subscription="editingSubscriptionModel"

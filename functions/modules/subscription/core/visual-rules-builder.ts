@@ -9,6 +9,7 @@ import {
   VISUAL_RULE_MAP,
   VISUAL_RULE_PRESETS,
 } from '@misub/core/domain/visual-rules-catalog.js';
+import { isVirtualInfoNode } from '@misub/core/ir';
 import {
   ACL4SSR_BASE,
   buildMetaMrsProvider,
@@ -63,8 +64,17 @@ export interface VisualRulesAndProvidersResult {
 }
 
 const CLASH_PROTECTED_KEYS = new Set(['proxies', 'proxy-groups', 'rules', 'rule-providers']);
-const SINGBOX_PROTECTED_KEYS = new Set(['outbounds']);
+const SINGBOX_PROTECTED_KEYS = new Set(['outbounds', 'endpoints']);
 const SURGE_PROTECTED_SECTIONS = new Set(['proxy', 'proxy group', 'rule']);
+const INFO_NODE_NAME_PATTERN =
+  /(?:剩余流量|流量剩余|套餐到期|到期时间|过期时间|下次重置|距离重置|流量重置|官网地址|最新域名|最新官网|您的订阅已到期)/i;
+
+export function isInfoOnlyProxyNode(node: RegionGroupNode | Record<string, unknown> | null | undefined): boolean {
+  if (!node || typeof node !== 'object') return false;
+  if (isVirtualInfoNode(node)) return true;
+  const label = String((node as RegionGroupNode).tag || (node as RegionGroupNode).name || '').trim();
+  return Boolean(label && INFO_NODE_NAME_PATTERN.test(label));
+}
 
 function resolveAcl4ssrUrl(relativePath: string | undefined, options: PinRemoteRuleUrlOptions = {}): string {
   if (!relativePath) return '';
@@ -83,7 +93,9 @@ export function buildVisualPolicyGroups(
   const isRelay = Boolean(options.enableRelay);
   const cvr = normalizeCustomVisualRules(options.customVisualRules, { smartPreset });
   const proxyNames = proxies.map((p) => p.tag || p.name);
+  const routableProxyNames = proxies.filter((p) => !isInfoOnlyProxyNode(p)).map((p) => p.tag || p.name);
   const nodeCandidates = proxyNames.length > 0 ? proxyNames : ['DIRECT'];
+  const autoNodeCandidates = routableProxyNames.length > 0 ? routableProxyNames : nodeCandidates;
 
   const { regionSelectGroups, regionSupportGroups, regionNames } = cvr.groupByCountry
     ? buildRegionPolicyGroups(proxies, { ...options, includeAutoSelect: cvr.includeAutoSelect })
@@ -97,7 +109,7 @@ export function buildVisualPolicyGroups(
     {
       name: DNS_PROXY_GROUP,
       type: 'url-test',
-      proxies: proxyNames.length > 0 ? proxyNames : ['REJECT'],
+      proxies: routableProxyNames.length > 0 ? routableProxyNames : proxyNames.length > 0 ? proxyNames : ['REJECT'],
       hidden: true,
       options: { url: 'http://www.gstatic.com/generate_204', interval: 300, tolerance: 50 },
     },
@@ -155,9 +167,9 @@ export function buildVisualPolicyGroups(
   }
 
   if (cvr.includeAutoSelect) {
-    groups.push({ name: AUTO_SELECT_GROUP, type: 'url-test', proxies: nodeCandidates });
+    groups.push({ name: AUTO_SELECT_GROUP, type: 'url-test', proxies: autoNodeCandidates });
   }
-  groups.push({ name: FALLBACK_GROUP, type: 'fallback', proxies: nodeCandidates });
+  groups.push({ name: FALLBACK_GROUP, type: 'fallback', proxies: autoNodeCandidates });
   groups.push({ name: MANUAL_SELECT_GROUP, type: 'select', proxies: nodeCandidates });
   groups.push(...regionSelectGroups);
 
@@ -243,7 +255,6 @@ export function buildVisualRulesAndProviders(
         format: 'binary',
         url: pinRemoteRuleUrl(`${SING_GEOSITE_BASE}/geosite-${tagName}.srs`, options),
         update_interval: '24h',
-        download_detour: DNS_PROXY_GROUP,
       });
     }
     return tag;
@@ -258,7 +269,6 @@ export function buildVisualRulesAndProviders(
         format: 'binary',
         url: resolveSingboxGeoipRuleSetUrl(tagName, options),
         update_interval: '24h',
-        download_detour: DNS_PROXY_GROUP,
       });
     }
     return tag;
@@ -456,7 +466,9 @@ export function applyClashBaseConfigOverride<T extends Record<string, unknown>>(
   }
 }
 
-export function applySingboxBaseConfigOverride<T extends { route?: Record<string, unknown>; [key: string]: unknown }>(
+export function applySingboxBaseConfigOverride<
+  T extends { route?: Record<string, unknown>; experimental?: Record<string, unknown>; [key: string]: unknown },
+>(
   generatedConfig: T,
   rawJson: string | null | undefined,
 ): T {
@@ -479,6 +491,15 @@ export function applySingboxBaseConfigOverride<T extends { route?: Record<string
             ? (generatedConfig.route as Record<string, unknown>)
             : undefined;
         merged.route = { ...baseRoute, ...safeRouteFields };
+      } else if (key === 'experimental' && value && typeof value === 'object' && !Array.isArray(value)) {
+        const expObj = value as Record<string, unknown>;
+        const baseExp =
+          generatedConfig.experimental &&
+          typeof generatedConfig.experimental === 'object' &&
+          !Array.isArray(generatedConfig.experimental)
+            ? (generatedConfig.experimental as Record<string, unknown>)
+            : undefined;
+        merged.experimental = { ...baseExp, ...expObj };
       } else {
         merged[key] = value;
       }

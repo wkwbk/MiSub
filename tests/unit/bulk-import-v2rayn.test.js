@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { useDataStore } from '@/stores/useDataStore.js';
-import { useBulkImportLogic } from '@/composables/useBulkImportLogic.js';
+import { useBulkImportLogic, needsServerParsing } from '@/composables/useBulkImportLogic.js';
 
 const { post } = vi.hoisted(() => ({ post: vi.fn() }));
 
@@ -69,6 +69,25 @@ describe('批量导入：v2rayn:// 需要走后端解析', () => {
     });
 
     await bulkImport.handleBulkImport('proxies:\n  - name: hy2\n    type: hysteria2', '');
+
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(addedNodes[0].url).toBe(CONVERTED_URI);
+  });
+
+  it('Mihomo proxy-providers (YAML/JSON) 与 JSON proxies 触发服务端解析', async () => {
+    expect(needsServerParsing('proxy-providers:\n  p1:\n    type: inline\n    payload: []')).toBe(true);
+    expect(needsServerParsing('{"proxy-providers":{"p1":{"type":"inline","payload":[]}}}')).toBe(true);
+    expect(needsServerParsing('{"proxies":[]}')).toBe(true);
+
+    post.mockResolvedValue({
+      success: true,
+      data: { nodes: [{ name: 'inline-hy2', url: CONVERTED_URI, protocol: 'hysteria2' }] },
+    });
+
+    await bulkImport.handleBulkImport(
+      'proxy-providers:\n  p1:\n    type: inline\n    payload:\n      - name: inline-hy2\n        type: hysteria2',
+      '',
+    );
 
     expect(post).toHaveBeenCalledTimes(1);
     expect(addedNodes[0].url).toBe(CONVERTED_URI);

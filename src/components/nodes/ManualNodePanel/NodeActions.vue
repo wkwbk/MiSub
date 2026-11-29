@@ -146,7 +146,11 @@ const {
         </button>
         <button
           :disabled="isPingingAll"
-          :title="pingMode === 'tcping' ? t('manualNodes.pingModeTcping') : t('manualNodes.pingModeLocal')"
+          :title="
+            t('manualNodes.pingModeTooltip', {
+              mode: pingMode === 'tcping' ? t('manualNodes.pingModeTcping') : t('manualNodes.pingModeLocal'),
+            })
+          "
           class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent shadow-none"
           type="button"
           @click="emit('ping-all')"
@@ -162,7 +166,7 @@ const {
           <Plus class="h-3.5 w-3.5 shrink-0" stroke-width="2" />
           {{ t('actions.add') }}
         </button>
-        <MoreActionsMenu menu-width-class="w-44">
+        <MoreActionsMenu menu-width-class="w-48">
           <template #menu="{ close }">
             <button
               :class="isSelectionMode ? 'text-fg font-semibold' : ''"
@@ -174,7 +178,6 @@ const {
             >
               {{ isSelectionMode ? t('actions.exitBatch') : t('actions.bulkActions') }}
             </button>
-            <div class="my-1 border-t border-line"></div>
             <button
               class="w-full text-left px-3 py-2 rounded text-xs text-fg-muted hover:bg-hover hover:text-fg transition-colors"
               @click="
@@ -195,6 +198,7 @@ const {
             >
               {{ t('actions.exportNodes') }}
             </button>
+            <div class="my-1 border-t border-line"></div>
             <button
               :disabled="manualNodesCount === 0"
               class="w-full text-left px-3 py-2 rounded text-xs text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
@@ -220,21 +224,21 @@ const {
             <button
               class="w-full text-left px-3 py-2 rounded text-xs text-fg-muted hover:bg-hover hover:text-fg transition-colors"
               @click="
+                emit('deduplicate');
+                close();
+              "
+            >
+              {{ t('actions.deduplicate') }}
+            </button>
+            <div class="my-1 border-t border-line"></div>
+            <button
+              class="w-full text-left px-3 py-2 rounded text-xs text-fg-muted hover:bg-hover hover:text-fg transition-colors"
+              @click="
                 emit('auto-sort');
                 close();
               "
             >
               {{ t('actions.autoSort') }}
-            </button>
-            <button
-              class="w-full whitespace-nowrap text-left px-3 py-2 rounded text-xs text-fg-muted hover:bg-hover hover:text-fg transition-colors"
-              :title="t('manualNodes.pingModeSwitchHint')"
-              @click="
-                emit('update:pingMode', pingMode === 'tcping' ? 'local' : 'tcping');
-                close();
-              "
-            >
-              {{ pingMode === 'tcping' ? t('manualNodes.pingModeTcping') : t('manualNodes.pingModeLocal') }}
             </button>
             <button
               class="w-full text-left px-3 py-2 rounded text-xs text-fg-muted hover:bg-hover hover:text-fg transition-colors"
@@ -246,15 +250,6 @@ const {
               {{ t('actions.sortByLatency') }}
             </button>
             <button
-              class="w-full text-left px-3 py-2 rounded text-xs text-fg-muted hover:bg-hover hover:text-fg transition-colors"
-              @click="
-                emit('deduplicate');
-                close();
-              "
-            >
-              {{ t('actions.deduplicate') }}
-            </button>
-            <button
               class="w-full text-left px-3 py-2 rounded text-xs transition-colors text-fg-muted hover:bg-hover hover:text-fg"
               @click="
                 emit('toggle-sort');
@@ -263,6 +258,46 @@ const {
             >
               {{ isSorting ? t('actions.finishSort') : t('actions.manualSort') }}
             </button>
+            <div class="my-1 border-t border-line"></div>
+            <div class="px-2 py-1.5" data-testid="ping-mode-selector">
+              <div class="mb-1.5 px-1 text-[11px] font-medium text-fg-muted/80">
+                {{ t('manualNodes.pingModeLabel') }}
+              </div>
+              <div
+                :aria-label="t('manualNodes.pingModeLabel')"
+                class="grid grid-cols-2 rounded-md border border-line overflow-hidden divide-x divide-line"
+                role="group"
+              >
+                <button
+                  :aria-pressed="pingMode !== 'tcping'"
+                  :class="
+                    pingMode !== 'tcping'
+                      ? 'bg-active text-fg font-semibold'
+                      : 'bg-transparent text-fg-muted hover:bg-hover hover:text-fg'
+                  "
+                  class="rounded-none px-2 py-1 text-[11px] whitespace-nowrap transition-colors"
+                  data-testid="ping-mode-local-btn"
+                  type="button"
+                  @click="emit('update:pingMode', 'local')"
+                >
+                  {{ t('manualNodes.pingModeLocal') }}
+                </button>
+                <button
+                  :aria-pressed="pingMode === 'tcping'"
+                  :class="
+                    pingMode === 'tcping'
+                      ? 'bg-active text-fg font-semibold'
+                      : 'bg-transparent text-fg-muted hover:bg-hover hover:text-fg'
+                  "
+                  class="rounded-none px-2 py-1 text-[11px] whitespace-nowrap transition-colors"
+                  data-testid="ping-mode-tcping-btn"
+                  type="button"
+                  @click="emit('update:pingMode', 'tcping')"
+                >
+                  {{ t('manualNodes.pingModeTcping') }}
+                </button>
+              </div>
+            </div>
             <div class="my-1 border-t border-line"></div>
             <button
               class="w-full text-left px-3 py-2 rounded text-xs text-red-400 hover:bg-red-500/15 hover:text-red-400 transition-colors"

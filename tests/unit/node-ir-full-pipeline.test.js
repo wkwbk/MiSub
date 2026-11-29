@@ -294,22 +294,28 @@ describe('NodeIR full-pipeline architecture & stress tests', () => {
       expect(dual['pre-shared-key']).toBe('pskDual');
     }
 
-    // 5-6. Sing-Box (builtin & INI template)
+    // 5-6. Sing-Box (builtin & INI template — WireGuard exported as top-level endpoints for 1.13+)
     for (const sbJson of [
       generateBuiltinSingboxConfig(wgNodes),
       renderSingboxFromIniTemplate(minimalIni, { nodeList: wgNodes }),
     ]) {
       const sb = JSON.parse(sbJson);
-      const wgs = sb.outbounds.filter((o) => o.type === 'wireguard');
+      expect(sb.outbounds.filter((o) => o.type === 'wireguard')).toEqual([]);
+      const wgs = (sb.endpoints || []).filter((e) => e.type === 'wireguard');
       expect(wgs).toHaveLength(4);
-      expect(wgs.find((o) => o.tag.includes('WG-V4')).local_address).toEqual(['172.16.0.2/32']);
-      expect(wgs.find((o) => o.tag.includes('WG-V6')).local_address).toEqual(['fd00::2/128']);
-      expect(wgs.find((o) => o.tag.includes('WG-Bare')).local_address).toEqual(['10.0.0.5/32']);
-      expect(wgs.find((o) => o.tag.includes('WG-Dual')).local_address).toEqual([
-        '172.16.0.9/24',
-        '2606:4700:110:abcd::9/128',
-      ]);
-      expect(wgs.find((o) => o.tag.includes('WG-Dual')).pre_shared_key).toBe('pskDual');
+      expect(wgs.find((e) => e.tag.includes('WG-V4')).address).toEqual(['172.16.0.2/32']);
+      expect(wgs.find((e) => e.tag.includes('WG-V6')).address).toEqual(['fd00::2/128']);
+      expect(wgs.find((e) => e.tag.includes('WG-Bare')).address).toEqual(['10.0.0.5/32']);
+      const dual = wgs.find((e) => e.tag.includes('WG-Dual'));
+      expect(dual.address).toEqual(['172.16.0.9/24', '2606:4700:110:abcd::9/128']);
+      expect(dual.peers[0]).toMatchObject({
+        address: '8.6.112.178',
+        port: 903,
+        public_key: 'pubDual',
+        pre_shared_key: 'pskDual',
+        allowed_ips: ['0.0.0.0/0', '::/0'],
+        reserved: [12, 34, 56],
+      });
     }
 
     // 7-8. Surge (builtin & INI template)
@@ -460,9 +466,10 @@ rules:
     const sbDoc = JSON.parse(generateBuiltinSingboxConfig(dirtySubscription, { smartPreset: 'full' }));
     const sbCaUnsafe = sbDoc.outbounds.find((o) => o.server === '172.64.149.88');
     expect(sbCaUnsafe.tls.utls).toBeUndefined();
-    const sbWg = sbDoc.outbounds.filter((o) => o.type === 'wireguard');
+    const sbWg = (sbDoc.endpoints || []).filter((e) => e.type === 'wireguard');
+    expect(sbDoc.outbounds.filter((o) => o.type === 'wireguard')).toEqual([]);
     expect(sbWg).toHaveLength(3);
-    sbWg.forEach((o) => expect(o.local_address).toEqual(['172.16.0.2/32']));
+    sbWg.forEach((e) => expect(e.address).toEqual(['172.16.0.2/32']));
     expect(sbDoc.outbounds.some((o) => o.server === 'api.ferrin.uk')).toBe(false);
 
     // 3. 其余全部客户端（Builtin + ACL4SSR INI 模板）零崩溃验证

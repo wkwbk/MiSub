@@ -1,4 +1,4 @@
-import { DNS_PROXY_GROUP, SINGBOX_CN_RULE_SET } from '../security/safe-dns.js';
+import { SINGBOX_CN_RULE_SET } from '../security/safe-dns.js';
 
 export {
   AUTO_SELECT_GROUP,
@@ -44,7 +44,7 @@ export interface SingboxRuleSetDefinition {
   format: 'binary' | 'source';
   url: string;
   update_interval: string;
-  download_detour: string;
+  download_detour?: string;
 }
 
 export const AI_SERVICE_RULES = Object.freeze([
@@ -195,6 +195,5 @@ export function getSingboxDnsRuleSet(options: PinRemoteRuleUrlOptions = {}): Sin
     format: 'binary',
     url: pinRemoteRuleUrl(`${SING_GEOSITE_BASE}/geosite-cn.srs`, options),
     update_interval: '24h',
-    download_detour: DNS_PROXY_GROUP,
   };
 }

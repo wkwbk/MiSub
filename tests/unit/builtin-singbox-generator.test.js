@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { generateBuiltinSingboxConfig } from '../../functions/modules/subscription/adapters/generators/builtin-singbox-generator.js';
+import { renderSingboxFromTemplateModel } from '../../functions/modules/subscription/templates/renderers/render-singbox.js';
+import { determineTargetFormat } from '../../functions/modules/subscription/core/user-agent-utils.js';
 
 const SS2022_V2RAY_PLUGIN_NODE =
   'ss://MjAyMi1ibGFrZTMtYWVzLTI1Ni1nY206TldSak1UVmxNVFZtTWpnMU5HRTVaRGsxT1dJd1pUUm1ZbVJrTnpkaU5qTT0@cf.090227.xyz:8080?plugin=v2ray-plugin%3Bmode%3Dwebsocket%3Bhost%3Dss.2227tsj.workers.dev%3Bpath%3D%2F%3Fenc%5C%3D2022-blake3-aes-256-gcm%3Bmux%3D0#2022-blake3-aes-256-gcm';
@@ -15,7 +17,20 @@ describe('Built-in Sing-box generator', () => {
     expect(Array.isArray(parsed.outbounds)).toBe(true);
     expect(parsed.outbounds.some((outbound) => outbound.tag.endsWith('TestNode'))).toBe(true);
     expect(parsed.outbounds.some((outbound) => outbound.tag.includes('节点选择'))).toBe(true);
-    expect(parsed.outbounds.some((outbound) => outbound.tag.includes('广告拦截'))).toBe(true);
+    expect(parsed.outbounds.some((outbound) => outbound.type === 'block' || outbound.tag === 'REJECT')).toBe(false);
+    expect(
+      parsed.outbounds.some(
+        (outbound) => Array.isArray(outbound.outbounds) && outbound.outbounds.includes('REJECT'),
+      ),
+    ).toBe(false);
+    expect(parsed.route.rules).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          rule_set: expect.arrayContaining(['geosite-category-ads-all']),
+          action: 'reject',
+        }),
+      ]),
+    );
     expect(parsed.outbounds.some((outbound) => outbound.tag.includes('苹果服务'))).toBe(true);
     expect(parsed.outbounds.some((outbound) => outbound.tag.includes('日本') && outbound.type === 'urltest')).toBe(
       true,
@@ -60,7 +75,7 @@ describe('Built-in Sing-box generator', () => {
     expect(parsed.outbounds.find((outbound) => outbound.tag === '🌐 DNS 出口')?.outbounds).not.toContain('DIRECT');
   });
 
-  it('should enable TLS for https and socks5-tls', () => {
+  it('should enable TLS for https and skip unsupported socks5-tls instead of emitting invalid socks.tls', () => {
     const result = generateBuiltinSingboxConfig(
       [
         'https://user:***@1.2.3.4:443#HttpsNode',
@@ -71,11 +86,14 @@ describe('Built-in Sing-box generator', () => {
     );
     const parsed = JSON.parse(result);
     const httpsNode = parsed.outbounds.find((outbound) => outbound.tag.endsWith('HttpsNode'));
-    const socksNode = parsed.outbounds.find((outbound) => outbound.tag.endsWith('TlsSocks'));
+    const plainSocks = parsed.outbounds.find((outbound) => outbound.tag.endsWith('PlainSocks'));
+    const tlsSocks = parsed.outbounds.find((outbound) => outbound.tag.endsWith('TlsSocks'));
     const tlsHttpNode = parsed.outbounds.find((outbound) => outbound.tag.endsWith('TlsHttpNode'));
 
     expect(httpsNode?.tls?.enabled).toBe(true);
-    expect(socksNode?.tls?.enabled).toBe(true);
+    expect(plainSocks?.type).toBe('socks');
+    expect(plainSocks?.tls).toBeUndefined();
+    expect(tlsSocks).toBeUndefined();
     expect(tlsHttpNode?.tls?.enabled).toBe(true);
     expect(tlsHttpNode?.tls?.insecure).toBe(true);
   });
@@ -207,5 +225,246 @@ describe('Built-in Sing-box generator', () => {
     expect(geoipProvider.type).toBe('remote');
     expect(geoipProvider.url).toContain('sing-geoip');
     expect(geoipProvider.format).toBe('binary');
+  });
+
+  it('converts REJECT and REJECT-DROP template rules/groups into route action reject without block outbounds (sing-box 1.13+)', () => {
+    const rendered = renderSingboxFromTemplateModel(
+      {
+        groups: [
+          { name: '🚀 节点选择', type: 'select', members: ['HK-Node', 'DIRECT'] },
+          { name: '🛑 广告拦截', type: 'select', members: ['REJECT', 'DIRECT'] },
+        ],
+        rules: [
+          { type: 'DOMAIN-SUFFIX', value: 'ads.example.com', policy: '🛑 广告拦截' },
+          { type: 'DOMAIN-KEYWORD', value: 'tracking', policy: 'REJECT' },
+          { type: 'DOMAIN-SUFFIX', value: 'drop.example.com', policy: 'REJECT-DROP' },
+          { type: 'FINAL', value: '', policy: '🚀 节点选择' },
+        ],
+      },
+      { nodeList: 'trojan://password@1.2.3.4:443#HK-Node' },
+    );
+    const parsed = JSON.parse(rendered);
+
+    expect(parsed.outbounds.some((outbound) => outbound.type === 'block' || outbound.tag === 'REJECT')).toBe(false);
+    expect(parsed.outbounds.some((outbound) => outbound.tag === '🛑 广告拦截')).toBe(false);
+    expect(parsed.route.rules).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ domain_suffix: ['ads.example.com'], action: 'reject' }),
+        expect.objectContaining({ domain_keyword: ['tracking'], action: 'reject' }),
+        expect.objectContaining({ domain_suffix: ['drop.example.com'], action: 'reject', method: 'drop' }),
+      ]),
+    );
+    for (const rule of parsed.route.rules) {
+      if (rule.action === 'reject') {
+        expect(rule.outbound).toBeUndefined();
+      }
+    }
+  });
+
+  it('adds IP bootstrap domain_resolver when custom DNS uses domain-based DoH servers', () => {
+    const result = generateBuiltinSingboxConfig('trojan://password@1.2.3.4:443#TestNode', {
+      customDnsOverride: JSON.stringify({
+        domestic: ['https://dns.alidns.com/dns-query'],
+        foreign: ['https://dns.google/dns-query'],
+      }),
+    });
+    const parsed = JSON.parse(result);
+
+    const bootstrap = parsed.dns.servers.find((srv) => srv.tag === 'dns-bootstrap');
+    expect(bootstrap).toMatchObject({ type: 'udp', server: '223.5.5.5', server_port: 53 });
+    expect(bootstrap.detour).toBeUndefined();
+    const cnDns = parsed.dns.servers.find((srv) => srv.tag === 'dns-cn-1');
+    const foreignDns = parsed.dns.servers.find((srv) => srv.tag === 'dns-foreign-1');
+    expect(cnDns.domain_resolver).toBe('dns-bootstrap');
+    expect(foreignDns.domain_resolver).toBe('dns-bootstrap');
+    expect(parsed.route.default_domain_resolver).toBe('dns-bootstrap');
+  });
+
+  it('exports WireGuard as top-level endpoints instead of outbounds and preserves relay detour chains', () => {
+    const wgNodes = [
+      'wireguard://privKey=@1.2.3.4:51820?publickey=pubKey=&address=10.0.0.2/32&mtu=1420&reserved=1,2,3#WG-01',
+      'trojan://pass@2.3.4.5:443#HK-Relay',
+    ].join('\n');
+
+    const parsed = JSON.parse(generateBuiltinSingboxConfig(wgNodes, { smartPreset: 'balanced', enableRelay: true }));
+
+    expect(parsed.outbounds.some((o) => o.type === 'wireguard')).toBe(false);
+    expect(parsed.endpoints).toHaveLength(2);
+
+    const directWg = parsed.endpoints.find((e) => e.tag.endsWith('WG-01'));
+    expect(directWg).toMatchObject({
+      type: 'wireguard',
+      system: false,
+      address: ['10.0.0.2/32'],
+      private_key: 'privKey=',
+      mtu: 1420,
+      peers: [
+        {
+          address: '1.2.3.4',
+          port: 51820,
+          public_key: 'pubKey=',
+          allowed_ips: ['0.0.0.0/0', '::/0'],
+          reserved: [1, 2, 3],
+        },
+      ],
+    });
+    expect(directWg.server).toBeUndefined();
+    expect(directWg.local_address).toBeUndefined();
+
+    const relayWg = parsed.endpoints.find((e) => e.tag.startsWith('🔗 链式代理 - '));
+    expect(relayWg?.detour).toBe('🔗 中转节点');
+  });
+
+  it('never attaches tls to non-TLS protocols even when skipCertVerify is true globally', () => {
+    const vmessPlain = Buffer.from(
+      JSON.stringify({ v: '2', ps: 'PlainVMess', add: 'vmess.example.com', port: '80', id: 'uuid', tls: '' }),
+      'utf8',
+    ).toString('base64');
+
+    const mixed = [
+      'ss://YWVzLTEyOC1nY206cGFzcw@1.1.1.1:8388#SSNode',
+      'socks5://user:pass@2.2.2.2:1080#SocksNode',
+      'http://user:pass@3.3.3.3:8080#PlainHttp',
+      'https://user:pass@4.4.4.4:443#HttpsNode',
+      'snell://snellpsk@5.5.5.5:6160?version=4#SnellNode',
+      `vmess://${vmessPlain}`,
+      'trojan://pass@6.6.6.6:443#TrojanNode',
+    ].join('\n');
+
+    const parsed = JSON.parse(generateBuiltinSingboxConfig(mixed, { skipCertVerify: true }));
+    expect(parsed.outbounds.find((o) => o.type === 'shadowsocks')?.tls).toBeUndefined();
+    expect(parsed.outbounds.find((o) => o.type === 'socks')?.tls).toBeUndefined();
+    expect(parsed.outbounds.find((o) => o.type === 'http' && o.tag.endsWith('PlainHttp'))?.tls).toBeUndefined();
+    expect(parsed.outbounds.find((o) => o.type === 'snell')?.tls).toBeUndefined();
+    expect(parsed.outbounds.find((o) => o.type === 'vmess')?.tls).toBeUndefined();
+    expect(parsed.outbounds.find((o) => o.type === 'http' && o.tag.endsWith('HttpsNode'))?.tls?.insecure).toBe(true);
+    expect(parsed.outbounds.find((o) => o.type === 'trojan')?.tls?.insecure).toBe(true);
+  });
+
+  it('migrates rule_set downloads to http_clients without download_detour for sing-box 1.14+ (builtin & template) and preserves legacy for <1.14', () => {
+    const sfa114Ua = 'SFA/1.14.6 (814600; sing-box 1.14.6; language zh_Hans_CN)';
+    expect(determineTargetFormat('SFA/1.14.6', new URLSearchParams())).toBe('singbox');
+
+    const v114Builtin = JSON.parse(
+      generateBuiltinSingboxConfig('trojan://password@1.2.3.4:443#HK', {
+        smartPreset: 'balanced',
+        userAgent: sfa114Ua,
+      }),
+    );
+    expect(v114Builtin.http_clients).toEqual([{ tag: 'rule-set-http' }]);
+    expect(v114Builtin.route.default_http_client).toBe('rule-set-http');
+    expect(v114Builtin.route.rule_set.every((rs) => rs.download_detour === undefined)).toBe(true);
+    expect(
+      v114Builtin.dns.servers.filter((srv) => srv.tag.startsWith('dns-foreign-')).every((srv) => srv.detour === '🌐 DNS 出口'),
+    ).toBe(true);
+    expect(v114Builtin.experimental).toEqual({ cache_file: { enabled: true } });
+
+    const v114Template = JSON.parse(
+      renderSingboxFromTemplateModel(
+        {
+          groups: [
+            { name: '🚀 节点选择', type: 'select', members: ['HK', 'DIRECT'] },
+            { name: '🌐 DNS 出口', type: 'url-test', members: ['HK'] },
+          ],
+          rules: [
+            { type: 'GEOSITE', value: 'cn', policy: 'DIRECT' },
+            { type: 'FINAL', value: '', policy: '🚀 节点选择' },
+          ],
+        },
+        {
+          nodeList: 'trojan://password@1.2.3.4:443#HK',
+          userAgent: sfa114Ua,
+        },
+      ),
+    );
+    expect(v114Template.http_clients).toEqual([{ tag: 'rule-set-http' }]);
+    expect(v114Template.route.default_http_client).toBe('rule-set-http');
+    expect(v114Template.route.rule_set.every((rs) => rs.download_detour === undefined)).toBe(true);
+
+    const v112Nodes = [
+      'trojan://password@1.2.3.4:443#HK',
+      'snell://snellpsk@5.5.5.5:6160?version=4#SnellOld',
+    ].join('\n');
+    const v112Builtin = JSON.parse(
+      generateBuiltinSingboxConfig(v112Nodes, {
+        smartPreset: 'balanced',
+        userAgent: 'SFA/1.12.9 (sing-box 1.12.9)',
+      }),
+    );
+    expect(v112Builtin.http_clients).toBeUndefined();
+    expect(v112Builtin.route.default_http_client).toBeUndefined();
+    expect(v112Builtin.route.rule_set.every((rs) => rs.download_detour === 'DIRECT')).toBe(true);
+    expect(v112Builtin.outbounds.some((o) => o.type === 'snell')).toBe(false);
+  });
+
+  it('excludes virtual info nodes and airport status nodes from DNS_PROXY_GROUP and auto-test groups when real nodes exist', () => {
+    const nodes = [
+      'trojan://00000000-0000-0000-0000-000000000000@127.0.0.1:443#流量剩余 100 GB',
+      'trojan://dummy@8.8.4.4:443#套餐到期：2026-12-31',
+      'trojan://realpass@1.2.3.4:443#🇭🇰 香港 01',
+    ].join('\n');
+
+    const parsed = JSON.parse(generateBuiltinSingboxConfig(nodes, { smartPreset: 'balanced' }));
+    const dnsGroup = parsed.outbounds.find((o) => o.tag === '🌐 DNS 出口');
+    const autoGroup = parsed.outbounds.find((o) => o.tag === '♻️ 自动选择');
+    const fallbackGroup = parsed.outbounds.find((o) => o.tag === '🔯 故障转移');
+    const manualGroup = parsed.outbounds.find((o) => o.tag === '👋 手动切换');
+
+    expect(dnsGroup?.outbounds).toEqual(['🇭🇰 香港 01']);
+    expect(autoGroup?.outbounds).toEqual(['🇭🇰 香港 01']);
+    expect(fallbackGroup?.outbounds).toEqual(['🇭🇰 香港 01']);
+    expect(manualGroup?.outbounds.some((tag) => tag.includes('流量剩余'))).toBe(true);
+    expect(manualGroup?.outbounds.some((tag) => tag.includes('套餐到期'))).toBe(true);
+  });
+
+  it('produces clean empty-node fallback without duplicate DIRECT or dangling DNS detours, and validates snell/tuic fields', () => {
+    const emptyParsed = JSON.parse(
+      generateBuiltinSingboxConfig('', {
+        smartPreset: 'balanced',
+        userAgent: 'SFA/1.14.6 (sing-box 1.14.6)',
+      }),
+    );
+    expect(emptyParsed.outbounds.filter((o) => o.tag === 'DIRECT')).toHaveLength(1);
+    expect(emptyParsed.dns.servers.every((s) => s.detour === undefined)).toBe(true);
+    expect(emptyParsed.http_clients).toEqual([{ tag: 'rule-set-http' }]);
+    expect(emptyParsed.experimental).toEqual({ cache_file: { enabled: true } });
+
+    const rendered = renderSingboxFromTemplateModel(
+      {
+        groups: [{ name: '🚀 节点选择', type: 'select', members: ['Snell-V3', 'Snell-V4', 'TUIC-HB'] }],
+        rules: [{ type: 'FINAL', value: '', policy: '🚀 节点选择' }],
+        proxies: [
+          { name: 'Snell-V3', type: 'snell', server: '1.1.1.1', port: 6160, psk: 'psk3', version: 3 },
+          {
+            name: 'Snell-V4',
+            type: 'snell',
+            server: '2.2.2.2',
+            port: 6160,
+            psk: 'psk4',
+            version: 4,
+            'obfs-opts': { mode: 'http', host: 'bing.com' },
+          },
+          {
+            name: 'TUIC-HB',
+            type: 'tuic',
+            server: '3.3.3.3',
+            port: 443,
+            uuid: '11111111-2222-3333-4444-555555555555',
+            password: 'pw',
+            'heartbeat-interval': 10000,
+          },
+        ],
+      },
+      { userAgent: 'sing-box/1.14.0' },
+    );
+    const parsed = JSON.parse(rendered);
+    expect(parsed.outbounds.find((o) => o.tag === 'Snell-V3')).toBeUndefined();
+    expect(parsed.outbounds.find((o) => o.tag === 'Snell-V4')).toMatchObject({
+      type: 'snell',
+      version: 4,
+      obfs_mode: 'http',
+      obfs_host: 'bing.com',
+    });
+    expect(parsed.outbounds.find((o) => o.tag === 'TUIC-HB')?.heartbeat).toBe('10000ms');
   });
 });

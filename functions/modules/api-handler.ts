@@ -27,6 +27,7 @@ import {
   normalizeProfileIdentifier,
 } from '@misub/core/domain/profile-link.js';
 import { getProfileSubscriptionId } from '@misub/core/domain/profile-subscription-ref.js';
+import { isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 import {
   normalizeOptionalBooleanOverride,
   normalizeOptionalListenOverride,
@@ -149,6 +150,7 @@ export function pickSubscriptionCacheRelevantFields(sub: SubscriptionLike = {}) 
     nodeTransform: sub.nodeTransform || null,
     disabledNodes: sub.disabledNodes || null,
     customUserAgent: sub.customUserAgent || '',
+    customHeaders: sub.customHeaders || null,
     fetchProxy: sub.fetchProxy || '',
     plusAsSpace: Boolean(sub.plusAsSpace),
     tags: Array.isArray(sub.tags) ? sub.tags : [],
@@ -197,7 +199,7 @@ export function shouldCheckSubscriptionNotification(
   sub: SubscriptionLike | null | undefined,
   prevSub: SubscriptionLike | undefined,
 ): boolean {
-  if (!sub?.enabled || typeof sub.url !== 'string' || !sub.url.startsWith('http')) {
+  if (!sub?.enabled || !isRemoteSubscriptionItem(sub)) {
     return false;
   }
   if (!prevSub) return true;

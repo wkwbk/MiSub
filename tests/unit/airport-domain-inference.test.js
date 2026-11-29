@@ -27,8 +27,11 @@ describe('inferAirportRootDomain', () => {
     expect(inferAirportRootDomain('https://www.example.com/sub')).toBe('example.com');
   });
 
-  it('非 http 链接/非法输入返回空', () => {
+  it('非 http 链接/非法输入/IP 地址返回空', () => {
     expect(inferAirportRootDomain('vless://uuid@1.2.3.4:443')).toBe('');
+    expect(inferAirportRootDomain('http://1.2.3.4/sub')).toBe('');
+    expect(inferAirportRootDomain('https://192.168.1.1:8080/sub')).toBe('');
+    expect(inferAirportRootDomain('http://[::1]/sub')).toBe('');
     expect(inferAirportRootDomain('')).toBe('');
     expect(inferAirportRootDomain(null)).toBe('');
     expect(inferAirportRootDomain('not-a-url')).toBe('');

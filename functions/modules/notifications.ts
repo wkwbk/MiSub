@@ -5,10 +5,13 @@
  */
 
 import type { MisubItem, SubscriptionUserInfo } from '@misub/core/types.js';
-import { formatBytes } from '@misub/core/utils/format-utils.js';
+import { formatBytes, getProcessedUserAgent } from '@misub/core/utils/format-utils.js';
 import { tryDecodeBase64Utf8 } from '@misub/core/utils/base64.js';
 import { isAutoUpdateEnabled } from '@misub/core/domain/auto-update.js';
-import { NODE_PROTOCOL_GLOBAL_REGEX } from '@misub/core/protocols/constants.js';
+import { isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
+import { buildSubscriptionRequestHeaders, sanitizeCustomUserAgent } from '@misub/core/utils/custom-headers.js';
+import { parseNodeList } from '@misub/core/node/node-parser.js';
+import { NODE_PROTOCOL_REGEX } from '@misub/core/protocols/constants.js';
 import type { Env, StorageAdapter } from '../types.js';
 import { isTokenRotationDue, rotateSubscriptionToken } from './handlers/rotate-token.js';
 import { DEFAULT_SETTINGS, STORAGE_KEY_SETTINGS, SYSTEM_CONSTANTS } from './config.js';
@@ -21,6 +24,9 @@ import {
 } from './utils.js';
 import { assertPublicNetworkUrl } from './security-utils.js';
 import { createConcurrencyLimiter } from '../services/fetch-utils.js';
+import { isSuspiciousNodeCountDrop } from '../services/node-cache-service.js';
+import { isRealProxyNode, parseSubscriptionUserInfoHeader } from '../services/subscription/airport-metadata.js';
+import { buildFetchProxyUrl } from '../utils/fetch-proxy-utils.js';
 // 导入核心通知服务及工具
 import { debugTgNotification, sendTgNotification, tgEscape } from '../services/notification-service.js';
 export { sendEnhancedTgNotification, sendTgNotification, tgEscape } from '../services/notification-service.js';
@@ -43,6 +49,12 @@ export type NotifiableSubscription = MisubItem & {
   lastNotifiedExpire?: number;
   lastNotifiedTraffic?: number;
   nodeCount?: number;
+  lastUpdate?: string | null;
+  customUserAgent?: string;
+  customHeaders?: Record<string, string>;
+  fetchProxy?: string;
+  plusAsSpace?: boolean;
+  enableNodeCache?: boolean;
   nodeCountChange?: {
     previous: number;
     current: number;
@@ -218,7 +230,7 @@ export async function handleCronTrigger(env: Env | Record<string, unknown> | nul
   }
 
   const httpSubscriptions = allSubs.filter(
-    (sub) => sub.url && sub.url.startsWith('http') && sub.enabled && isAutoUpdateEnabled(sub),
+    (sub) => isRemoteSubscriptionItem(sub) && sub.enabled && isAutoUpdateEnabled(sub),
   );
 
   console.info(`[Cron] Starting parallel update for ${httpSubscriptions.length} subscriptions`);
@@ -256,7 +268,18 @@ export async function handleCronTrigger(env: Env | Record<string, unknown> | nul
 
   async function processSubscription(sub: NotifiableSubscription): Promise<CronSubProcessResult> {
     try {
-      const safeSubUrl = assertPublicNetworkUrl(sub.url).toString();
+      assertPublicNetworkUrl(sub.url);
+      const customUa = sanitizeCustomUserAgent(sub.customUserAgent);
+      const effectiveNodeUa = customUa || getProcessedUserAgent(SYSTEM_CONSTANTS.FETCHER_USER_AGENT, sub.url);
+      const trafficUa = customUa || 'clash-verge/v2.4.3';
+      const hasFetchProxy = typeof sub.fetchProxy === 'string' && Boolean(sub.fetchProxy.trim());
+      const nodeRequestUrl = assertPublicNetworkUrl(
+        hasFetchProxy ? buildFetchProxyUrl(sub.fetchProxy!, sub.url, effectiveNodeUa) : sub.url,
+      ).toString();
+      const trafficRequestUrl = assertPublicNetworkUrl(
+        hasFetchProxy ? buildFetchProxyUrl(sub.fetchProxy!, sub.url, trafficUa) : sub.url,
+      ).toString();
+
       const fetchWithTimeout = (url: string, options: RequestInit): Promise<Response> =>
         createTimeoutFetch(url, options, TIMEOUT).catch((err: unknown) => {
           if (err instanceof Error && err.name === 'AbortError') {
@@ -266,13 +289,13 @@ export async function handleCronTrigger(env: Env | Record<string, unknown> | nul
         });
 
       const [trafficResult, nodeCountResult] = await Promise.allSettled([
-        fetchWithTimeout(safeSubUrl, {
-          headers: { 'User-Agent': 'clash-verge/v2.4.3' },
+        fetchWithTimeout(trafficRequestUrl, {
+          headers: buildSubscriptionRequestHeaders(trafficUa, sub.customHeaders),
           redirect: 'follow',
           cf: { insecureSkipVerify: true },
         }),
-        fetchWithTimeout(safeSubUrl, {
-          headers: { 'User-Agent': SYSTEM_CONSTANTS.FETCHER_USER_AGENT },
+        fetchWithTimeout(nodeRequestUrl, {
+          headers: buildSubscriptionRequestHeaders(effectiveNodeUa, sub.customHeaders),
           redirect: 'follow',
           cf: { insecureSkipVerify: true },
         }),
@@ -284,16 +307,11 @@ export async function handleCronTrigger(env: Env | Record<string, unknown> | nul
       if (trafficResult.status === 'fulfilled') {
         try {
           if (trafficResult.value.ok) {
-            const userInfoHeader = trafficResult.value.headers.get('subscription-userinfo');
-            if (userInfoHeader) {
-              const info: Record<string, string | number> = {};
-              userInfoHeader.split(';').forEach((part) => {
-                const [key, value] = part.trim().split('=');
-                if (key && value) info[key] = /^\d+$/.test(value) ? Number(value) : value;
-              });
+            const info = parseSubscriptionUserInfoHeader(trafficResult.value.headers.get('subscription-userinfo'));
+            if (info) {
               const originalSub = allSubs.find((s) => s.id === sub.id);
               if (originalSub) {
-                originalSub.userInfo = info as SubscriptionUserInfo;
+                originalSub.userInfo = info;
                 await checkAndNotify(originalSub, settings, env);
               }
               hasTrafficUpdate = true;
@@ -307,27 +325,46 @@ export async function handleCronTrigger(env: Env | Record<string, unknown> | nul
       if (nodeCountResult.status === 'fulfilled') {
         if (nodeCountResult.value.ok) {
           const text = await nodeCountResult.value.text();
-          const decoded = tryDecodeBase64Utf8(text, 1);
-          const matches = decoded.match(NODE_PROTOCOL_GLOBAL_REGEX);
-          if (matches) {
+          let parsedNodes: ReturnType<typeof parseNodeList> = [];
+          try {
+            parsedNodes = parseNodeList(text, { plusAsSpace: Boolean(sub.plusAsSpace) });
+          } catch {
+            parsedNodes = [];
+          }
+
+          let newCount = parsedNodes.filter((node) => isRealProxyNode(node.url)).length;
+          if (parsedNodes.length === 0) {
+            const decoded = tryDecodeBase64Utf8(text, 1);
+            newCount = decoded
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter((line) => NODE_PROTOCOL_REGEX.test(line) && isRealProxyNode(line)).length;
+          }
+
+          if (newCount > 0) {
             const originalSub = allSubs.find((s) => s.id === sub.id);
             if (originalSub) {
-              const previousCount = originalSub.nodeCount;
-              const newCount = matches.length;
-              originalSub.nodeCount = newCount;
+              const previousCount = Number(originalSub.nodeCount) || 0;
+              const shouldPreserveCached =
+                originalSub.enableNodeCache === true &&
+                previousCount > 0 &&
+                isSuspiciousNodeCountDrop(previousCount, newCount);
+              if (!shouldPreserveCached) {
+                originalSub.nodeCount = newCount;
 
-              if (previousCount && previousCount > 0) {
-                const diff = newCount - previousCount;
-                const changePercent = Math.abs(diff) / previousCount;
-                const significantChange = Math.abs(diff) >= 10 || changePercent >= 0.2;
+                if (previousCount > 0) {
+                  const diff = newCount - previousCount;
+                  const changePercent = Math.abs(diff) / previousCount;
+                  const significantChange = Math.abs(diff) >= 10 || changePercent >= 0.2;
 
-                if (significantChange) {
-                  originalSub.nodeCountChange = {
-                    previous: previousCount,
-                    current: newCount,
-                    diff: diff,
-                    timestamp: Date.now(),
-                  };
+                  if (significantChange) {
+                    originalSub.nodeCountChange = {
+                      previous: previousCount,
+                      current: newCount,
+                      diff: diff,
+                      timestamp: Date.now(),
+                    };
+                  }
                 }
               }
             }
@@ -335,6 +372,13 @@ export async function handleCronTrigger(env: Env | Record<string, unknown> | nul
           }
         } else {
           await nodeCountResult.value.body?.cancel?.().catch(() => {});
+        }
+      }
+
+      if (hasTrafficUpdate || hasNodeCountUpdate) {
+        const originalSub = allSubs.find((s) => s.id === sub.id);
+        if (originalSub) {
+          originalSub.lastUpdate = new Date().toISOString();
         }
       }
 

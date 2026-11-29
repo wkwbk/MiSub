@@ -5,6 +5,7 @@
 
 import type {
   ManualNodeItem,
+  NodeRecord,
   OperatorRule,
   ProfilePrefixSettings,
   SettingsConfig,
@@ -13,9 +14,11 @@ import type {
 import type { BoundRequestContext } from '../types.js';
 import { isAutoUpdateEnabled } from '@misub/core/domain/auto-update.js';
 import { getDisabledNodeSet } from '@misub/core/domain/disabled-nodes.js';
+import { isManualNodeItem, isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 import { parseNodeList } from '@misub/core/node/node-parser.js';
 import { tryDecodeBase64Utf8 } from '@misub/core/utils/base64.js';
 import { getProcessedUserAgent } from '@misub/core/utils/format-utils.js';
+import { buildSubscriptionRequestHeaders, sanitizeCustomUserAgent } from '@misub/core/utils/custom-headers.js';
 import { buildFetchProxyUrl } from '../utils/fetch-proxy-utils.js';
 import {
   addFlagEmoji,
@@ -189,7 +192,11 @@ export async function generateCombinedNodeList(
   // --- 阶段 1: 数据准备与手动节点处理 ---
 
   // [增强修复] 定义统一的订阅源级转换中枢
-  const applySubscriptionTransforms = async (nodes: string[], subSource: SubscriptionSourceItem): Promise<string[]> => {
+  const applySubscriptionTransforms = async (
+    nodes: string[],
+    subSource: SubscriptionSourceItem,
+    isRemoteSubscription = true,
+  ): Promise<string[]> => {
     if (!nodes || nodes.length === 0) return [];
 
     let currentNodes = [...nodes];
@@ -209,7 +216,7 @@ export async function generateCombinedNodeList(
 
     if (subOperators.length > 0) {
       currentNodes = await runOperatorChain(currentNodes, subOperators, {
-        subName: subSource?.name,
+        subName: isRemoteSubscription ? String(subSource?.name || '') : '',
         userAgent,
         config,
       });
@@ -224,8 +231,7 @@ export async function generateCombinedNodeList(
   // 重构后的手动节点处理逻辑
   const manualSubSourceGroups = misubs.filter((sub) => {
     if (sub?.isFromSubProfile) return true;
-    const url = typeof sub?.url === 'string' ? sub.url.trim() : '';
-    return Boolean(url) && !/^https?:\/\//i.test(url);
+    return isManualNodeItem(sub);
   });
 
   const manualProcessedLines: string[] = [];
@@ -248,7 +254,7 @@ export async function generateCombinedNodeList(
       const finalRawUrl = shouldAddPrefix ? prependNodeName(processedUrl, manualNodePrefix) : processedUrl;
 
       // [核心对齐] 对手动节点应用订阅源级转换（算子+过滤 + 组级诊断）
-      const transformed = await applySubscriptionTransforms([finalRawUrl], sub);
+      const transformed = await applySubscriptionTransforms([finalRawUrl], sub, false);
       if (transformed.length > 0) {
         manualProcessedLines.push(...transformed);
       }
@@ -257,14 +263,7 @@ export async function generateCombinedNodeList(
 
   const processedManualNodeList = manualProcessedLines.join('\n');
 
-  const httpSubs = misubs.filter(
-    (sub) =>
-      !sub?.isFromSubProfile &&
-      sub &&
-      sub.url &&
-      /^https?:\/\//i.test(sub.url) &&
-      !/^https?:\/\/[^/?#]+:\d+\/?#/i.test(sub.url),
-  );
+  const httpSubs = misubs.filter((sub) => !sub?.isFromSubProfile && isRemoteSubscriptionItem(sub));
   const limiter = createConcurrencyLimiter(FETCH_CONFIG.CONCURRENCY);
   let upstreamSuccessCount = 0; // 追踪真正从远程拉取成功的订阅数（不含 per-sub 缓存回退）
 
@@ -303,9 +302,9 @@ export async function generateCombinedNodeList(
 
     try {
       const subUrl = typeof sub.url === 'string' ? sub.url : '';
-      const customUserAgent = typeof sub.customUserAgent === 'string' ? sub.customUserAgent.trim() : '';
+      const customUserAgent = sanitizeCustomUserAgent(sub.customUserAgent);
       const processedUserAgent = customUserAgent || getProcessedUserAgent(userAgent, subUrl);
-      const requestHeaders = { 'User-Agent': processedUserAgent };
+      const requestHeaders = buildSubscriptionRequestHeaders(processedUserAgent, sub.customHeaders);
 
       // [Fetch Proxy] 获取单点订阅专属拉取代理前缀
       assertPublicNetworkUrl(subUrl);
@@ -445,6 +444,23 @@ export async function generateCombinedNodeList(
   const processedSubContents = await Promise.all(subPromises);
 
   // --- 阶段 1: 原始数据汇聚 (Raw Data Aggregation) ---
+  const nodeMetadataByUrl = new Map<string, Partial<NodeRecord>>();
+  for (const rawManualLine of manualProcessedLines) {
+    const trimmedLine = String(rawManualLine || '').trim();
+    if (trimmedLine && !nodeMetadataByUrl.has(trimmedLine)) {
+      nodeMetadataByUrl.set(trimmedLine, { subName: '' });
+    }
+  }
+  processedSubContents.forEach((content, idx) => {
+    const subName = String(httpSubs[idx]?.name || '');
+    for (const rawLine of String(content || '').split('\n')) {
+      const trimmedLine = rawLine.trim();
+      if (trimmedLine && !nodeMetadataByUrl.has(trimmedLine)) {
+        nodeMetadataByUrl.set(trimmedLine, { subName });
+      }
+    }
+  });
+
   const rawCombinedLines = (processedManualNodeList + '\n' + processedSubContents.join('\n'))
     .split('\n')
     .map((line) => line.trim())
@@ -454,7 +470,14 @@ export async function generateCombinedNodeList(
   let currentLines = [...new Set(rawCombinedLines)];
 
   if (!shouldKeepEmoji) {
-    currentLines = currentLines.map((line) => removeFlagEmoji(line));
+    currentLines = currentLines.map((line) => {
+      const cleaned = removeFlagEmoji(line);
+      if (cleaned !== line && nodeMetadataByUrl.has(line) && !nodeMetadataByUrl.has(cleaned)) {
+        const meta = nodeMetadataByUrl.get(line);
+        if (meta) nodeMetadataByUrl.set(cleaned, meta);
+      }
+      return cleaned;
+    });
   }
 
   // --- 阶段 2: 核心转换引擎 (Logic Transformation Engine) ---
@@ -481,6 +504,7 @@ export async function generateCombinedNodeList(
       subName: profilePrefixSettings?.name,
       userAgent,
       config,
+      nodeMetadataByUrl,
     });
   }
 

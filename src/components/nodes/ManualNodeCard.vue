@@ -133,6 +133,12 @@ const protocolStyle = computed(() => {
       return { text: 'VMESS', dot: 'bg-emerald-500' };
     case 'wireguard':
       return { text: 'WG', dot: 'bg-teal-500' };
+    case 'juicity':
+      return { text: 'Juicity', dot: 'bg-indigo-500' };
+    case 'mieru':
+      return { text: 'Mieru', dot: 'bg-teal-500' };
+    case 'ssh':
+      return { text: 'SSH', dot: 'bg-zinc-500' };
     case 'socks5':
       return { text: 'SOCKS5', dot: 'bg-lime-500' };
     case 'http':

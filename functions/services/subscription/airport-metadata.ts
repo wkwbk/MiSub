@@ -4,38 +4,17 @@
 
 import type { SubscriptionUserInfo } from '@misub/core/types.js';
 import { isLocalProxyEndpoint } from '@misub/core/node/node-cleaner.js';
-
-const REAL_PROXY_PROTOCOLS = [
-  'ss://',
-  'ssr://',
-  'vmess://',
-  'vless://',
-  'trojan://',
-  'hysteria://',
-  'hysteria2://',
-  'hy2://',
-  'tuic://',
-  'anytls://',
-  'socks5://',
-  'socks://',
-  'http://',
-  'https://',
-  'naive+https://',
-  'naive+quic://',
-  'wireguard://',
-  'mierus://',
-  'v2rayn://',
-];
+import { NODE_PROTOCOL_REGEX } from '@misub/core/protocols/constants.js';
 
 /**
  * 判断是否是真实代理节点，排除流量/到期/公告等系统伪节点
  */
 export function isRealProxyNode(node: unknown): boolean {
   if (typeof node !== 'string') return false;
-  const trimmed = node.trim().toLowerCase();
+  const trimmed = node.trim();
   if (!trimmed) return false;
-  if (isLocalProxyEndpoint(trimmed)) return false;
-  return REAL_PROXY_PROTOCOLS.some((protocol) => trimmed.startsWith(protocol));
+  if (isLocalProxyEndpoint(trimmed.toLowerCase())) return false;
+  return NODE_PROTOCOL_REGEX.test(trimmed);
 }
 
 export type HeaderLike = Headers | Record<string, unknown> | null | undefined;

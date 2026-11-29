@@ -32,6 +32,7 @@ interface SingboxDnsServer {
   server: string;
   server_port: number;
   detour?: string;
+  domain_resolver?: string;
   path?: string;
   tls?: {
     enabled: boolean;
@@ -316,6 +317,11 @@ function parseSingboxResolver(value: unknown, tag: string, detour?: string): Sin
   return result;
 }
 
+function isIpDnsServer(server: string): boolean {
+  const clean = String(server || '').trim();
+  return IPV4_LITERAL_PATTERN.test(clean) || clean.includes(':');
+}
+
 export function buildSingboxDnsConfig(raw: unknown, options: ResolveDnsOptions = {}): SingboxDnsConfig {
   const policy = resolveDnsPolicy(raw, options);
   const proxyGroup = String(options.proxyGroup || DNS_PROXY_GROUP);
@@ -326,10 +332,30 @@ export function buildSingboxDnsConfig(raw: unknown, options: ResolveDnsOptions =
   );
   const domesticTag = domesticServers[0]?.tag || 'dns-cn-1';
   const foreignTag = foreignServers[0]?.tag || 'dns-foreign-1';
+  const servers: SingboxDnsServer[] = [...domesticServers, ...foreignServers];
+
+  if (servers.some((srv) => !isIpDnsServer(srv.server))) {
+    const existingIpDomestic = domesticServers.find((srv) => isIpDnsServer(srv.server));
+    let bootstrapTag = existingIpDomestic?.tag || '';
+    if (!bootstrapTag) {
+      bootstrapTag = 'dns-bootstrap';
+      servers.push({
+        tag: bootstrapTag,
+        type: 'udp',
+        server: DEFAULT_BOOTSTRAP_DNS[0],
+        server_port: 53,
+      });
+    }
+    for (const srv of servers) {
+      if (!isIpDnsServer(srv.server)) {
+        srv.domain_resolver = bootstrapTag;
+      }
+    }
+  }
 
   return {
     strategy: 'prefer_ipv4',
-    servers: [...domesticServers, ...foreignServers],
+    servers,
     rules: [
       { rule_set: [SINGBOX_CN_RULE_SET], action: 'route', server: domesticTag },
       { domain_suffix: ['.cn', '.lan', '.local'], action: 'route', server: domesticTag },

@@ -1,5 +1,5 @@
 import { ref } from 'vue';
-import { isValidRemoteSubscriptionUrl } from '@misub/core/utils/url-validators.js';
+import { isRemoteSubscriptionItem, isValidRemoteSubscriptionUrl } from '@misub/core/utils/url-validators.js';
 import { useToastStore } from '@/stores/useToastStore.js';
 import { useDataStore } from '@/stores/useDataStore.js';
 import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
@@ -25,7 +25,7 @@ function isBatchOutcomeOk(result: unknown): boolean {
  * 从现有机场订阅中提取当前所有标签名称。
  */
 export function extractSubscriptionTagNames(subscriptions: Array<Partial<StoreMisubItem>> = []): string[] {
-  const httpSubs = (subscriptions || []).filter((sub) => isValidSubscriptionUrl(sub?.url || ''));
+  const httpSubs = (subscriptions || []).filter((sub) => isRemoteSubscriptionItem(sub));
   return collectTags(httpSubs);
 }
 

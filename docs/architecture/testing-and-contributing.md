@@ -129,3 +129,33 @@ pnpm exec oxlint --deny-warnings
 pnpm test
 pnpm run docs:build   # 若同步更新了 docs/ 文档
 ```
+
+---
+
+## 4. 分支、合并与 CI 规范
+
+### 4.1 分支定位
+
+| 分支 | 定位 | 是否允许直接 `git push` |
+| --- | --- | --- |
+| `main` | 稳定可发布分支，只接收验证通过的代码 | 否（统一走 PR） |
+| `dev` | 长期日常集成分支 | 是（阶段性攒批推送） |
+| `feat/*`、`fix/*`、`refactor/*` | 短期功能/修复分支 | 是（不触发 CI，推荐日常开发使用） |
+
+### 4.2 合并到 `main` 的方式
+
+1. **统一通过 Pull Request 合入 `main`**
+   - `.github/workflows/ci.yml` 中的 Playwright E2E 烟雾测试仅在 `pull_request`（目标 `main`）和手动 `workflow_dispatch` 时运行；通过 PR 合并才能触发完整门禁校验。
+   - 合并前必须等待 `verify` 全部通过（oxlint、tsc/vue-tsc、Vitest、Vite 构建、Wrangler 校验、Playwright E2E）。
+2. **按源分支类型选择合并策略（禁止混用）**
+   - **短期分支（`feat/*`、`fix/*`、`refactor/*`）→ `main`**：统一使用 **Squash and merge**，将零碎中间提交压缩为 1 条符合 Conventional Commits 的记录；合并后立即删除该分支。
+   - **长期分支（`dev`）→ `main`**：统一使用 **Create a merge commit**（**禁止 Squash**，避免 `dev` 与 `main` 共同祖先无法推进导致后续合并反复冲突）。
+3. **发布流程**
+   - 代码通过 PR 合入 `main` 后，再在 `main` 上创建并推送语义化 tag（主项目 `vX.Y.Z`，Agent 模块 `agent-vX.Y.Z`），由 `.github/workflows/release.yml` 与 `.github/workflows/release-agents.yml` 自动发布。
+
+### 4.3 降低 GitHub Actions 资源消耗的约定
+
+- 日常迭代优先在 `feat/*` / `fix/*` 分支开发，避免每次小改都触发 `dev` / `main` CI。
+- 在 `dev` 分支上避免短时间高频单条 push；本地可多次 `git commit`，阶段完成后再一次性 `git push`。
+- 明确无需触发 CI 的临时提交，可在 commit message 中附带 `[skip ci]`。
+- 仅修改 `docs/**`、`images/**`、`agents/**`、`*.md`、`LICENSE` 时，主 CI 会通过 `paths-ignore` 自动跳过。

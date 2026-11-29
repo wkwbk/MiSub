@@ -73,6 +73,7 @@ import {
   handleProfilePatch,
   handleProfilesBatchAction,
   handleProfilesBatchDelete,
+  handleProfilesBatchRename,
   handleProfilesBatchTags,
   handleProfilesReorder,
   handleSubscriptionCreate,
@@ -80,6 +81,7 @@ import {
   handleSubscriptionPatch,
   handleSubscriptionsBatch,
   handleSubscriptionsBatchDelete,
+  handleSubscriptionsBatchRename,
   handleSubscriptionsBatchTags,
   handleSubscriptionsReorder,
 } from './resource-crud-handler.js';
@@ -308,6 +310,10 @@ function createApiRouter() {
     handleSubscriptionsBatchTags(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)),
   );
   apiApp.all('/subscriptions/batch-tags', () => createErrorResponse('Method Not Allowed', 405));
+  apiApp.post('/subscriptions/batch-rename', (c) =>
+    handleSubscriptionsBatchRename(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.all('/subscriptions/batch-rename', () => createErrorResponse('Method Not Allowed', 405));
   apiApp.post('/subscriptions/reorder', (c) =>
     handleSubscriptionsReorder(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)),
   );
@@ -357,6 +363,10 @@ function createApiRouter() {
     handleProfilesBatchTags(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)),
   );
   apiApp.all('/profiles/batch-tags', () => createErrorResponse('Method Not Allowed', 405));
+  apiApp.post('/profiles/batch-rename', (c) =>
+    handleProfilesBatchRename(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.all('/profiles/batch-rename', () => createErrorResponse('Method Not Allowed', 405));
   apiApp.post('/profiles/reorder', (c) => handleProfilesReorder(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)));
   apiApp.all('/profiles/reorder', () => createErrorResponse('Method Not Allowed', 405));
   apiApp.post('/profiles', (c) => handleProfileCreate(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)));

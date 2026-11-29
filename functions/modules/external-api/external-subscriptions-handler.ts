@@ -1,6 +1,8 @@
 import type { SubscriptionItem, SubscriptionUserInfo } from '@misub/core/types.js';
 import { filterAutoUpdateSubscriptions } from '@misub/core/domain/auto-update.js';
 import { getProcessedUserAgent } from '@misub/core/utils/format-utils.js';
+import { sanitizeCustomHeaders, sanitizeCustomUserAgent } from '@misub/core/utils/custom-headers.js';
+import { isValidRemoteSubscriptionUrl } from '@misub/core/utils/url-validators.js';
 import type { Env, StorageAdapter } from '../../types.js';
 import {
   buildListMeta,
@@ -106,7 +108,8 @@ function createNodeCountRequest(body: Record<string, unknown>): Request {
 
 function normalizeSubscriptionRuntimeFields(item: Record<string, unknown> = {}) {
   return {
-    userAgent: String(item.customUserAgent || item.userAgent || '').trim(),
+    userAgent: sanitizeCustomUserAgent(String(item.customUserAgent || item.userAgent || '').trim()),
+    customHeaders: sanitizeCustomHeaders(item.customHeaders),
     fetchProxy: String(item.fetchProxy || item.proxy || '').trim(),
     plusAsSpace: item.plusAsSpace === true,
   };
@@ -128,7 +131,7 @@ export async function inspectRemoteSubscription(
       message: 'Subscription URL is required',
       status: 400,
     };
-  if (!/^https?:\/\//i.test(requestedUrl))
+  if (!isValidRemoteSubscriptionUrl(requestedUrl))
     return {
       ok: false,
       errorCode: 'invalid_subscription_url',
@@ -142,6 +145,7 @@ export async function inspectRemoteSubscription(
     createNodeCountRequest({
       url: requestedUrl,
       userAgent: effectiveUserAgent,
+      ...(Object.keys(runtime.customHeaders).length > 0 ? { customHeaders: runtime.customHeaders } : {}),
       fetchProxy: runtime.fetchProxy,
       plusAsSpace: runtime.plusAsSpace,
     }),
@@ -181,10 +185,18 @@ function buildRefreshedSubscription(
   inspection: SubscriptionInspectionResult,
 ): SubscriptionItem {
   const timestamp = nowIso();
+  const preserveCached =
+    current.enableNodeCache === true &&
+    (!inspection.ok || inspection.nodeCount <= 0) &&
+    (Number(current.nodeCount) || 0) > 0;
   return {
     ...current,
-    nodeCount: inspection.ok ? inspection.nodeCount : 0,
-    userInfo: inspection.ok ? inspection.userInfo : inspection.userInfo || null,
+    ...(preserveCached
+      ? {}
+      : {
+          nodeCount: inspection.ok ? inspection.nodeCount : 0,
+          userInfo: inspection.ok ? inspection.userInfo : inspection.userInfo || null,
+        }),
     lastError: inspection.ok ? '' : inspection.message,
     lastUpdate: timestamp,
     updatedAt: timestamp,
@@ -371,6 +383,8 @@ export async function handleExternalSubscriptionsRequest(
 
     const all = await loadRemoteSubscriptions(storageAdapter);
     const timestamp = nowIso();
+    const sanitizedUa = sanitizeCustomUserAgent(String(payload.customUserAgent ?? payload.userAgent ?? '').trim());
+    const sanitizedHeaders = sanitizeCustomHeaders(payload.customHeaders);
     const item: ExternalSubscriptionRecord = {
       id: generateId(),
       name: String(payload.name).trim(),
@@ -378,8 +392,9 @@ export async function handleExternalSubscriptionsRequest(
       enabled: payload.enabled !== false,
       autoUpdate: payload.autoUpdate !== false,
       tags: normalizeStringArray(payload.tags),
-      userAgent: String(payload.userAgent || '').trim(),
-      customUserAgent: String(payload.userAgent || '').trim(),
+      userAgent: sanitizedUa,
+      customUserAgent: sanitizedUa,
+      customHeaders: sanitizedHeaders,
       proxy: String(payload.proxy || '').trim(),
       fetchProxy: String(payload.proxy || '').trim(),
       sortIndex: Number.isFinite(Number(payload.sortIndex)) ? Number(payload.sortIndex) : nextSortIndex(all),
@@ -395,6 +410,9 @@ export async function handleExternalSubscriptionsRequest(
     const current = await getSubscriptionById(storageAdapter, id);
     if (!current) return createExternalError('subscription_not_found', 'Subscription not found', 404);
     const payload = await readExternalJson(request);
+    const rawUaInput = payload.customUserAgent !== undefined ? payload.customUserAgent : payload.userAgent;
+    const sanitizedPatchUa =
+      rawUaInput !== undefined ? sanitizeCustomUserAgent(String(rawUaInput || '').trim()) : undefined;
     const updated: ExternalSubscriptionRecord = {
       ...current,
       ...(payload.name !== undefined ? { name: String(payload.name || '').trim() } : {}),
@@ -402,12 +420,13 @@ export async function handleExternalSubscriptionsRequest(
       ...(payload.enabled !== undefined ? { enabled: payload.enabled !== false } : {}),
       ...(payload.autoUpdate !== undefined ? { autoUpdate: payload.autoUpdate !== false } : {}),
       ...(payload.tags !== undefined ? { tags: normalizeStringArray(payload.tags) } : {}),
-      ...(payload.userAgent !== undefined
+      ...(sanitizedPatchUa !== undefined
         ? {
-            userAgent: String(payload.userAgent || '').trim(),
-            customUserAgent: String(payload.userAgent || '').trim(),
+            userAgent: sanitizedPatchUa,
+            customUserAgent: sanitizedPatchUa,
           }
         : {}),
+      ...(payload.customHeaders !== undefined ? { customHeaders: sanitizeCustomHeaders(payload.customHeaders) } : {}),
       ...(payload.proxy !== undefined
         ? {
             proxy: String(payload.proxy || '').trim(),

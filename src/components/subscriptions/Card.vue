@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import type { SubscriptionItem } from '@misub/core/types.js';
 import {
   Check,
+  Clock,
   Copy,
   ExternalLink,
   Eye,
@@ -27,6 +28,7 @@ import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
 import { TIMING } from '@/constants/timing.js';
 import { useToastStore } from '@/stores/useToastStore.js';
 import Switch from '@/components/ui/Switch.vue';
+import MoreActionsMenu from '@/components/shared/MoreActionsMenu.vue';
 import { useI18n } from '@/i18n/index.js';
 import { normalizeWebsiteUrl } from '@/utils/url-origin.js';
 import { copyTextToClipboard } from '@/utils/clipboard.js';
@@ -118,10 +120,17 @@ const handleDetect = async () => {
     const name = String(result?.name || '').trim();
     if (name) {
       localDetectedName.value = name;
-      emit('applyDetectedName', name);
+      const currentName = String(props.misub?.name || '').trim();
+      if (!currentName) {
+        emit('applyDetectedName', name);
+      } else {
+        showToast(t('subscriptions.detectNameFound', { name }), 'info');
+      }
+    } else {
+      showToast(t('subscriptions.detectNameNotFound', { domain: rootDomain.value }), 'warning');
     }
   } catch {
-    /* 识别失败静默处理，不影响其他功能 */
+    showToast(t('subscriptions.detectNameFailed'), 'error');
   } finally {
     detecting.value = false;
   }
@@ -239,32 +248,25 @@ function padTwoDigits(num: number): string {
   return String(num).padStart(2, '0');
 }
 
-const nodeCacheInfo = computed(() => {
-  if (props.misub.enableNodeCache !== true) return null;
-
-  const rawUpdatedAt = props.misub.nodeCacheUpdatedAt;
-  const parsedMs = typeof rawUpdatedAt === 'string' && rawUpdatedAt.trim() ? Date.parse(rawUpdatedAt) : Number.NaN;
-  if (!Number.isFinite(parsedMs)) {
-    return {
-      hasCache: false as const,
-      label: t('subscriptions.nodeCacheEmpty'),
-      isStale: false,
-      badgeClass: 'border-line bg-transparent text-fg-subtle',
-      tooltip: t('subscriptions.nodeCacheEmptyTooltip'),
-    };
-  }
+function formatCardTimestamp(rawValue: unknown): { label: string; fullDateTime: string; ageMs: number } | null {
+  const parsedMs =
+    typeof rawValue === 'number'
+      ? rawValue
+      : typeof rawValue === 'string' && rawValue.trim()
+        ? Date.parse(rawValue)
+        : Number.NaN;
+  if (!Number.isFinite(parsedMs)) return null;
 
   const now = new Date();
-  const cacheDate = new Date(parsedMs);
+  const targetDate = new Date(parsedMs);
   const ageMs = now.getTime() - parsedMs;
-  const isStale = ageMs >= ONE_DAY_MS;
-  const timePart = `${padTwoDigits(cacheDate.getHours())}:${padTwoDigits(cacheDate.getMinutes())}`;
+  const timePart = `${padTwoDigits(targetDate.getHours())}:${padTwoDigits(targetDate.getMinutes())}`;
 
   const todayStart = new Date(now);
   todayStart.setHours(0, 0, 0, 0);
-  const cacheDayStart = new Date(cacheDate);
-  cacheDayStart.setHours(0, 0, 0, 0);
-  const calendarDayDiff = Math.round((todayStart.getTime() - cacheDayStart.getTime()) / ONE_DAY_MS);
+  const targetDayStart = new Date(targetDate);
+  targetDayStart.setHours(0, 0, 0, 0);
+  const calendarDayDiff = Math.round((todayStart.getTime() - targetDayStart.getTime()) / ONE_DAY_MS);
 
   let label = timePart;
   if (calendarDayDiff === 1) {
@@ -274,29 +276,56 @@ const nodeCacheInfo = computed(() => {
   } else if (calendarDayDiff >= 3 && calendarDayDiff <= 7) {
     label = `${t('subscriptions.nodeCacheDaysAgo', { count: calendarDayDiff })} ${timePart}`;
   } else if (calendarDayDiff > 7) {
-    const monthDay = `${padTwoDigits(cacheDate.getMonth() + 1)}-${padTwoDigits(cacheDate.getDate())} ${timePart}`;
-    label = cacheDate.getFullYear() === now.getFullYear() ? monthDay : `${cacheDate.getFullYear()}-${monthDay}`;
+    const monthDay = `${padTwoDigits(targetDate.getMonth() + 1)}-${padTwoDigits(targetDate.getDate())} ${timePart}`;
+    label = targetDate.getFullYear() === now.getFullYear() ? monthDay : `${targetDate.getFullYear()}-${monthDay}`;
   }
 
-  const fullDateTime = `${cacheDate.getFullYear()}-${padTwoDigits(cacheDate.getMonth() + 1)}-${padTwoDigits(cacheDate.getDate())} ${timePart}:${padTwoDigits(cacheDate.getSeconds())}`;
+  const fullDateTime = `${targetDate.getFullYear()}-${padTwoDigits(targetDate.getMonth() + 1)}-${padTwoDigits(targetDate.getDate())} ${timePart}:${padTwoDigits(targetDate.getSeconds())}`;
+  return { label, fullDateTime, ageMs };
+}
+
+const nodeCacheInfo = computed(() => {
+  if (props.misub.enableNodeCache !== true) return null;
+
+  const formatted = formatCardTimestamp(props.misub.nodeCacheUpdatedAt);
+  if (!formatted) {
+    return {
+      hasCache: false as const,
+      label: t('subscriptions.nodeCacheEmpty'),
+      isStale: false,
+      textClass: 'text-fg-subtle',
+      tooltip: t('subscriptions.nodeCacheEmptyTooltip'),
+    };
+  }
+
+  const isStale = formatted.ageMs >= ONE_DAY_MS;
   const statusLabel = isStale ? t('subscriptions.nodeCacheStaleStatus') : t('subscriptions.nodeCacheFreshStatus');
   const count = props.misub.nodeCacheCount;
   const countLabel =
     typeof count === 'number' && Number.isFinite(count) && count > 0
       ? t('subscriptions.nodeCacheTooltipCount', { count })
       : '';
-  const tooltip = [t('subscriptions.nodeCacheTimeLabel'), fullDateTime, statusLabel, countLabel]
+  const tooltip = [t('subscriptions.nodeCacheTimeLabel'), formatted.fullDateTime, statusLabel, countLabel]
     .filter(Boolean)
     .join(' · ');
 
   return {
     hasCache: true as const,
-    label,
+    label: formatted.label,
     isStale,
-    badgeClass: isStale
-      ? 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400'
-      : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+    textClass: isStale
+      ? 'font-medium text-amber-600 dark:text-amber-400'
+      : 'font-medium text-emerald-600 dark:text-emerald-400',
     tooltip,
+  };
+});
+
+const lastUpdateInfo = computed(() => {
+  const formatted = formatCardTimestamp(props.misub.lastUpdate);
+  if (!formatted) return null;
+  return {
+    label: formatted.label,
+    tooltip: `${t('subscriptions.lastUpdateLabel')} · ${formatted.fullDateTime}`,
   };
 });
 </script>
@@ -314,9 +343,9 @@ const nodeCacheInfo = computed(() => {
     @click="isSelectionMode ? emit('toggle-select') : null"
   >
     <div class="relative z-10 flex flex-col h-full">
-      <div class="flex items-center justify-between gap-2">
-        <div class="flex min-w-0 items-center gap-1.5 overflow-hidden">
-          <div v-if="isSelectionMode" class="shrink-0 mr-0.5">
+      <div class="flex items-start justify-between gap-2">
+        <div class="flex min-h-7 min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+          <div v-if="isSelectionMode" class="shrink-0">
             <div
               :class="isSelected ? 'bg-accent border-accent text-accent-fg' : 'border-line-strong bg-transparent'"
               class="w-4 h-4 rounded-sm border flex items-center justify-center transition-colors"
@@ -325,167 +354,179 @@ const nodeCacheInfo = computed(() => {
             </div>
           </div>
 
-          <span
-            :class="protocolStyle.style"
-            class="inline-flex h-5 items-center gap-1.5 shrink-0 rounded-md border px-2 text-xs font-mono leading-none uppercase tracking-wider"
+          <h3
+            :title="misub.name || t('subscriptions.unnamed')"
+            class="max-w-full truncate text-base font-semibold leading-snug text-fg"
           >
-            <span :class="protocolStyle.dot" class="h-1.5 w-1.5 rounded-full shrink-0"></span>
-            {{ protocolStyle.text }}
-          </span>
+            {{ misub.name || t('subscriptions.unnamed') }}
+          </h3>
 
           <div
-            v-if="subTags.length > 0"
-            class="flex min-w-0 items-center gap-1.5 overflow-hidden"
-            data-testid="subscription-card-tags"
+            v-if="rootDomain || (effectiveDetectedName && effectiveDetectedName !== misub.name)"
+            class="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-fg-muted"
           >
-            <button
-              v-for="tag in visibleTags"
-              :key="tag"
-              :title="tag"
-              class="inline-flex h-5 max-w-[96px] sm:max-w-[110px] shrink-0 items-center rounded-md border border-line bg-transparent px-2 text-xs font-medium leading-none text-fg-muted transition-colors hover:bg-hover hover:text-fg cursor-pointer"
-              data-testid="subscription-tag-badge"
-              type="button"
-              @click.stop="emit('filter-tag', tag)"
+            <!-- 机场主域名：可点击访问官网 -->
+            <a
+              v-if="rootDomain"
+              :href="`https://${rootDomain}`"
+              :title="t('subscriptions.visitSite', { domain: rootDomain })"
+              class="inline-flex min-w-0 items-center gap-1 font-mono text-fg-muted hover:text-fg"
+              rel="noopener noreferrer"
+              target="_blank"
+              @click.stop
             >
-              <span class="truncate">{{ tag }}</span>
-            </button>
-            <span
-              v-if="overflowCount > 0"
-              :title="subTags.join(', ')"
-              class="inline-flex h-5 shrink-0 items-center rounded-md border border-line bg-transparent px-2 text-xs font-mono leading-none text-fg-subtle"
-            >
-              +{{ overflowCount }}
-            </span>
+              <ExternalLink class="h-3 w-3 shrink-0" />
+              <span class="truncate">{{ rootDomain }}</span>
+            </a>
+            <!-- 机场识别结果：优先响应头自报名称，其次官网标题。仅作提示，不覆盖用户命名。 -->
+            <template v-if="effectiveDetectedName && effectiveDetectedName !== misub.name">
+              <span v-if="rootDomain" aria-hidden="true" class="text-fg-subtle">·</span>
+              <div
+                :title="t('subscriptions.detectedNameHint')"
+                class="inline-flex min-w-0 items-center gap-1 text-fg-muted"
+              >
+                <Lock aria-hidden="true" class="h-3 w-3 shrink-0" />
+                <span class="truncate">{{ effectiveDetectedName }}</span>
+                <button
+                  :title="t('subscriptions.applyDetectedName')"
+                  class="shrink-0 font-medium text-fg hover:text-fg-muted underline underline-offset-2 transition-colors"
+                  type="button"
+                  @click.stop="emit('applyDetectedName', effectiveDetectedName)"
+                >
+                  {{ t('subscriptions.applyDetectedNameShort') }}
+                </button>
+              </div>
+            </template>
+            <!-- 未识别到名称时：提供手动触发识别（抓官网标题），按需请求 -->
+            <template v-else-if="rootDomain && !localDetectedName">
+              <span aria-hidden="true" class="text-fg-subtle">·</span>
+              <button
+                :disabled="detecting"
+                :title="t('subscriptions.detectNameHint')"
+                class="shrink-0 text-fg-subtle hover:text-fg transition-colors"
+                type="button"
+                @click.stop="handleDetect"
+              >
+                {{ detecting ? t('subscriptions.detecting') : t('subscriptions.detectName') }}
+              </button>
+            </template>
           </div>
-
-          <span
-            v-if="expiryInfo"
-            :class="expiryInfo.style"
-            class="inline-flex h-5 items-center gap-1.5 shrink-0 rounded-md border border-line bg-transparent px-2 text-xs font-mono leading-none"
-          >
-            <span :class="expiryInfo.dot" class="h-1.5 w-1.5 rounded-full shrink-0"></span>
-            {{ expiryInfo.daysRemaining }}
-          </span>
-
-          <span
-            v-if="isAutoUpdatePaused(misub)"
-            :title="t('subscriptions.autoUpdatePausedHint')"
-            class="inline-flex h-5 items-center gap-1.5 shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 text-xs font-medium leading-none text-amber-400"
-            data-testid="subscription-auto-update-paused-badge"
-          >
-            <span class="h-1.5 w-1.5 rounded-full shrink-0 bg-amber-400"></span>
-            {{ t('subscriptions.autoUpdatePausedBadge') }}
-          </span>
-
-          <span
-            v-if="nodeCacheInfo"
-            :class="nodeCacheInfo.badgeClass"
-            :title="nodeCacheInfo.tooltip"
-            class="inline-flex h-5 items-center gap-1 shrink-0 rounded-md border px-2 text-xs font-mono leading-none"
-            data-testid="subscription-node-cache-badge"
-          >
-            <ShieldAlert v-if="nodeCacheInfo.hasCache && nodeCacheInfo.isStale" class="h-3 w-3 shrink-0" />
-            <ShieldCheck v-else-if="nodeCacheInfo.hasCache" class="h-3 w-3 shrink-0" />
-            <Shield v-else class="h-3 w-3 shrink-0" />
-            <span>{{ nodeCacheInfo.label }}</span>
-          </span>
         </div>
 
         <div
           v-if="!isSelectionMode"
-          class="shrink-0 flex items-center gap-0.5 opacity-100 md:opacity-65 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity duration-200"
+          class="shrink-0 flex items-center gap-0.5 opacity-100 md:opacity-75 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity duration-200"
         >
-          <button
-            :aria-label="t('actions.previewNodes')"
-            :title="t('actions.previewNodes')"
-            class="flex h-8 w-8 md:h-7 md:w-7 items-center justify-center rounded-md border border-transparent hover:border-line-strong hover:bg-hover text-fg-muted hover:text-fg transition-colors"
-            @click.stop="emit('preview')"
-          >
-            <Eye class="w-4 h-4" />
-          </button>
-          <button
-            :aria-label="t('actions.showQrCode')"
-            :title="t('actions.showQrCode')"
-            class="flex h-8 w-8 md:h-7 md:w-7 items-center justify-center rounded-md border border-transparent hover:border-line-strong hover:bg-hover text-fg-muted hover:text-fg transition-colors"
-            @click.stop="emit('qrcode')"
-          >
-            <QrCode class="w-4 h-4" stroke-width="1.5" />
-          </button>
           <button
             :aria-label="t('actions.edit')"
             :title="t('actions.edit')"
-            class="flex h-8 w-8 md:h-7 md:w-7 items-center justify-center rounded-md border border-transparent hover:border-line-strong hover:bg-hover text-fg-muted hover:text-fg transition-colors"
+            class="flex h-7 w-7 items-center justify-center rounded-md border border-transparent hover:border-line-strong hover:bg-hover text-fg-muted hover:text-fg transition-colors"
+            type="button"
             @click.stop="emit('edit')"
           >
             <Pencil class="w-4 h-4" />
           </button>
-          <button
-            :aria-label="t('actions.delete')"
-            :title="t('actions.delete')"
-            class="flex h-8 w-8 md:h-7 md:w-7 items-center justify-center rounded-md border border-transparent hover:border-red-900/60 hover:bg-red-950/40 text-fg-muted hover:text-red-400 transition-colors"
-            @click.stop="emit('delete')"
+          <MoreActionsMenu
+            :aria-label="t('actions.moreActions')"
+            :teleport-to-body="true"
+            menu-width-class="w-36"
+            trigger-class="h-7 w-7 border-transparent"
           >
-            <Trash2 class="w-4 h-4" />
-          </button>
+            <template #menu="{ close }">
+              <button
+                class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left text-xs text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+                data-testid="subscription-menu-preview"
+                type="button"
+                @click="
+                  emit('preview');
+                  close();
+                "
+              >
+                <Eye class="h-3.5 w-3.5 shrink-0" />
+                <span>{{ t('actions.previewNodes') }}</span>
+              </button>
+              <button
+                class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left text-xs text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+                data-testid="subscription-menu-qrcode"
+                type="button"
+                @click="
+                  emit('qrcode');
+                  close();
+                "
+              >
+                <QrCode class="h-3.5 w-3.5 shrink-0" stroke-width="1.5" />
+                <span>{{ t('actions.showQrCode') }}</span>
+              </button>
+              <div class="my-1 border-t border-line"></div>
+              <button
+                class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-left text-xs text-red-400 transition-colors hover:bg-red-500/15 hover:text-red-400"
+                data-testid="subscription-menu-delete"
+                type="button"
+                @click="
+                  emit('delete');
+                  close();
+                "
+              >
+                <Trash2 class="h-3.5 w-3.5 shrink-0" />
+                <span>{{ t('actions.delete') }}</span>
+              </button>
+            </template>
+          </MoreActionsMenu>
         </div>
       </div>
 
-      <h3
-        :title="misub.name || t('subscriptions.unnamed')"
-        class="mt-2 truncate text-base font-semibold leading-snug text-fg"
-      >
-        {{ misub.name || t('subscriptions.unnamed') }}
-      </h3>
-
-      <div
-        v-if="rootDomain || (effectiveDetectedName && effectiveDetectedName !== misub.name)"
-        class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted"
-      >
-        <!-- 机场主域名：可点击访问官网 -->
-        <a
-          v-if="rootDomain"
-          :href="`https://${rootDomain}`"
-          :title="t('subscriptions.visitSite', { domain: rootDomain })"
-          class="inline-flex min-w-0 items-center gap-1 font-mono text-fg-muted hover:text-fg"
-          rel="noopener noreferrer"
-          target="_blank"
-          @click.stop
+      <div class="mt-2 flex flex-wrap items-center gap-1.5">
+        <span
+          :class="protocolStyle.style"
+          class="inline-flex h-5 items-center gap-1.5 shrink-0 rounded-md border px-2 text-xs font-mono leading-none uppercase tracking-wider"
         >
-          <ExternalLink class="h-3 w-3 shrink-0" />
-          <span class="truncate">{{ rootDomain }}</span>
-        </a>
-        <!-- 机场识别结果：优先响应头自报名称，其次官网标题。仅作提示，不覆盖用户命名。 -->
-        <template v-if="effectiveDetectedName && effectiveDetectedName !== misub.name">
-          <span v-if="rootDomain" aria-hidden="true" class="text-fg-subtle">·</span>
-          <div
-            :title="t('subscriptions.detectedNameHint')"
-            class="inline-flex min-w-0 items-center gap-1 text-fg-muted"
-          >
-            <Lock aria-hidden="true" class="h-3 w-3 shrink-0" />
-            <span class="truncate">{{ effectiveDetectedName }}</span>
-            <button
-              :title="t('subscriptions.applyDetectedName')"
-              class="shrink-0 font-medium text-fg hover:text-fg-muted underline underline-offset-2 transition-colors"
-              type="button"
-              @click.stop="emit('applyDetectedName', effectiveDetectedName)"
-            >
-              {{ t('subscriptions.applyDetectedNameShort') }}
-            </button>
-          </div>
-        </template>
-        <!-- 未识别到名称时：提供手动触发识别（抓官网标题），按需请求 -->
-        <template v-else-if="rootDomain && !localDetectedName">
-          <span aria-hidden="true" class="text-fg-subtle">·</span>
+          <span :class="protocolStyle.dot" class="h-1.5 w-1.5 rounded-full shrink-0"></span>
+          {{ protocolStyle.text }}
+        </span>
+
+        <div
+          v-if="subTags.length > 0"
+          class="flex flex-wrap items-center gap-1.5"
+          data-testid="subscription-card-tags"
+        >
           <button
-            :disabled="detecting"
-            :title="t('subscriptions.detectNameHint')"
-            class="shrink-0 text-fg-subtle hover:text-fg transition-colors"
+            v-for="tag in visibleTags"
+            :key="tag"
+            :title="tag"
+            class="inline-flex h-5 max-w-[110px] shrink-0 items-center rounded-md border border-line bg-transparent px-2 text-xs font-medium leading-none text-fg-muted transition-colors hover:bg-hover hover:text-fg cursor-pointer"
+            data-testid="subscription-tag-badge"
             type="button"
-            @click.stop="handleDetect"
+            @click.stop="emit('filter-tag', tag)"
           >
-            {{ detecting ? t('subscriptions.detecting') : t('subscriptions.detectName') }}
+            <span class="truncate">{{ tag }}</span>
           </button>
-        </template>
+          <span
+            v-if="overflowCount > 0"
+            :title="subTags.join(', ')"
+            class="inline-flex h-5 shrink-0 items-center rounded-md border border-line bg-transparent px-2 text-xs font-mono leading-none text-fg-subtle"
+          >
+            +{{ overflowCount }}
+          </span>
+        </div>
+
+        <span
+          v-if="expiryInfo"
+          :class="expiryInfo.style"
+          class="inline-flex h-5 items-center gap-1.5 shrink-0 rounded-md border border-line bg-transparent px-2 text-xs font-mono leading-none"
+        >
+          <span :class="expiryInfo.dot" class="h-1.5 w-1.5 rounded-full shrink-0"></span>
+          {{ expiryInfo.daysRemaining }}
+        </span>
+
+        <span
+          v-if="isAutoUpdatePaused(misub)"
+          :title="t('subscriptions.autoUpdatePausedHint')"
+          class="inline-flex h-5 items-center gap-1.5 shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 text-xs font-medium leading-none text-amber-400"
+          data-testid="subscription-auto-update-paused-badge"
+        >
+          <span class="h-1.5 w-1.5 rounded-full shrink-0 bg-amber-400"></span>
+          {{ t('subscriptions.autoUpdatePausedBadge') }}
+        </span>
       </div>
 
       <div
@@ -516,7 +557,7 @@ const nodeCacheInfo = computed(() => {
         :class="
           trafficInfo
             ? 'mb-2.5 flex flex-1 flex-col justify-center gap-2 rounded-md border border-line bg-transparent px-3 py-2.5'
-            : 'mb-2.5 flex flex-1 flex-col justify-center rounded-md border border-line/70 bg-transparent px-3 py-2 text-xs'
+            : 'mb-2.5 flex flex-1 flex-col justify-center gap-2 rounded-md border border-line/70 bg-transparent px-3 py-2 text-xs'
         "
       >
         <template v-if="trafficInfo">
@@ -555,6 +596,38 @@ const nodeCacheInfo = computed(() => {
                 : t('subscriptions.nodeCount', { count: misub.nodeCount || 0 })
             }}
           </span>
+        </div>
+
+        <div
+          v-if="lastUpdateInfo || nodeCacheInfo"
+          class="space-y-1.5 border-t border-line/60 pt-2 text-xs"
+        >
+          <div v-if="lastUpdateInfo" class="flex items-center justify-between gap-2">
+            <span class="text-fg-muted">{{ t('subscriptions.lastUpdateLabel') }}</span>
+            <span
+              :title="lastUpdateInfo.tooltip"
+              class="inline-flex items-center gap-1 shrink-0 font-mono text-xs leading-none text-fg-muted"
+              data-testid="subscription-last-update"
+            >
+              <Clock class="h-3 w-3 shrink-0" />
+              <span>{{ lastUpdateInfo.label }}</span>
+            </span>
+          </div>
+
+          <div v-if="nodeCacheInfo" class="flex items-center justify-between gap-2">
+            <span class="text-fg-muted">{{ t('subscriptions.nodeCacheTimeLabel') }}</span>
+            <span
+              :class="nodeCacheInfo.textClass"
+              :title="nodeCacheInfo.tooltip"
+              class="inline-flex items-center gap-1 shrink-0 font-mono text-xs leading-none"
+              data-testid="subscription-node-cache-badge"
+            >
+              <ShieldAlert v-if="nodeCacheInfo.hasCache && nodeCacheInfo.isStale" class="h-3 w-3 shrink-0" />
+              <ShieldCheck v-else-if="nodeCacheInfo.hasCache" class="h-3 w-3 shrink-0" />
+              <Shield v-else class="h-3 w-3 shrink-0" />
+              <span>{{ nodeCacheInfo.label }}</span>
+            </span>
+          </div>
         </div>
       </div>
 

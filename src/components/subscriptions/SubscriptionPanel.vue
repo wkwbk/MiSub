@@ -5,6 +5,8 @@ import { Plus, Search, Upload, X } from '@lucide/vue';
 import draggable from 'vuedraggable';
 import Card from '@/components/subscriptions/Card.vue';
 import BulkOperations from '@/components/nodes/ManualNodePanel/BulkOperations.vue';
+import ResourceBatchRenameModal from '@/components/modals/ResourceBatchRenameModal.vue';
+import ResourceExportModal from '@/components/modals/ResourceExportModal.vue';
 import MoreActionsMenu from '@/components/shared/MoreActionsMenu.vue';
 import PanelPagination from '@/components/shared/PanelPagination.vue';
 import SortingBanner from '@/components/shared/SortingBanner.vue';
@@ -12,13 +14,13 @@ import TagFilterBar from '@/components/shared/TagFilterBar.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import { DEFAULT_LIST_PAGE_SIZE, normalizeListPageSize } from '@/constants/pagination.js';
 import { useI18n } from '@/i18n/index.js';
-import { useDataStore } from '@/stores/useDataStore.js';
+import { useDataStore, type ResourceRenameUpdate } from '@/stores/useDataStore.js';
+import type { ResourceScope } from '@/composables/common/resource-batch-rename.js';
 import { hasDragOrderChanged, type DragEndEvent } from '@/composables/useSortingMode.js';
 import { scrollToPaginationStart } from '@/utils/scroll.js';
+import { filterSubscriptions } from '@/utils/subscription-filter.js';
 import {
   collectTags,
-  getItemTags,
-  matchesTagFilter,
   normalizeActiveTagFilters,
   toggleTagFilterValue,
 } from '@/utils/tags.js';
@@ -82,6 +84,7 @@ const emit = defineEmits<{
   'set-tag-filters': [filters: string[]];
   'manage-tags': [];
   'open-batch-tag-modal': [ids: string[]];
+  'batch-rename-subscriptions': [updates: ResourceRenameUpdate[]];
   'batch-delete-subscriptions': [ids: string[]];
   changePage: [page: number];
   'update:itemsPerPage': [itemsPerPage: number];
@@ -117,6 +120,35 @@ const handleBatchDelete = () => {
   isSelectionMode.value = false;
 };
 
+const showBatchRenameModal = ref(false);
+const batchRenameInitialScope = ref<ResourceScope>('selected');
+const showExportModal = ref(false);
+const exportInitialScope = ref<ResourceScope>('selected');
+
+const hasActiveFilters = computed(() => Boolean(String(props.searchQuery || '').trim()) || currentTagFilters.value.length > 0);
+
+const resolveInitialModalScope = (preferredScope?: ResourceScope): ResourceScope => {
+  if (preferredScope) return preferredScope;
+  if (selectedSubscriptionIds.value.size > 0) return 'selected';
+  if (hasActiveFilters.value) return 'filtered';
+  return 'all';
+};
+
+const openBatchRenameModal = (preferredScope?: ResourceScope) => {
+  batchRenameInitialScope.value = resolveInitialModalScope(preferredScope);
+  showBatchRenameModal.value = true;
+};
+
+const openExportModal = (preferredScope?: ResourceScope) => {
+  exportInitialScope.value = resolveInitialModalScope(preferredScope);
+  showExportModal.value = true;
+};
+
+const handleConfirmBatchRename = (updates: ResourceRenameUpdate[]) => {
+  emit('batch-rename-subscriptions', updates);
+  showBatchRenameModal.value = false;
+};
+
 const searchModel = computed({
   get: () => props.searchQuery,
   set: (value: string) => emit('updateSearch', value),
@@ -141,30 +173,7 @@ const toggleTag = (tag: string) => {
 const availableTags = computed(() => (Array.isArray(props.tags) ? props.tags : collectTags(props.subscriptions)));
 
 const matchedSubscriptions = computed(() => {
-  const list = (props.subscriptions || []).filter((sub) => matchesTagFilter(sub, currentTagFilters.value));
-
-  const query = String(props.searchQuery || '')
-    .trim()
-    .toLowerCase();
-  if (!query) return list;
-
-  return list.filter((sub) =>
-    [
-      sub.name,
-      sub.description,
-      sub.remark,
-      sub.note,
-      sub.notes,
-      sub.website,
-      sub.url,
-      sub.customId,
-      ...getItemTags(sub),
-    ].some((value) =>
-      String(value || '')
-        .toLowerCase()
-        .includes(query),
-    ),
-  );
+  return filterSubscriptions(props.subscriptions || [], props.searchQuery, currentTagFilters.value);
 });
 
 const visibleCount = computed(() => {
@@ -357,6 +366,30 @@ watch(totalPages, (nextTotal) => {
               >
                 {{ isSelectionMode ? t('actions.exitBatch') : t('actions.bulkActions') }}
               </button>
+              <button
+                :disabled="subscriptions.length === 0"
+                class="w-full text-left px-3 py-2 rounded text-xs text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                data-testid="export-subscriptions-btn"
+                type="button"
+                @click="
+                  openExportModal();
+                  close?.();
+                "
+              >
+                {{ t('resourceExport.subscriptionTitle') }}
+              </button>
+              <button
+                :disabled="subscriptions.length === 0"
+                class="w-full text-left px-3 py-2 rounded text-xs text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                data-testid="batch-rename-subscriptions-btn"
+                type="button"
+                @click="
+                  openBatchRenameModal();
+                  close?.();
+                "
+              >
+                {{ t('actions.batchRename') }}
+              </button>
               <div class="my-1 border-t border-line"></div>
               <button
                 :disabled="isRefreshing"
@@ -473,6 +506,8 @@ watch(totalPages, (nextTotal) => {
       "
       @toggle-select-all="toggleSelectAll"
       @batch-tag="handleBatchTag"
+      @batch-rename="openBatchRenameModal('selected')"
+      @batch-export="openExportModal('selected')"
       @batch-delete="handleBatchDelete"
     />
     <div v-if="matchedSubscriptions.length > 0 && isSorting">
@@ -587,5 +622,26 @@ watch(totalPages, (nextTotal) => {
         @refresh="dataStore.fetchData(true)"
       />
     </div>
+
+    <ResourceBatchRenameModal
+      v-model:show="showBatchRenameModal"
+      :filtered-items="matchedSubscriptions"
+      :has-active-filters="hasActiveFilters"
+      :initial-scope="batchRenameInitialScope"
+      :items="subscriptions"
+      :selected-ids="selectedSubscriptionIds"
+      kind="subscription"
+      @confirm="handleConfirmBatchRename"
+    />
+
+    <ResourceExportModal
+      v-model:show="showExportModal"
+      :filtered-subscriptions="matchedSubscriptions"
+      :has-active-filters="hasActiveFilters"
+      :initial-scope="exportInitialScope"
+      :selected-ids="selectedSubscriptionIds"
+      :subscriptions="subscriptions"
+      kind="subscription"
+    />
   </div>
 </template>

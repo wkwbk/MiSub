@@ -145,10 +145,12 @@ const toggleSelectAll = () => {
 };
 
 const handleBatchTag = () => {
+  if (selectedNodeIds.value.size === 0) return;
   emit('open-batch-tag-modal', Array.from(selectedNodeIds.value));
 };
 
 const handleBatchDelete = () => {
+  if (selectedNodeIds.value.size === 0) return;
   emit('batch-delete-nodes', Array.from(selectedNodeIds.value));
   selectedNodeIds.value.clear();
   isSelectionMode.value = false;

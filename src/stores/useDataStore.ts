@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 import { computed, ref, type Ref } from 'vue';
-import { isValidRemoteSubscriptionUrl } from '@misub/core/utils/url-validators.js';
+import { isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 import { useToastStore } from '@/stores/useToastStore.js';
 import { useSettingsStore } from '@/stores/useSettingsStore.js';
 import { useEditorStore } from '@/stores/useEditorStore.js';
@@ -74,6 +74,11 @@ export interface NodeRenameUpdate {
   url: string;
 }
 
+export interface ResourceRenameUpdate {
+  id: string;
+  name: string;
+}
+
 export interface SubscriptionRuntimePatch {
   nodeCount?: number;
   lastGoodNodeCount?: number;
@@ -128,7 +133,13 @@ const COMMON_NON_PATCH_KEYS = [
   'downloadCount',
 ] as const;
 
-const MISUB_EPHEMERAL_KEYS = ['isUpdating', 'nodeCacheUpdatedAt', 'nodeCacheCount'] as const;
+const MISUB_EPHEMERAL_KEYS = [
+  'isUpdating',
+  'nodeCacheUpdatedAt',
+  'nodeCacheCount',
+  'skipInitialFetch',
+  'targetProfileIds',
+] as const;
 
 const MISUB_NON_PATCH_KEYS = [
   ...COMMON_NON_PATCH_KEYS,
@@ -497,9 +508,7 @@ export const useDataStore = defineStore('data', () => {
       payload.all
         ? subscriptions.value
             .filter((item) =>
-              kind === 'subscription'
-                ? Boolean(item.url && isValidRemoteSubscriptionUrl(item.url))
-                : Boolean(!item.url || !isValidRemoteSubscriptionUrl(item.url)),
+              kind === 'subscription' ? isRemoteSubscriptionItem(item) : !isRemoteSubscriptionItem(item),
             )
             .map((item) => item.id)
         : Array.isArray(payload.ids)
@@ -755,6 +764,76 @@ export const useDataStore = defineStore('data', () => {
     );
   }
 
+  async function batchRenameSubscriptionsRecord(
+    updates: ResourceRenameUpdate[],
+    options: { silent?: boolean } = {},
+  ): Promise<MutationResult<StoreMisubItem[]>> {
+    if (!Array.isArray(updates) || updates.length === 0) {
+      return { ok: true, data: [] };
+    }
+    const prevMap = new Map(subscriptions.value.map((item) => [item.id, item.name]));
+    const updateMap = new Map(updates.map((u) => [u.id, u.name]));
+
+    subscriptions.value = subscriptions.value.map((item) => {
+      const nextName = updateMap.get(item.id);
+      return nextName !== undefined ? normalizeMisubItem({ ...item, name: nextName }) : item;
+    });
+
+    return await runMutation(
+      async () => {
+        const response = await api.post(API_ENDPOINTS.SUBSCRIPTIONS_BATCH_RENAME, { updates });
+        const updatedList = (unwrapApiData<StoreMisubItem[]>(response) || []).map(normalizeMisubItem);
+        const updatedById = new Map(updatedList.map((item) => [item.id, item]));
+        subscriptions.value = subscriptions.value.map((item) => updatedById.get(item.id) || item);
+        return updatedList;
+      },
+      {
+        silent: options.silent,
+        onRollback: () => {
+          subscriptions.value = subscriptions.value.map((item) => {
+            if (!updateMap.has(item.id)) return item;
+            return normalizeMisubItem({ ...item, name: prevMap.get(item.id) ?? item.name });
+          });
+        },
+      },
+    );
+  }
+
+  async function batchRenameProfilesRecord(
+    updates: ResourceRenameUpdate[],
+    options: { silent?: boolean } = {},
+  ): Promise<MutationResult<StoreProfileConfig[]>> {
+    if (!Array.isArray(updates) || updates.length === 0) {
+      return { ok: true, data: [] };
+    }
+    const prevMap = new Map(profiles.value.map((item) => [item.id, item.name]));
+    const updateMap = new Map(updates.map((u) => [u.id, u.name]));
+
+    profiles.value = profiles.value.map((item) => {
+      const nextName = updateMap.get(item.id);
+      return nextName !== undefined ? normalizeProfileItem({ ...item, name: nextName }) : item;
+    });
+
+    return await runMutation(
+      async () => {
+        const response = await api.post(API_ENDPOINTS.PROFILES_BATCH_RENAME, { updates });
+        const updatedList = (unwrapApiData<StoreProfileConfig[]>(response) || []).map(normalizeProfileItem);
+        const updatedById = new Map(updatedList.map((item) => [item.id, item]));
+        profiles.value = profiles.value.map((item) => updatedById.get(item.id) || item);
+        return updatedList;
+      },
+      {
+        silent: options.silent,
+        onRollback: () => {
+          profiles.value = profiles.value.map((item) => {
+            if (!updateMap.has(item.id)) return item;
+            return normalizeProfileItem({ ...item, name: prevMap.get(item.id) ?? item.name });
+          });
+        },
+      },
+    );
+  }
+
   async function reorderRecords<T extends { id: string; tags?: string[] }>(
     adapter: CollectionAdapter<T>,
     orderedIds: string[],
@@ -970,6 +1049,7 @@ export const useDataStore = defineStore('data', () => {
     deleteSubscriptionRecord: subActions.deleteRecord,
     batchDeleteSubscriptionsRecord: subActions.batchDelete,
     batchUpdateSubscriptionTagsRecord: subActions.batchUpdateTags,
+    batchRenameSubscriptionsRecord,
     reorderSubscriptionsRecord: subActions.reorder,
     applySubscriptionRuntimeUpdate,
     syncSubscriptionFromServer,
@@ -991,6 +1071,7 @@ export const useDataStore = defineStore('data', () => {
     deleteProfileRecord: profileActions.deleteRecord,
     batchDeleteProfilesRecord: profileActions.batchDelete,
     batchUpdateProfileTagsRecord: profileActions.batchUpdateTags,
+    batchRenameProfilesRecord,
     reorderProfilesRecord: profileActions.reorder,
     syncProfileFromServer,
 

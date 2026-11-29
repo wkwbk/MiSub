@@ -201,7 +201,7 @@ describe('分享管理（Profiles）标签功能与公开卡片展示', () => {
     expect(decodeURIComponent(result)).toContain('家宽 - 香港原生');
   });
 
-  it('订阅管理与分享管理均支持批量设置标签与批量删除，且卡片标签统一位于左上角标题之前', async () => {
+  it('订阅管理与分享管理均支持批量设置标签与批量删除，且卡片标签统一位于标题下方独立徽章行', async () => {
     const dataStore = useDataStore();
     dataStore.subscriptions = [
       { id: 's1', name: '主力机场', url: 'https://a.test/sub', tags: ['主力'], enabled: true },
@@ -237,7 +237,7 @@ describe('分享管理（Profiles）标签功能与公开卡片展示', () => {
     expect(dataStore.profiles[0].tags).toEqual(['Clash', '家人']);
     expect(dataStore.profiles[1].tags).toEqual(['家人']);
 
-    // 验证订阅卡片与分享卡片的标签位于卡片标题之前（左上角）
+    // 验证订阅卡片与分享卡片的标签统一位于卡片标题之后的独立徽章行
     const subCardWrapper = mount(Card, {
       props: { misub: dataStore.subscriptions[0] },
       global: {
@@ -247,7 +247,7 @@ describe('分享管理（Profiles）标签功能与公开卡片展示', () => {
     });
     const subTagsEl = subCardWrapper.get('[data-testid="subscription-card-tags"]').element;
     const subTitleEl = subCardWrapper.get('h3').element;
-    expect(subTagsEl.compareDocumentPosition(subTitleEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(subTitleEl.compareDocumentPosition(subTagsEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     const profileCardWrapper = mount(ProfileCard, {
       props: { profile: dataStore.profiles[0] },
@@ -257,8 +257,8 @@ describe('分享管理（Profiles）标签功能与公开卡片展示', () => {
       },
     });
     const profileTagsEl = profileCardWrapper.get('[data-testid="profile-card-tags"]').element;
-    const profileTitleEl = profileCardWrapper.get('p').element;
-    expect(profileTagsEl.compareDocumentPosition(profileTitleEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const profileTitleEl = profileCardWrapper.get('h3').element;
+    expect(profileTitleEl.compareDocumentPosition(profileTagsEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     // 验证面板批量操作入口
     const subPanelWrapper = mount(SubscriptionPanel, {

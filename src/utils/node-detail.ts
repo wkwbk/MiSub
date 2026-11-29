@@ -1,5 +1,6 @@
 import type { ClashProxy } from '@misub/core/types.js';
 import { urlToClashProxy } from '@misub/core/protocols/url-to-clash.js';
+import { detectNodeProtocol } from '@misub/core/protocols/constants.js';
 import { extractHostAndPort } from '@/lib/utils.js';
 
 type NodeDetailItemKind = 'boolean' | 'array' | 'json' | 'string';
@@ -187,15 +188,14 @@ const FIELD_LABELS: Record<string, string> = {
   'reality-opts.support-x25519mlkem768': 'Reality X25519MLKEM768',
 };
 
-function detectProtocolFromUrl(url: unknown): string {
+function resolveDetailProtocol(url: unknown): string {
   if (!url || typeof url !== 'string') return 'unknown';
-  const match = url.trim().match(/^([a-z0-9+.-]+):\/\//i);
-  if (!match) return 'unknown';
-  const scheme = match[1].toLowerCase();
-  if (scheme === 'hy2') return 'hysteria2';
-  if (scheme === 'hy') return 'hysteria';
-  if (scheme === 'socks') return 'socks5';
-  return scheme;
+  const detected = detectNodeProtocol(url);
+  if (detected === 'naive') {
+    const match = url.trim().match(/^([a-z0-9+.-]+):\/\//i);
+    return match ? match[1].toLowerCase() : 'naive';
+  }
+  return detected;
 }
 
 function isPlainObject(val: unknown): val is Record<string, unknown> {
@@ -376,7 +376,7 @@ export function parseNodeDetail(
     return {
       parsed: true,
       name: fallbackName || cleanProxy.name || '',
-      protocol: String(cleanProxy.type || detectProtocolFromUrl(rawUrl)).toUpperCase(),
+      protocol: String(cleanProxy.type || resolveDetailProtocol(rawUrl)).toUpperCase(),
       server: cleanProxy.server || '',
       port: cleanProxy.port ?? '',
       proxy: cleanProxy,
@@ -388,7 +388,7 @@ export function parseNodeDetail(
   }
 
   const hostAndPort = rawUrl ? extractHostAndPort(rawUrl) : { host: '', port: '' };
-  const protocol = detectProtocolFromUrl(rawUrl);
+  const protocol = resolveDetailProtocol(rawUrl);
   const basicItems: NodeDetailItem[] = [];
   if (fallbackName) {
     flattenEntries('name', fallbackName, basicItems);

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { TokenAutoRotateConfig } from '@misub/core/types.js';
-import { Globe, Info, Languages, RefreshCw, RotateCw, SlidersHorizontal } from '@lucide/vue';
+import { Globe, Info, RefreshCw, RotateCw, Settings, SlidersHorizontal } from '@lucide/vue';
 import SettingCard from '@/components/settings/SettingCard.vue';
 import Input from '@/components/ui/Input.vue';
 import Select from '@/components/ui/Select.vue';
@@ -350,24 +350,48 @@ const subPortalRedirectUrlError = computed(() => {
 
 <template>
   <div class="space-y-4">
-    <!-- 默认显示语言 -->
+    <!-- 通用设置 -->
     <SettingCard
-      :description="t('settings.defaultLanguageDesc')"
-      :title="t('settings.defaultLanguageTitle')"
+      :description="t('settings.generalSettingsDesc')"
+      :title="t('settings.generalSettingsTitle')"
       tone="amber"
     >
       <template #icon>
-        <Languages class="h-4 w-4" />
+        <Settings class="h-4 w-4" />
       </template>
-      <div class="max-w-xs">
-        <Select
-          :model-value="settings.defaultLocale"
-          :options="[
-            { value: 'zh-CN', label: t('settings.defaultLanguageZh') },
-            { value: 'en-US', label: t('settings.defaultLanguageEn') },
-          ]"
-          @update:model-value="patchSettings({ defaultLocale: String($event) })"
-        />
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div>
+          <label class="block text-xs font-medium text-fg-muted mb-1.5" for="setting-defaultLocale">
+            {{ t('settings.defaultLanguageTitle') }}
+          </label>
+          <Select
+            id="setting-defaultLocale"
+            :model-value="settings.defaultLocale"
+            :options="[
+              { value: 'zh-CN', label: t('settings.defaultLanguageZh') },
+              { value: 'en-US', label: t('settings.defaultLanguageEn') },
+            ]"
+            @update:model-value="patchSettings({ defaultLocale: String($event) })"
+          />
+          <p class="mt-1.5 text-xs text-fg-subtle leading-relaxed">
+            {{ t('settings.defaultLanguageDesc') }}
+          </p>
+        </div>
+
+        <div>
+          <Input
+            id="setting-publicUrl"
+            :label="t('settings.publicUrlLabel')"
+            :model-value="settings.publicUrl"
+            class="rounded-md font-mono"
+            placeholder="https://sub.example.com"
+            type="url"
+            @update:model-value="patchSettings({ publicUrl: String($event ?? '') })"
+          />
+          <p class="mt-1.5 text-xs text-fg-subtle leading-relaxed">
+            {{ t('settings.publicUrlHint') }}
+          </p>
+        </div>
       </div>
     </SettingCard>
 
@@ -435,25 +459,11 @@ const subPortalRedirectUrlError = computed(() => {
         {{ t('settings.subscriptionTokenRotationHint') }}
       </p>
 
-      <!-- 公开站点地址 & Token 自动轮换 -->
-      <div class="mt-5 pt-5 border-t border-line-subtle space-y-5">
-        <div class="max-w-lg">
-          <Input
-            id="setting-publicUrl"
-            :label="t('settings.publicUrlLabel')"
-            :model-value="settings.publicUrl"
-            class="rounded-md font-mono"
-            placeholder="https://sub.example.com"
-            @update:model-value="patchSettings({ publicUrl: String($event ?? '') })"
-          />
-          <p class="mt-1.5 text-xs text-fg-subtle leading-relaxed">
-            {{ t('settings.publicUrlHint') }}
-          </p>
-        </div>
-
-        <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+      <!-- 默认订阅 Token 自动轮换 -->
+      <div class="mt-5 pt-5 border-t border-line-subtle space-y-3.5">
+        <div class="flex items-start justify-between gap-4">
           <div class="space-y-1 flex-1 min-w-0">
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <span class="text-sm font-medium text-fg">{{ t('settings.tokenAutoRotateTitle') }}</span>
               <span
                 v-if="formattedLastRotated"
@@ -467,12 +477,36 @@ const subPortalRedirectUrlError = computed(() => {
             </p>
           </div>
 
-          <div class="flex flex-wrap items-center gap-3 shrink-0">
-            <div class="flex items-center h-8 rounded-md border border-line bg-inset px-2.5">
+          <Switch
+            :model-value="Boolean(tokenAutoRotate.enabled)"
+            class="shrink-0 mt-0.5"
+            data-testid="token-auto-rotate-switch"
+            @update:model-value="patchTokenAutoRotate({ enabled: Boolean($event) })"
+          />
+        </div>
+
+        <div
+          class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-md border border-line-subtle bg-inset/40 px-3.5 py-2.5"
+        >
+          <div
+            :class="{ 'opacity-60': !tokenAutoRotate.enabled }"
+            class="flex items-center gap-2.5 transition-opacity"
+          >
+            <label
+              class="text-xs font-medium text-fg-muted whitespace-nowrap"
+              for="setting-token-rotate-interval"
+            >
+              {{ t('settings.tokenAutoRotateIntervalShort') }}
+            </label>
+            <div
+              class="flex items-center h-8 rounded-md border border-line bg-inset px-2.5 hover:border-line-strong focus-within:border-line-strong transition-colors"
+            >
               <input
+                id="setting-token-rotate-interval"
                 :aria-label="t('settings.tokenAutoRotateIntervalLabel')"
                 :value="tokenAutoRotate.intervalDays"
-                class="w-12 bg-transparent text-xs font-mono tabular-nums text-fg outline-none"
+                class="w-12 bg-transparent text-center text-xs font-mono tabular-nums text-fg outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                inputmode="numeric"
                 min="1"
                 type="number"
                 @input="
@@ -481,28 +515,22 @@ const subPortalRedirectUrlError = computed(() => {
                   })
                 "
               />
-              <span class="text-xs text-fg-subtle pl-2 ml-1 border-l border-line whitespace-nowrap">
+              <span class="text-xs text-fg-subtle select-none pl-2 ml-1 border-l border-line whitespace-nowrap">
                 {{ t('settings.daysUnit') }}
               </span>
             </div>
-
-            <button
-              :disabled="isRotatingNow"
-              class="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium rounded-md border border-line bg-transparent text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg disabled:opacity-50 transition-colors"
-              data-testid="rotate-mytoken-now-btn"
-              type="button"
-              @click="handleRotateTokenNow"
-            >
-              <RotateCw :class="{ 'animate-spin': isRotatingNow }" class="h-3.5 w-3.5" />
-              <span>{{ isRotatingNow ? t('settings.rotatingTokenNow') : t('settings.rotateTokenNowBtn') }}</span>
-            </button>
-
-            <Switch
-              :model-value="Boolean(tokenAutoRotate.enabled)"
-              data-testid="token-auto-rotate-switch"
-              @update:model-value="patchTokenAutoRotate({ enabled: Boolean($event) })"
-            />
           </div>
+
+          <button
+            :disabled="isRotatingNow"
+            class="inline-flex items-center justify-center gap-1.5 h-8 px-3 text-xs font-medium rounded-md border border-line bg-surface text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg disabled:opacity-50 transition-colors shrink-0"
+            data-testid="rotate-mytoken-now-btn"
+            type="button"
+            @click="handleRotateTokenNow"
+          >
+            <RotateCw :class="{ 'animate-spin': isRotatingNow }" class="h-3.5 w-3.5" />
+            <span>{{ isRotatingNow ? t('settings.rotatingTokenNow') : t('settings.rotateTokenNowBtn') }}</span>
+          </button>
         </div>
       </div>
     </SettingCard>

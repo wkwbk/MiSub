@@ -1,6 +1,11 @@
 import { computed, ref } from 'vue';
 import { storeToRefs } from 'pinia';
-import { useDataStore, type MutationResult, type RecordPatchOptions } from '@/stores/useDataStore.js';
+import {
+  useDataStore,
+  type MutationResult,
+  type RecordPatchOptions,
+  type ResourceRenameUpdate,
+} from '@/stores/useDataStore.js';
 import { useToastStore } from '@/stores/useToastStore.js';
 import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
 import type { TagBatchMode, TagBatchUpdatePayload } from '@/composables/useManualNodes.js';
@@ -10,13 +15,14 @@ import { TIMING } from '@/constants/timing.js';
 import { confirmAction } from '@/composables/useConfirm.js';
 import { t } from '@/i18n/index.js';
 import { isAutoUpdateEnabled } from '@misub/core/domain/auto-update.js';
+import { isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 import { useListPagination } from '@/composables/useListPagination.js';
+import { filterSubscriptions } from '@/utils/subscription-filter.js';
 import {
   applyItemTags,
   collectTags,
   computeBatchUpdatedTags,
   getItemTags,
-  matchesTagFilter,
   normalizeActiveTagFilters,
   normalizeTagList,
   normalizeTagName,
@@ -27,9 +33,13 @@ import {
 interface NodeCountPayload {
   count?: number;
   userInfo?: StoreMisubItem['userInfo'];
+  lastUpdate?: string | null;
+  lastUpdated?: string | null;
   data?: {
     count?: number;
     userInfo?: StoreMisubItem['userInfo'];
+    lastUpdate?: string | null;
+    lastUpdated?: string | null;
   };
 }
 
@@ -47,6 +57,7 @@ interface BatchUpdateResultItem {
   success?: boolean;
   nodeCount?: number;
   userInfo?: StoreMisubItem['userInfo'];
+  lastUpdated?: string | null;
   error?: string;
 }
 
@@ -65,7 +76,7 @@ export function useSubscriptions() {
   const { subscriptions: allSubscriptions } = storeToRefs(dataStore);
 
   const subscriptions = computed<StoreMisubItem[]>(() => {
-    return (allSubscriptions.value || []).filter((sub) => sub.url && /^https?:\/\//.test(sub.url));
+    return (allSubscriptions.value || []).filter((sub) => isRemoteSubscriptionItem(sub));
   });
 
   const searchQuery = ref('');
@@ -160,28 +171,7 @@ export function useSubscriptions() {
   }
 
   const filteredSubscriptions = computed<StoreMisubItem[]>(() => {
-    const tagMatched = subscriptions.value.filter((sub) => matchesTagFilter(sub, activeTagFilters.value));
-
-    const query = searchQuery.value.trim().toLowerCase();
-    if (!query) return tagMatched;
-
-    return tagMatched.filter((sub) =>
-      [
-        sub.name,
-        sub.description,
-        sub.remark,
-        sub.note,
-        sub.notes,
-        sub.website,
-        sub.url,
-        sub.customId,
-        ...getItemTags(sub),
-      ].some((value) =>
-        String(value || '')
-          .toLowerCase()
-          .includes(query),
-      ),
-    );
+    return filterSubscriptions(subscriptions.value, searchQuery.value, activeTagFilters.value);
   });
 
   const {
@@ -219,7 +209,7 @@ export function useSubscriptions() {
   async function handleUpdateNodeCount(subId: string, isInitialLoad = false): Promise<boolean> {
     const subToUpdate = subscriptions.value.find((s) => s.id === subId);
     if (!subToUpdate) return false;
-    if (!subToUpdate.url.startsWith('http')) return false;
+    if (!isRemoteSubscriptionItem(subToUpdate)) return false;
     if (!isInitialLoad && subToUpdate.isUpdating) return false;
 
     if (!isInitialLoad) {
@@ -250,6 +240,9 @@ export function useSubscriptions() {
         {
           subscriptionId: subToUpdate.id,
           persist: true,
+          ...(subToUpdate.customHeaders && Object.keys(subToUpdate.customHeaders).length > 0
+            ? { customHeaders: subToUpdate.customHeaders }
+            : {}),
         },
       )) as FetchNodeCountResult;
 
@@ -296,9 +289,17 @@ export function useSubscriptions() {
       }
 
       const data = result.data?.data || result.data || {};
+      const nextCount = data.count || 0;
+      const shouldPreserveCached =
+        subToUpdate.enableNodeCache === true && nextCount <= 0 && (subToUpdate.nodeCount ?? 0) > 0;
       dataStore.applySubscriptionRuntimeUpdate(subToUpdate.id, {
-        nodeCount: data.count || 0,
-        userInfo: data.userInfo || null,
+        ...(shouldPreserveCached
+          ? {}
+          : {
+              nodeCount: nextCount,
+              userInfo: data.userInfo || null,
+            }),
+        lastUpdate: data.lastUpdate || data.lastUpdated || new Date().toISOString(),
         lastError: null,
       });
 
@@ -336,10 +337,13 @@ export function useSubscriptions() {
     return await dataStore.patchSubscription(id, { enabled });
   }
 
-  async function addSubscription(sub: StoreMisubItem): Promise<MutationResult<StoreMisubItem>> {
+  async function addSubscription(
+    sub: StoreMisubItem,
+    options: { skipInitialFetch?: boolean } = {},
+  ): Promise<MutationResult<StoreMisubItem>> {
     const normalized = applyItemTags(sub, sub.tags);
     const res = await dataStore.createSubscription(normalized);
-    if (res.ok && res.data?.id) {
+    if (res.ok && res.data?.id && !options.skipInitialFetch) {
       void handleUpdateNodeCount(res.data.id);
     }
     return res;
@@ -347,8 +351,9 @@ export function useSubscriptions() {
 
   async function updateSubscription(
     updatedSub: StoreMisubItem,
-    options: RecordPatchOptions = {},
+    options: RecordPatchOptions & { skipInitialFetch?: boolean } = {},
   ): Promise<MutationResult<StoreMisubItem>> {
+    const { skipInitialFetch, ...recordOptions } = options;
     const originalSub = subscriptions.value.find((s) => s.id === updatedSub.id);
     const urlChanged = Boolean(originalSub && originalSub.url !== updatedSub.url);
     const rawTags = updatedSub.tags !== undefined ? updatedSub.tags : getItemTags(updatedSub);
@@ -370,10 +375,12 @@ export function useSubscriptions() {
       ...patchFields
     } = normalized;
 
-    const res = await dataStore.updateSubscriptionRecord(normalized.id, patchFields, options);
+    const res = await dataStore.updateSubscriptionRecord(normalized.id, patchFields, recordOptions);
     if (res.ok && urlChanged) {
       dataStore.applySubscriptionRuntimeUpdate(normalized.id, { nodeCount: 0 });
-      void handleUpdateNodeCount(normalized.id);
+      if (!skipInitialFetch) {
+        void handleUpdateNodeCount(normalized.id);
+      }
     }
     return res;
   }
@@ -427,6 +434,20 @@ export function useSubscriptions() {
     return res;
   }
 
+  async function batchRenameSubscriptions(
+    updates: ResourceRenameUpdate[],
+    options: { silent?: boolean } = {},
+  ): Promise<MutationResult<StoreMisubItem[]>> {
+    if (!Array.isArray(updates) || updates.length === 0) {
+      return { ok: true, data: [] };
+    }
+    const res = await dataStore.batchRenameSubscriptionsRecord(updates, options);
+    if (res.ok && !options.silent) {
+      showToast(t('subscriptions.batchRenamed', { count: updates.length }), 'success');
+    }
+    return res;
+  }
+
   async function batchDeleteSubscriptions(subIds: string[]) {
     if (!subIds || subIds.length === 0) {
       return { ok: true, data: { deletedIds: [], updatedProfiles: [] } };
@@ -462,7 +483,7 @@ export function useSubscriptions() {
     }
 
     const createdList = createRes.data || prepared;
-    const subsToUpdate = createdList.filter((sub) => sub.url && sub.url.startsWith('http'));
+    const subsToUpdate = createdList.filter((sub) => isRemoteSubscriptionItem(sub));
 
     if (subsToUpdate.length > 0) {
       showToast(t('subscriptions.batchUpdating', { count: subsToUpdate.length }), 'info');
@@ -520,8 +541,7 @@ export function useSubscriptions() {
     const subsToUpdate = subscriptions.value.filter(
       (sub) =>
         sub.enabled &&
-        sub.url &&
-        sub.url.startsWith('http') &&
+        isRemoteSubscriptionItem(sub) &&
         isAutoUpdateEnabled({ autoUpdate: sub.autoUpdate }) &&
         !sub.isUpdating,
     );
@@ -550,6 +570,9 @@ export function useSubscriptions() {
           fetchProxy: sub.fetchProxy,
           plusAsSpace: Boolean(sub.plusAsSpace),
           customUserAgent: sub.customUserAgent,
+          ...(sub.customHeaders && Object.keys(sub.customHeaders).length > 0
+            ? { customHeaders: sub.customHeaders }
+            : {}),
         })),
       )) as BatchUpdateResponseShape | null;
 
@@ -565,9 +588,16 @@ export function useSubscriptions() {
         for (const sub of subsToUpdate) {
           const updateResult = resultMap.get(sub.id);
           if (updateResult?.success) {
+            const nextCount = updateResult.nodeCount ?? 0;
+            const shouldPreserveCached = sub.enableNodeCache === true && nextCount <= 0 && (sub.nodeCount ?? 0) > 0;
             dataStore.applySubscriptionRuntimeUpdate(sub.id, {
-              nodeCount: updateResult.nodeCount ?? 0,
-              ...(updateResult.userInfo !== undefined ? { userInfo: updateResult.userInfo } : {}),
+              ...(shouldPreserveCached
+                ? {}
+                : {
+                    nodeCount: nextCount,
+                    ...(updateResult.userInfo !== undefined ? { userInfo: updateResult.userInfo } : {}),
+                  }),
+              lastUpdate: updateResult.lastUpdated || new Date().toISOString(),
               lastError: null,
             });
             successCount++;
@@ -609,8 +639,7 @@ export function useSubscriptions() {
       const subsToUpdate = subscriptions.value.filter(
         (sub) =>
           sub.enabled &&
-          sub.url &&
-          sub.url.startsWith('http') &&
+          isRemoteSubscriptionItem(sub) &&
           isAutoUpdateEnabled({ autoUpdate: sub.autoUpdate }) &&
           !sub.isUpdating,
       );
@@ -681,7 +710,7 @@ export function useSubscriptions() {
         : reorderedVisible;
 
     const currentManualNodes = (allSubscriptions.value || []).filter(
-      (item) => !item.url || !/^https?:\/\//.test(item.url),
+      (item) => !isRemoteSubscriptionItem(item),
     );
     const mergedList = [...orderedSubs, ...currentManualNodes];
     return await dataStore.reorderSubscriptionsRecord(
@@ -717,6 +746,7 @@ export function useSubscriptions() {
     deleteSubscription,
     deleteAllSubscriptions,
     batchUpdateSubscriptionTags,
+    batchRenameSubscriptions,
     batchDeleteSubscriptions,
     addSubscriptionsFromBulk,
     handleUpdateNodeCount,

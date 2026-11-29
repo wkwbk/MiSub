@@ -94,6 +94,10 @@ const testProxyConnectivity = async (): Promise<void> => {
       {
         subscriptionId: props.editingSubscription.id,
         persist: false,
+        ...(props.editingSubscription.customHeaders &&
+        Object.keys(props.editingSubscription.customHeaders).length > 0
+          ? { customHeaders: props.editingSubscription.customHeaders }
+          : {}),
       },
     );
     if (res.success) {

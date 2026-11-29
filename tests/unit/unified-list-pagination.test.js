@@ -115,6 +115,82 @@ describe('Unified list pagination across nodes, subscriptions, and profiles', ()
     expect(search.paginatedNodes.value).toHaveLength(30);
   });
 
+  it('matches manual nodes in useManualNodeSearchPagination by domain, host:port, IPv4, IPv6, VMess, and SS base64 while ignoring query noise', () => {
+    const vmessPayload = Buffer.from(
+      JSON.stringify({ v: '2', ps: 'VMessNode', add: 'vmess-edge.example.com', port: '8443', id: 'uuid' }),
+      'utf8',
+    ).toString('base64');
+    const ssBase64 = Buffer.from('aes-256-gcm:secretpass@ss-edge.example.org:8388', 'utf8').toString('base64');
+
+    const nodes = ref([
+      {
+        id: 'n-vless',
+        name: 'HK-Line',
+        url: 'vless://uuid@hk-node.example.com:443?sni=noise.sni.example&host=noise.host.example#HK-Line',
+        enabled: true,
+      },
+      {
+        id: 'n-ipv4',
+        name: 'US-Direct',
+        url: 'trojan://pass@198.51.100.25:2053#US-Direct',
+        enabled: true,
+      },
+      {
+        id: 'n-ipv6',
+        name: 'JP-v6',
+        url: 'hysteria2://pass@[2001:db8::99]:443#JP-v6',
+        enabled: true,
+      },
+      {
+        id: 'n-vmess',
+        name: 'VMess-SG',
+        url: `vmess://${vmessPayload}`,
+        enabled: true,
+      },
+      {
+        id: 'n-ss',
+        name: 'SS-Base64',
+        url: `ss://${ssBase64}#SS-Base64`,
+        enabled: true,
+      },
+    ]);
+
+    const searchTerm = ref('');
+    const search = useManualNodeSearchPagination({
+      manualNodes: nodes,
+      paginatedManualNodes: computed(() => nodes.value),
+      initialSearchTerm: searchTerm,
+      activeTagFilters: ref([]),
+    });
+
+    search.localSearchTerm.value = 'hk-node.example.com';
+    expect(search.filteredNodes.value.map((n) => n.id)).toEqual(['n-vless']);
+
+    search.localSearchTerm.value = 'hk-node.example.com:443';
+    expect(search.filteredNodes.value.map((n) => n.id)).toEqual(['n-vless']);
+
+    search.localSearchTerm.value = '198.51.100.25';
+    expect(search.filteredNodes.value.map((n) => n.id)).toEqual(['n-ipv4']);
+
+    search.localSearchTerm.value = '2001:db8::99';
+    expect(search.filteredNodes.value.map((n) => n.id)).toEqual(['n-ipv6']);
+
+    search.localSearchTerm.value = '[2001:db8::99]:443';
+    expect(search.filteredNodes.value.map((n) => n.id)).toEqual(['n-ipv6']);
+
+    search.localSearchTerm.value = 'vmess-edge.example.com';
+    expect(search.filteredNodes.value.map((n) => n.id)).toEqual(['n-vmess']);
+
+    search.localSearchTerm.value = 'ss-edge.example.org';
+    expect(search.filteredNodes.value.map((n) => n.id)).toEqual(['n-ss']);
+
+    search.localSearchTerm.value = 'noise.sni.example';
+    expect(search.filteredNodes.value).toEqual([]);
+
+    search.localSearchTerm.value = 'noise.host.example';
+    expect(search.filteredNodes.value).toEqual([]);
+  });
+
   it('uses generic item total text in PanelPagination and shows selector when total exceeds 12', () => {
     const wrapper = mount(PanelPagination, {
       props: {

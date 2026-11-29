@@ -4,6 +4,8 @@ import {
   detectNodeProtocol as detectCoreNodeProtocol,
   NODE_PROTOCOL_REGEX,
 } from '@misub/core/protocols/constants.js';
+import { isManualNodeItem, isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
+import { sanitizeCustomHeaders } from '@misub/core/utils/custom-headers.js';
 
 export interface ExternalSubscriptionDto {
   id: string;
@@ -14,6 +16,7 @@ export interface ExternalSubscriptionDto {
   autoUpdate: boolean;
   tags: string[];
   userAgent: string;
+  customHeaders: Record<string, string>;
   proxy: string;
   nodeCount: number;
   userInfo: SubscriptionUserInfo | null;
@@ -71,9 +74,7 @@ type ProfileRecordLike = Partial<ProfileConfig> & {
 };
 
 export function isRemoteSubscription(item: unknown): item is SubscriptionItem {
-  if (typeof item !== 'object' || item === null) return false;
-  const candidate = item as { url?: unknown };
-  return typeof candidate.url === 'string' && /^https?:\/\//i.test(candidate.url.trim());
+  return isRemoteSubscriptionItem(item);
 }
 
 export function isManualNode(item: unknown): item is ManualNodeItem {
@@ -81,7 +82,8 @@ export function isManualNode(item: unknown): item is ManualNodeItem {
   const candidate = item as { url?: unknown };
   if (typeof candidate.url !== 'string') return false;
   const url = candidate.url.trim();
-  if (!url || /^https?:\/\//i.test(url)) return false;
+  if (!url) return false;
+  if (/^https?:\/\//i.test(url)) return isManualNodeItem(item);
   return NODE_PROTOCOL_REGEX.test(url);
 }
 
@@ -100,6 +102,7 @@ export function toExternalSubscription(item: SubscriptionRecordLike): ExternalSu
     autoUpdate: item.autoUpdate !== false,
     tags: Array.isArray(item.tags) ? item.tags : [],
     userAgent: item.userAgent || item.customUserAgent || '',
+    customHeaders: sanitizeCustomHeaders(item.customHeaders),
     proxy: item.proxy || item.fetchProxy || '',
     nodeCount: Number(item.nodeCount) || 0,
     userInfo: item.userInfo || null,

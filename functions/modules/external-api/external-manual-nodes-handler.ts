@@ -1,5 +1,6 @@
 import type { ManualNodeItem } from '@misub/core/types.js';
 import { parseNodeList } from '@misub/core/node/node-parser.js';
+import { isValidManualNodeUrl } from '@misub/core/utils/url-validators.js';
 import type { Env, StorageAdapter } from '../../types.js';
 import {
   buildListMeta,
@@ -73,7 +74,7 @@ export async function handleExternalManualNodesRequest(
     const payload = await readExternalJson(request);
     const candidateUrl = String(payload?.url || '').trim();
     if (!candidateUrl) return createExternalError('manual_node_url_required', 'Manual node URL is required', 400);
-    if (!isManualNode({ url: candidateUrl }))
+    if (!isValidManualNodeUrl(candidateUrl))
       return createExternalError('invalid_manual_node_url', 'Manual node URL must use a supported node protocol', 400);
     const parsedNodes = parseNodeList(candidateUrl);
     if (!parsedNodes.length)
@@ -126,7 +127,8 @@ export async function handleExternalManualNodesRequest(
       return createExternalError('manual_node_name_required', 'Manual node name is required', 400);
     if (!String(payload?.url || '').trim())
       return createExternalError('manual_node_url_required', 'Manual node URL is required', 400);
-    if (!isManualNode(payload))
+    const candidateUrl = String(payload.url).trim();
+    if (!isValidManualNodeUrl(candidateUrl))
       return createExternalError('invalid_manual_node_url', 'Manual node URL must use a supported node protocol', 400);
 
     const all = await loadManualNodes(storageAdapter);
@@ -134,7 +136,8 @@ export async function handleExternalManualNodesRequest(
     const item: ManualNodeItem = {
       id: generateId(),
       name: String(payload.name).trim(),
-      url: String(payload.url).trim(),
+      url: candidateUrl,
+      ...(/^https?:\/\//i.test(candidateUrl) ? { isManualNode: true } : {}),
       enabled: payload.enabled !== false,
       tags: normalizeStringArray(payload.tags),
       remarks: String(payload.remarks || '').trim(),
@@ -164,10 +167,14 @@ export async function handleExternalManualNodesRequest(
     };
     if (!String(updated.name || '').trim())
       return createExternalError('manual_node_name_required', 'Manual node name is required', 400);
-    if (!String(updated.url || '').trim())
+    const nextUrl = String(updated.url || '').trim();
+    if (!nextUrl)
       return createExternalError('manual_node_url_required', 'Manual node URL is required', 400);
-    if (!isManualNode(updated))
+    if (!isValidManualNodeUrl(nextUrl))
       return createExternalError('invalid_manual_node_url', 'Manual node URL must use a supported node protocol', 400);
+    if (/^https?:\/\//i.test(nextUrl)) {
+      (updated as ManualNodeItem & { isManualNode?: boolean }).isManualNode = true;
+    }
     await storageAdapter.putSubscription(updated);
     return createExternalSuccess(toExternalManualNode(updated));
   }

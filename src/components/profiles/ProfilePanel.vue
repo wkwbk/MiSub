@@ -5,6 +5,8 @@ import { Plus, Search, X } from '@lucide/vue';
 import draggable from 'vuedraggable';
 import ProfileCard from '@/components/profiles/ProfileCard.vue';
 import BulkOperations from '@/components/nodes/ManualNodePanel/BulkOperations.vue';
+import ResourceBatchRenameModal from '@/components/modals/ResourceBatchRenameModal.vue';
+import ResourceExportModal from '@/components/modals/ResourceExportModal.vue';
 import MoreActionsMenu from '@/components/shared/MoreActionsMenu.vue';
 import PanelPagination from '@/components/shared/PanelPagination.vue';
 import SortingBanner from '@/components/shared/SortingBanner.vue';
@@ -12,7 +14,8 @@ import TagFilterBar from '@/components/shared/TagFilterBar.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import { DEFAULT_LIST_PAGE_SIZE } from '@/constants/pagination.js';
 import { useI18n } from '@/i18n/index.js';
-import { useDataStore } from '@/stores/useDataStore.js';
+import { useDataStore, type ResourceRenameUpdate } from '@/stores/useDataStore.js';
+import type { ResourceScope } from '@/composables/common/resource-batch-rename.js';
 import { collectTags, normalizeActiveTagFilters, toggleTagFilterValue } from '@/utils/tags.js';
 import { scrollToPaginationStart } from '@/utils/scroll.js';
 
@@ -22,6 +25,7 @@ const dataStore = useDataStore();
 const props = withDefaults(
   defineProps<{
     profiles?: ProfileConfig[];
+    filteredProfiles?: ProfileConfig[];
     paginatedProfiles?: ProfileConfig[];
     tags?: string[];
     activeTagFilters?: string[];
@@ -35,6 +39,7 @@ const props = withDefaults(
   }>(),
   {
     profiles: () => [],
+    filteredProfiles: undefined,
     paginatedProfiles: () => [],
     tags: undefined,
     activeTagFilters: undefined,
@@ -65,6 +70,7 @@ const emit = defineEmits<{
   'set-tag-filters': [filters: string[]];
   'manage-tags': [];
   'open-batch-tag-modal': [ids: string[]];
+  'batch-rename-profiles': [updates: ResourceRenameUpdate[]];
   'batch-delete-profiles': [ids: string[]];
   'update:itemsPerPage': [itemsPerPage: number];
 }>();
@@ -97,6 +103,43 @@ const handleBatchDelete = () => {
   emit('batch-delete-profiles', Array.from(selectedProfileIds.value));
   selectedProfileIds.value.clear();
   isSelectionMode.value = false;
+};
+
+const showBatchRenameModal = ref(false);
+const batchRenameInitialScope = ref<ResourceScope>('selected');
+const showExportModal = ref(false);
+const exportInitialScope = ref<ResourceScope>('selected');
+
+const hasActiveFilters = computed(
+  () => Boolean(String(props.searchQuery || '').trim()) || currentTagFilters.value.length > 0,
+);
+
+const effectiveFilteredProfiles = computed(() =>
+  Array.isArray(props.filteredProfiles) ? props.filteredProfiles : props.profiles,
+);
+
+const profileToken = computed(() => (dataStore.settings?.profileToken || '').trim() || 'sub');
+
+const resolveInitialModalScope = (preferredScope?: ResourceScope): ResourceScope => {
+  if (preferredScope) return preferredScope;
+  if (selectedProfileIds.value.size > 0) return 'selected';
+  if (hasActiveFilters.value) return 'filtered';
+  return 'all';
+};
+
+const openBatchRenameModal = (preferredScope?: ResourceScope) => {
+  batchRenameInitialScope.value = resolveInitialModalScope(preferredScope);
+  showBatchRenameModal.value = true;
+};
+
+const openExportModal = (preferredScope?: ResourceScope) => {
+  exportInitialScope.value = resolveInitialModalScope(preferredScope);
+  showExportModal.value = true;
+};
+
+const handleConfirmBatchRename = (updates: ResourceRenameUpdate[]) => {
+  emit('batch-rename-profiles', updates);
+  showBatchRenameModal.value = false;
 };
 
 const searchModel = computed({
@@ -217,6 +260,30 @@ const draggableProfiles = computed({
                 >
                   {{ isSelectionMode ? t('actions.exitBatch') : t('actions.bulkActions') }}
                 </button>
+                <button
+                  :disabled="profiles.length === 0"
+                  class="w-full text-left px-3 py-2 rounded text-xs text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                  data-testid="export-profiles-btn"
+                  type="button"
+                  @click="
+                    openExportModal();
+                    close();
+                  "
+                >
+                  {{ t('resourceExport.profileTitle') }}
+                </button>
+                <button
+                  :disabled="profiles.length === 0"
+                  class="w-full text-left px-3 py-2 rounded text-xs text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                  data-testid="batch-rename-profiles-btn"
+                  type="button"
+                  @click="
+                    openBatchRenameModal();
+                    close();
+                  "
+                >
+                  {{ t('actions.batchRename') }}
+                </button>
                 <div class="my-1 border-t border-line"></div>
                 <button
                   class="w-full text-left px-3 py-2 rounded text-xs text-fg-muted hover:bg-hover hover:text-fg transition-colors"
@@ -304,6 +371,8 @@ const draggableProfiles = computed({
       "
       @toggle-select-all="toggleSelectAll"
       @batch-tag="handleBatchTag"
+      @batch-rename="openBatchRenameModal('selected')"
+      @batch-export="openExportModal('selected')"
       @batch-delete="handleBatchDelete"
     />
     <div v-if="profiles.length > 0" ref="listStartRef" :class="{ 'pb-48': isSelectionMode }">
@@ -402,5 +471,27 @@ const draggableProfiles = computed({
         @refresh="dataStore.fetchData(true)"
       />
     </div>
+
+    <ResourceBatchRenameModal
+      v-model:show="showBatchRenameModal"
+      :filtered-items="effectiveFilteredProfiles"
+      :has-active-filters="hasActiveFilters"
+      :initial-scope="batchRenameInitialScope"
+      :items="profiles"
+      :selected-ids="selectedProfileIds"
+      kind="profile"
+      @confirm="handleConfirmBatchRename"
+    />
+
+    <ResourceExportModal
+      v-model:show="showExportModal"
+      :filtered-profiles="effectiveFilteredProfiles"
+      :has-active-filters="hasActiveFilters"
+      :initial-scope="exportInitialScope"
+      :profile-token="profileToken"
+      :profiles="profiles"
+      :selected-ids="selectedProfileIds"
+      kind="profile"
+    />
   </div>
 </template>

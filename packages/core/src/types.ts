@@ -201,6 +201,7 @@ export interface NodeRecord {
   index?: number | string;
   tag?: string;
   tags?: string[];
+  subName?: string;
   metadata?: NodeMetadata;
   regexGroups?: Record<string, string>;
   [key: string]: unknown;
@@ -218,6 +219,7 @@ export interface NodeIRBatchParseOptions {
 export interface OperatorContext {
   userAgent?: string;
   target?: string;
+  subName?: string;
   nodeMetadataByUrl?: Map<string, Partial<NodeRecord>> | Record<string, Partial<NodeRecord>>;
   [key: string]: unknown;
 }

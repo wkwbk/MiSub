@@ -503,7 +503,10 @@ custom_proxy_group=🐟 漏网之鱼\`select\`[]🚀 节点选择\`[]DIRECT
       `filter_remote, https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/${PINNED_RULE_REVISIONS.ACL4SSR}/Clash/Ruleset/OpenAi.list, tag=🤖 AI 服务, force-policy=🤖 AI 服务, update-interval=86400, enabled=true`,
     );
     expect(quanxRendered).toContain('static=🚀 节点选择');
-    expect(surgeRendered).not.toContain('SG-01 = vless');
+    expect(surgeRendered).toContain(
+      'SG-01 = vless, 1.2.3.7, 443, username=uuid-9999, grpc=true, grpc-service-name=edge, sni=example.com, reality-public-key=testpublickey, reality-short-id=abcd',
+    );
+    expect(surgeRendered).not.toContain('reality=true');
     expect(surgeRendered).toContain('WG-01 = wireguard');
     expect(surgeRendered).toContain(
       `RULE-SET,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/${PINNED_RULE_REVISIONS.ACL4SSR}/Clash/Ruleset/OpenAi.list,🤖 AI 服务`,
@@ -587,7 +590,7 @@ custom_proxy_group=TestGroup`,
     );
   });
 
-  it('should skip vless nodes when rendering Surge configs', () => {
+  it('should render Surge 6+ vless gRPC + REALITY syntax without invalid reality=true flag', () => {
     const surgeRendered = renderSurgeFromIniTemplate(
       `
 [Proxy]
@@ -599,8 +602,9 @@ custom_proxy_group=TestGroup`,
       },
     );
 
-    expect(surgeRendered).not.toContain('SG-01 = vless');
-    expect(surgeRendered).not.toContain('grpc-service-name=edge');
+    expect(surgeRendered).toContain(
+      'SG-01 = vless, 1.2.3.7, 443, username=uuid-9999, grpc=true, grpc-service-name=edge, sni=example.com, reality-public-key=testpublickey, reality-short-id=abcd',
+    );
     expect(surgeRendered).not.toContain('reality=true');
   });
 

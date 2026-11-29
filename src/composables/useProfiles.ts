@@ -1,6 +1,11 @@
 import { computed, ref, watch } from 'vue';
 import { storeToRefs } from 'pinia';
-import { useDataStore, type MutationResult, type RecordConflictBannerModel } from '@/stores/useDataStore.js';
+import {
+  useDataStore,
+  type MutationResult,
+  type RecordConflictBannerModel,
+  type ResourceRenameUpdate,
+} from '@/stores/useDataStore.js';
 import { useSettingsStore } from '@/stores/useSettingsStore.js';
 import { useToastStore } from '@/stores/useToastStore.js';
 import type { StoreProfileConfig } from '@/queries/useAppDataQueries.js';
@@ -479,6 +484,20 @@ export function useProfiles() {
     }
   };
 
+  const batchRenameProfiles = async (
+    updates: ResourceRenameUpdate[],
+    options: { silent?: boolean } = {},
+  ): Promise<MutationResult<StoreProfileConfig[]>> => {
+    if (!Array.isArray(updates) || updates.length === 0) {
+      return { ok: true, data: [] };
+    }
+    const res = await dataStore.batchRenameProfilesRecord(updates, options);
+    if (res.ok && !options.silent) {
+      showToast(t('profiles.batchRenamed', { count: updates.length }), 'success');
+    }
+    return res;
+  };
+
   const batchDeleteProfiles = async (profileIds: string[]): Promise<void> => {
     if (!profileIds || profileIds.length === 0) return;
 
@@ -529,6 +548,7 @@ export function useProfiles() {
     handleDeleteProfile,
     handleDeleteAllProfiles,
     batchUpdateProfileTags,
+    batchRenameProfiles,
     batchDeleteProfiles,
     reorderProfiles,
     profilesCurrentPage,

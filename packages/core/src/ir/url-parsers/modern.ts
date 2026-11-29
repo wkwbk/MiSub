@@ -128,7 +128,9 @@ export function parseHysteria2UrlToNodeIR(url: string): NodeIR | null {
  */
 export function parseHysteriaV1UrlToNodeIR(url: string): NodeIR | null {
   try {
-    const { userInfo, server, port } = parseAuthorityAndHost(url, 'hysteria://'.length);
+    const schemeIdx = url.indexOf('://');
+    if (schemeIdx === -1) return null;
+    const { userInfo, server, port } = parseAuthorityAndHost(url, schemeIdx + 3);
     if (!server || !Number.isInteger(port) || port < 1 || port > 65535) return null;
 
     const params = parseQueryParams(url);
@@ -284,7 +286,9 @@ export function parseTuicUrlToNodeIR(url: string): NodeIR | null {
  */
 export function parseWireguardUrlToNodeIR(url: string): NodeIR | null {
   try {
-    const body = url.substring('wireguard://'.length);
+    const schemeIdx = url.indexOf('://');
+    if (schemeIdx === -1) return null;
+    const body = url.slice(schemeIdx + 3);
     const atIndex = body.indexOf('@');
     if (atIndex === -1) return null;
 
@@ -504,23 +508,89 @@ export function parseMierusUrlToNodeIR(url: string): NodeIR | null {
     const authority = queryIndex < 0 ? beforeHash : beforeHash.slice(0, queryIndex);
     const query = new URLSearchParams(queryIndex < 0 ? '' : beforeHash.slice(queryIndex + 1));
 
-    const { server, port } = parseHostPort(authority);
-    if (!server || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+    const decodePart = (value: string): string => {
+      try {
+        return decodeURIComponent(value);
+      } catch {
+        return value;
+      }
+    };
 
     const auth: Record<string, unknown> = {};
-    if (query.has('username')) auth.username = query.get('username') || '';
-    if (query.has('password')) auth.password = query.get('password') || '';
+    let hostPortRaw = authority;
+    const atIndex = authority.lastIndexOf('@');
+    if (atIndex >= 0) {
+      const userInfo = authority.slice(0, atIndex);
+      hostPortRaw = authority.slice(atIndex + 1);
+      const colonIdx = userInfo.indexOf(':');
+      if (colonIdx >= 0) {
+        const rawUser = userInfo.slice(0, colonIdx);
+        const rawPass = userInfo.slice(colonIdx + 1);
+        if (rawUser) auth.username = decodePart(rawUser);
+        if (rawPass) auth.password = decodePart(rawPass);
+      } else if (userInfo) {
+        auth.username = decodePart(userInfo);
+      }
+    }
+
+    if (auth.username === undefined && query.has('username')) {
+      auth.username = query.get('username') || '';
+    }
+    if (auth.password === undefined && query.has('password')) {
+      auth.password = query.get('password') || '';
+    }
+
+    const slashIndex = hostPortRaw.indexOf('/');
+    const hostPortPart = slashIndex < 0 ? hostPortRaw : hostPortRaw.slice(0, slashIndex);
+
+    let server = '';
+    let portStr = '';
+    if (hostPortPart.startsWith('[')) {
+      const closeBracket = hostPortPart.indexOf(']');
+      if (closeBracket < 0) return null;
+      server = hostPortPart.slice(1, closeBracket).trim();
+      const afterBracket = hostPortPart.slice(closeBracket + 1).trim();
+      if (afterBracket.startsWith(':')) {
+        portStr = afterBracket.slice(1).trim();
+      } else if (afterBracket) {
+        return null;
+      }
+    } else {
+      const colonIdx = hostPortPart.lastIndexOf(':');
+      if (colonIdx >= 0) {
+        server = hostPortPart.slice(0, colonIdx).trim();
+        portStr = hostPortPart.slice(colonIdx + 1).trim();
+      } else {
+        server = hostPortPart.trim();
+      }
+    }
+
+    if (!portStr) {
+      portStr = (query.get('port') || '').trim();
+    }
+
+    if (!server || !/^\d+$/.test(portStr)) return null;
+    const port = Number(portStr);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
 
     const protocolParams: Record<string, unknown> = {};
+    const rawTransport = (query.get('transport') || query.get('protocol') || '').trim();
+    if (rawTransport) protocolParams.transport = rawTransport;
     for (const [paramKey, irKey] of [
-      ['transport', 'transport'],
       ['handshake-mode', 'handshakeMode'],
       ['profile', 'profile'],
     ] as const) {
       if (query.has(paramKey)) protocolParams[irKey] = query.get(paramKey);
     }
     if (query.has('multiplexing')) {
-      protocolParams.multiplexing = query.get('multiplexing') === 'true';
+      const rawMux = (query.get('multiplexing') || '').trim();
+      if (rawMux === 'true') {
+        protocolParams.multiplexing = true;
+      } else if (rawMux === 'false') {
+        protocolParams.multiplexing = false;
+      } else if (rawMux) {
+        protocolParams.multiplexing = rawMux;
+      }
     }
     if (query.has('mtu')) {
       const mtuNum = Number(query.get('mtu'));

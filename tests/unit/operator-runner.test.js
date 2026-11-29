@@ -183,4 +183,75 @@ describe('operator runner', () => {
       expect.stringContaining('#JPNode'),
     ]);
   });
+
+  it('supports {subName} in rename template, regex replacement, and script with nodeMetadataByUrl override', async () => {
+    const subUrl = 'ss://YWVzLTEyOC1nY206cGFzcw@hk.example.com:8388#HK-1';
+    const manualUrl = 'ss://YWVzLTEyOC1nY206cGFzcw@us.example.com:8388#US-1';
+
+    const templateResult = await runOperatorChain(
+      [subUrl, manualUrl],
+      [
+        {
+          type: 'rename',
+          params: {
+            template: {
+              enabled: true,
+              template: '{subName}-{name}',
+              indexScope: 'global',
+            },
+          },
+        },
+      ],
+      {
+        subName: 'ProfileName',
+        nodeMetadataByUrl: new Map([
+          [subUrl, { subName: 'AirportA' }],
+          [manualUrl, { subName: '' }],
+        ]),
+      },
+    );
+
+    expect(decodeURIComponent(templateResult[0])).toContain('#AirportA-HK-1');
+    expect(decodeURIComponent(templateResult[1])).toContain('#-US-1');
+
+    const regexResult = await runOperatorChain(
+      [subUrl, manualUrl],
+      [
+        {
+          type: 'rename',
+          params: {
+            regex: {
+              enabled: true,
+              rules: [{ pattern: '^(.*)$', replacement: '[{subName}] $1', flags: 'i' }],
+            },
+          },
+        },
+      ],
+      {
+        subName: 'FallbackSub',
+        nodeMetadataByUrl: new Map([[manualUrl, { subName: '' }]]),
+      },
+    );
+
+    expect(decodeURIComponent(regexResult[0])).toContain('#[FallbackSub] HK-1');
+    expect(decodeURIComponent(regexResult[1])).toContain('#[] US-1');
+
+    const scriptResult = await runOperatorChain(
+      [subUrl],
+      [
+        {
+          type: 'script',
+          params: {
+            action: 'rename',
+            template: '{subName}:{name}',
+          },
+        },
+      ],
+      {
+        subName: 'AirportB',
+      },
+    );
+
+    expect(decodeURIComponent(scriptResult[0])).toContain('#AirportB:HK-1');
+  });
 });

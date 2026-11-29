@@ -165,6 +165,83 @@ jp = ss, 5.6.7.8, 8388, encrypt-method=aes-256-gcm, password=testpass
     expect(count(anytls)).toBe(1);
   });
 
+  it('parses Mihomo YAML proxy-providers inline payload and ignores non-inline providers', () => {
+    const yaml = `proxy-providers:
+  inline-group:
+    type: inline
+    payload:
+      - name: Inline-VLESS
+        type: vless
+        server: inline.example.com
+        port: 443
+        uuid: 9fc428ed-70fd-4885-8964-636c4678044e
+        tls: true
+      - name: Inline-SS
+        type: ss
+        server: 1.2.3.4
+        port: 8388
+        cipher: aes-256-gcm
+        password: secret
+  remote-group:
+    type: http
+    url: https://example.com/sub.yaml
+    payload:
+      - name: Should-Be-Ignored
+        type: ss
+        server: 9.9.9.9
+        port: 8388
+        cipher: aes-256-gcm
+        password: secret
+`;
+    const nodes = parseNodeList(yaml).filter((node) => node && node.url);
+    expect(nodes).toHaveLength(2);
+    expect(nodes.map((node) => node.name)).toEqual(['Inline-VLESS', 'Inline-SS']);
+  });
+
+  it('parses mixed proxies and Mihomo JSON proxy-providers inline payload', () => {
+    const cfg = {
+      proxies: [
+        {
+          name: 'Direct-Trojan',
+          type: 'trojan',
+          server: 'tr.example.com',
+          port: 443,
+          password: 'pass',
+        },
+      ],
+      'proxy-providers': {
+        inlineProvider: {
+          type: 'inline',
+          payload: [
+            {
+              name: 'Inline-Trojan',
+              type: 'trojan',
+              server: 'inline-tr.example.com',
+              port: 443,
+              password: 'pass',
+            },
+          ],
+        },
+        fileProvider: {
+          type: 'file',
+          path: './nodes.yaml',
+          payload: [
+            {
+              name: 'File-Ignored',
+              type: 'trojan',
+              server: 'ignored.example.com',
+              port: 443,
+              password: 'pass',
+            },
+          ],
+        },
+      },
+    };
+    const nodes = parseNodeList(JSON.stringify(cfg)).filter((node) => node && node.url);
+    expect(nodes).toHaveLength(2);
+    expect(nodes.map((node) => node.name)).toEqual(['Direct-Trojan', 'Inline-Trojan']);
+  });
+
   it('returns empty list for empty or junk content', () => {
     expect(count('')).toBe(0);
     expect(count('this is not a node file')).toBe(0);

@@ -122,4 +122,33 @@ describe('CopyLinkModal', () => {
     await downloadLink.trigger('click');
     expect(writeText).not.toHaveBeenCalled();
   });
+
+  it('copies a plain node URLs link with ?nodes when plainNodes format is selected', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const wrapper = mount(CopyLinkModal, {
+      props: {
+        show: true,
+        token: 'share-token',
+        profile: { id: 'p1', customId: 'daily', name: '日常使用' },
+      },
+      global: {
+        plugins: [createPinia()],
+        stubs: { Modal: modalStub },
+      },
+    });
+
+    const nodesRow = wrapper
+      .findAll('.cursor-pointer')
+      .find((item) => item.text().includes('纯节点链接') || item.text().includes('Plain Node Links'));
+    expect(nodesRow).toBeTruthy();
+
+    await nodesRow.trigger('click');
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText.mock.calls[0][0]).toMatch(/\/share-token\/daily\?nodes$/);
+  });
 });

@@ -4,6 +4,7 @@ import type { ManualNodeItem } from '@misub/core/types.js';
 import { ArrowRightCircle, ClipboardList, CloudUpload, Link2, Tag } from '@lucide/vue';
 import Modal from '@/components/ui/Modal.vue';
 import RecordConflictBanner from '@/components/ui/RecordConflictBanner.vue';
+import ProfileAssignSelector from '@/components/shared/ProfileAssignSelector.vue';
 import type { RecordConflictBannerModel } from '@/stores/useDataStore.js';
 import Input from '@/components/ui/Input.vue';
 import TagInput from '@/components/ui/TagInput.vue';
@@ -12,7 +13,7 @@ import { useDataStore } from '@/stores/useDataStore.js';
 import { useSubscriptions } from '@/composables/useSubscriptions.js';
 import { needsServerParsing, useBulkImportLogic } from '@/composables/useBulkImportLogic.js';
 import { useManualNodes } from '@/composables/useManualNodes.js';
-import { isManualNodeEntry } from '@/composables/manual-nodes/filters.js';
+import { getManualNodeProtocol, isManualNodeEntry } from '@/composables/manual-nodes/filters.js';
 import { hasExplicitNodeName, reconcileImportedManualNodes } from '@/composables/manual-nodes/node-identity.js';
 import { useI18n } from '@/i18n/index.js';
 import { parseQuantumultXConfig, parseSurgeConfig } from '@misub/core/protocols/index.js';
@@ -49,6 +50,16 @@ const emit = defineEmits<{
   'reload-conflict': [];
   'force-save-conflict': [];
 }>();
+
+const editingNodeTargetProfileIds = computed<string[]>({
+  get: () => {
+    const raw = (props.editingNode as Record<string, unknown> | null)?.targetProfileIds;
+    return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string') : [];
+  },
+  set: (ids: string[]) => {
+    updateEditingNode({ targetProfileIds: ids } as Partial<ManualNodeItem>);
+  },
+});
 
 const updateEditingNode = (patch: Partial<ManualNodeItem>): ManualNodeItem | null => {
   if (!props.editingNode) return null;
@@ -113,25 +124,34 @@ const onFilePicked = async (event: Event) => {
 // 浮动标签状态
 const nameFocused = ref(false);
 
+const PROTOCOL_BADGE_MAP: Record<string, { name: string; color: string }> = {
+  anytls: { name: 'AnyTLS', color: 'slate' },
+  hysteria2: { name: 'HY2', color: 'purple' },
+  hysteria: { name: 'Hysteria', color: 'fuchsia' },
+  ssr: { name: 'SSR', color: 'rose' },
+  tuic: { name: 'TUIC', color: 'cyan' },
+  ss: { name: 'SS', color: 'orange' },
+  vmess: { name: 'VMess', color: 'teal' },
+  vless: { name: 'VLess', color: 'blue' },
+  trojan: { name: 'Trojan', color: 'red' },
+  wireguard: { name: 'WG', color: 'teal' },
+  juicity: { name: 'Juicity', color: 'indigo' },
+  ssh: { name: 'SSH', color: 'slate' },
+  socks5: { name: 'SOCKS5', color: 'lime' },
+  snell: { name: 'Snell', color: 'indigo' },
+  naive: { name: 'Naive', color: 'pink' },
+  mieru: { name: 'Mieru', color: 'teal' },
+  http: { name: 'HTTP', color: 'green' },
+};
+
 // 协议检测
 const getProtocol = (url?: string) => {
   if (!url) return null;
-  const lowerUrl = url.toLowerCase().trim();
-  if (lowerUrl.startsWith('anytls://')) return { name: 'AnyTLS', color: 'slate' };
-  if (lowerUrl.startsWith('v2rayn://')) return { name: 'v2rayN', color: 'blue' };
-  if (lowerUrl.startsWith('hysteria2://') || lowerUrl.startsWith('hy2://')) return { name: 'HY2', color: 'purple' };
-  if (lowerUrl.startsWith('hysteria://') || lowerUrl.startsWith('hy://')) return { name: 'Hysteria', color: 'fuchsia' };
-  if (lowerUrl.startsWith('ssr://')) return { name: 'SSR', color: 'rose' };
-  if (lowerUrl.startsWith('tuic://')) return { name: 'TUIC', color: 'cyan' };
-  if (lowerUrl.startsWith('ss://')) return { name: 'SS', color: 'orange' };
-  if (lowerUrl.startsWith('vmess://')) return { name: 'VMess', color: 'teal' };
-  if (lowerUrl.startsWith('vless://')) return { name: 'VLess', color: 'blue' };
-  if (lowerUrl.startsWith('trojan://')) return { name: 'Trojan', color: 'red' };
-  if (lowerUrl.startsWith('socks5://') || lowerUrl.startsWith('socks://')) return { name: 'SOCKS5', color: 'lime' };
-  if (lowerUrl.startsWith('snell://')) return { name: 'Snell', color: 'indigo' };
-  if (lowerUrl.startsWith('naive+')) return { name: 'Naive', color: 'pink' };
-  if (lowerUrl.startsWith('http')) return { name: 'HTTP', color: 'green' };
-  return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  if (/^v2rayn:\/\//i.test(trimmed)) return { name: 'v2rayN', color: 'blue' };
+  const protocol = getManualNodeProtocol(trimmed);
+  return PROTOCOL_BADGE_MAP[protocol] || null;
 };
 
 // 解析批量导入的节点列表
@@ -216,7 +236,10 @@ const handleConfirm = async () => {
     if (isImportingBulk.value) return;
     isImportingBulk.value = true;
     try {
-      const ok = await handleBulkImport(props.editingNode.url, targetTags);
+      const ok = await handleBulkImport(props.editingNode.url, targetTags, {
+        preferHttpProxyNodes: true,
+        targetProfileIds: editingNodeTargetProfileIds.value,
+      });
       if (ok !== false) {
         emit('update:show', false);
       }
@@ -336,6 +359,13 @@ const handleConfirm = async () => {
             </div>
           </div>
         </div>
+
+        <ProfileAssignSelector
+          v-if="isNew"
+          v-model="editingNodeTargetProfileIds"
+          :hint="t('manualNodes.assignProfilesHint')"
+          :label="t('manualNodes.assignProfilesLabel')"
+        />
 
         <!-- 节点链接 -->
         <div class="relative group">
