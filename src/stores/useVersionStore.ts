@@ -30,6 +30,7 @@ export const useVersionStore = defineStore('version', () => {
   const latestRelease = ref<GithubReleaseInfo | null>(null);
   const showModal = ref(false);
   const showUpdateNotice = ref(false);
+  const isChecking = ref(false);
   const upstreamRepo = 'wkwbk/MiSub';
 
   // 当前版本本地更新日志 (v2.9.3)
@@ -127,21 +128,26 @@ export const useVersionStore = defineStore('version', () => {
       }
 
       const queryClient = resolvePiniaQueryClient();
-      if (force) {
-        await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.githubRelease(upstreamRepo) });
-      }
-      const release = (await queryClient.fetchQuery({
-        queryKey: QUERY_KEYS.githubRelease(upstreamRepo),
-        staleTime: force ? 0 : RELEASE_CACHE_TTL_MS,
-        queryFn: () => fetchGithubLatestRelease(upstreamRepo),
-      })) as GithubReleaseInfo | null | undefined;
+      isChecking.value = true;
+      try {
+        if (force) {
+          await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.githubRelease(upstreamRepo) });
+        }
+        const release = (await queryClient.fetchQuery({
+          queryKey: QUERY_KEYS.githubRelease(upstreamRepo),
+          staleTime: force ? 0 : RELEASE_CACHE_TTL_MS,
+          queryFn: () => fetchGithubLatestRelease(upstreamRepo),
+        })) as GithubReleaseInfo | null | undefined;
 
-      if (release?.tag_name) {
-        writePreference(RELEASE_CACHE_KEY, {
-          checkedAt: now,
-          release,
-        });
-        applyReleaseState(release, suppressModal);
+        if (release?.tag_name) {
+          writePreference(RELEASE_CACHE_KEY, {
+            checkedAt: now,
+            release,
+          });
+          applyReleaseState(release, suppressModal);
+        }
+      } finally {
+        isChecking.value = false;
       }
     } catch (error: unknown) {
       console.error('[VersionStore] Failed to check version:', error);
@@ -179,6 +185,7 @@ export const useVersionStore = defineStore('version', () => {
     hasUpdate,
     showModal,
     showUpdateNotice,
+    isChecking,
     compareVersions,
     checkVersion,
     openModal,

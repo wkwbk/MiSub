@@ -1907,6 +1907,8 @@ export default {
     noDetails: 'No detailed release notes are available for this version.',
     viewReleasePage: 'View upstream release page',
     dontShowAgain: 'Do not show again',
+    checkUpdate: 'Check now',
+    checkingUpdate: 'Checking...',
   },
   copyLink: {
     autoDetect: 'Default (auto-detect)',

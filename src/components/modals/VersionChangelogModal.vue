@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from '@/i18n/index.js';
 import { computed } from 'vue';
-import { ExternalLink } from '@lucide/vue';
+import { ExternalLink, RefreshCw } from '@lucide/vue';
 import { useVersionStore, type GithubReleaseInfo } from '@/stores/useVersionStore.js';
 import Modal from '@/components/ui/Modal.vue';
 import { renderChangelogMarkdown } from '@/utils/changelog-markdown.js';
@@ -39,6 +39,11 @@ const renderedChangelogHtml = computed(() => {
     isLatest.value && versionStore.localChangelog ? versionStore.localChangelog : props.release?.body || '';
   return renderChangelogMarkdown(content);
 });
+
+const handleRecheck = async () => {
+  if (versionStore.isChecking) return;
+  await versionStore.checkVersion(true, { force: true });
+};
 </script>
 
 <template>
@@ -116,19 +121,31 @@ const renderedChangelogHtml = computed(() => {
     </template>
 
     <template #footer>
-      <div class="flex w-full justify-end gap-2">
+      <div class="flex w-full items-center justify-between gap-2">
         <button
-          class="whitespace-nowrap rounded-md border border-line bg-transparent px-4 py-1.5 text-xs font-medium text-fg-muted transition-colors hover:bg-hover"
-          @click="emit('suppress')"
+          :disabled="versionStore.isChecking"
+          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-transparent px-3 py-1.5 text-xs font-medium text-fg-muted transition-colors hover:bg-hover hover:text-fg disabled:opacity-50"
+          data-testid="changelog-recheck-btn"
+          type="button"
+          @click="handleRecheck"
         >
-          {{ t('changelog.dontShowAgain') }}
+          <RefreshCw :class="{ 'animate-spin': versionStore.isChecking }" class="h-3.5 w-3.5 shrink-0" />
+          <span>{{ versionStore.isChecking ? t('changelog.checkingUpdate') : t('changelog.checkUpdate') }}</span>
         </button>
-        <button
-          class="whitespace-nowrap rounded-md border border-accent bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg transition-opacity hover:opacity-90"
-          @click="emit('confirm')"
-        >
-          {{ t('actions.confirm') }}
-        </button>
+        <div class="flex items-center gap-2">
+          <button
+            class="whitespace-nowrap rounded-md border border-line bg-transparent px-4 py-1.5 text-xs font-medium text-fg-muted transition-colors hover:bg-hover"
+            @click="emit('suppress')"
+          >
+            {{ t('changelog.dontShowAgain') }}
+          </button>
+          <button
+            class="whitespace-nowrap rounded-md border border-accent bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg transition-opacity hover:opacity-90"
+            @click="emit('confirm')"
+          >
+            {{ t('actions.confirm') }}
+          </button>
+        </div>
       </div>
     </template>
   </Modal>

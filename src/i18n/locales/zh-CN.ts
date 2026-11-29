@@ -1862,6 +1862,8 @@ export default {
     noDetails: '当前版本未提供详细更新说明。',
     viewReleasePage: '查看上游发布页',
     dontShowAgain: '不再显示',
+    checkUpdate: '重新检查',
+    checkingUpdate: '检查中...',
   },
   copyLink: {
     autoDetect: '默认 (自动探测)',
