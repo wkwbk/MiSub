@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 import { computed, ref, type Ref } from 'vue';
-import { isValidRemoteSubscriptionUrl } from '@misub/core/utils/url-validators.js';
+import { isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 import { useToastStore } from '@/stores/useToastStore.js';
 import { useSettingsStore } from '@/stores/useSettingsStore.js';
 import { useEditorStore } from '@/stores/useEditorStore.js';
@@ -133,7 +133,13 @@ const COMMON_NON_PATCH_KEYS = [
   'downloadCount',
 ] as const;
 
-const MISUB_EPHEMERAL_KEYS = ['isUpdating', 'nodeCacheUpdatedAt', 'nodeCacheCount'] as const;
+const MISUB_EPHEMERAL_KEYS = [
+  'isUpdating',
+  'nodeCacheUpdatedAt',
+  'nodeCacheCount',
+  'skipInitialFetch',
+  'targetProfileIds',
+] as const;
 
 const MISUB_NON_PATCH_KEYS = [
   ...COMMON_NON_PATCH_KEYS,
@@ -502,9 +508,7 @@ export const useDataStore = defineStore('data', () => {
       payload.all
         ? subscriptions.value
             .filter((item) =>
-              kind === 'subscription'
-                ? Boolean(item.url && isValidRemoteSubscriptionUrl(item.url))
-                : Boolean(!item.url || !isValidRemoteSubscriptionUrl(item.url)),
+              kind === 'subscription' ? isRemoteSubscriptionItem(item) : !isRemoteSubscriptionItem(item),
             )
             .map((item) => item.id)
         : Array.isArray(payload.ids)

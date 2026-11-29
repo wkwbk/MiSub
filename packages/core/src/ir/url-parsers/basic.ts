@@ -18,20 +18,22 @@ function safeDecode(value: string): string {
 export function parseHttpsUrlToNodeIR(url: string, isTls = true): NodeIR | null {
   try {
     const body = url.substring(isTls ? 8 : 7);
-    const atIndex = body.indexOf('@');
-    let userInfo = '';
-    let serverPart = body;
-    if (atIndex !== -1) {
-      userInfo = body.substring(0, atIndex);
-      serverPart = body.substring(atIndex + 1);
-    }
+    const hashIndex = body.indexOf('#');
+    const bodyNoHash = hashIndex !== -1 ? body.substring(0, hashIndex) : body;
+    const queryIndex = bodyNoHash.indexOf('?');
+    const mainPart = queryIndex !== -1 ? bodyNoHash.substring(0, queryIndex) : bodyNoHash;
 
-    const queryIndex = serverPart.indexOf('?');
-    const hashIndex = serverPart.indexOf('#');
-    if (queryIndex !== -1) serverPart = serverPart.substring(0, queryIndex);
-    else if (hashIndex !== -1) serverPart = serverPart.substring(0, hashIndex);
+    const atIndex = mainPart.lastIndexOf('@');
+    const userInfo = atIndex !== -1 ? mainPart.substring(0, atIndex) : '';
+    const serverPart = atIndex !== -1 ? mainPart.substring(atIndex + 1) : mainPart;
 
-    const { server, port } = parseHostPort(serverPart);
+    const defaultPort = isTls ? 443 : 80;
+    const slashIndex = serverPart.indexOf('/');
+    const authority = slashIndex !== -1 ? serverPart.substring(0, slashIndex) : serverPart;
+    const hasExplicitPort = authority.startsWith('[') ? /\]:\d+$/.test(authority) : /:\d+$/.test(authority);
+    const parsedHostPort = parseHostPort(serverPart);
+    const server = parsedHostPort.server;
+    const port = hasExplicitPort ? parsedHostPort.port : defaultPort;
     if (!server || !Number.isInteger(port) || port < 1 || port > 65535) return null;
 
     const params = parseQueryParams(url);

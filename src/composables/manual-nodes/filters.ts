@@ -1,4 +1,5 @@
 import { NODE_PROTOCOL_REGEX } from '@misub/core/protocols/constants.js';
+import { isHttpProxyNodeUrl } from '@misub/core/utils/url-validators.js';
 import { parseNodeInfo } from '@misub/core/node/geo-utils.js';
 import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
 import { getItemTags, matchesTagFilter } from '@/utils/tags.js';
@@ -94,13 +95,10 @@ export function isManualNodeEntry(item: Partial<StoreMisubItem> | null | undefin
   if (!trimmedUrl) return false;
 
   if (!/^https?:\/\//i.test(trimmedUrl)) return NODE_PROTOCOL_REGEX.test(trimmedUrl);
+  if (item.isManualNode === true) return true;
+  if (item.isManualNode === false) return false;
 
-  try {
-    const parsed = new URL(trimmedUrl);
-    return Boolean(parsed.username && parsed.password && parsed.hostname && parsed.port);
-  } catch {
-    return false;
-  }
+  return isHttpProxyNodeUrl(trimmedUrl);
 }
 
 const PROTOCOL_LABELS: Record<string, string> = {

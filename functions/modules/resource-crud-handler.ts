@@ -12,6 +12,7 @@ import {
   isValidManualNodeUrl,
   isValidRemoteSubscriptionUrl,
 } from '@misub/core/utils/url-validators.js';
+import { sanitizeCustomHeaders, sanitizeCustomUserAgent } from '@misub/core/utils/custom-headers.js';
 import { generateNodeId, generateProfileId, generateSubscriptionId } from '@misub/core/utils/id.js';
 import { applyManualNodeName } from '@misub/core/node/node-cleaner.js';
 import {
@@ -56,6 +57,7 @@ const SUBSCRIPTION_EDITABLE_FIELDS = [
   'exclude',
   'include',
   'customUserAgent',
+  'customHeaders',
   'fetchProxy',
   'plusAsSpace',
   'tags',
@@ -744,10 +746,24 @@ const SUBSCRIPTION_DESCRIPTOR: MisubResourceDescriptor = {
   validateUrl: isValidRemoteSubscriptionUrl,
   generateId: generateSubscriptionId,
   getRepo: (repos) => repos.subscriptions as unknown as MisubWriteRepo,
-  prepareCreatedExtras: (rawBody) => ({ autoUpdate: rawBody.autoUpdate !== false }),
+  prepareCreatedExtras: (rawBody) => ({
+    autoUpdate: rawBody.autoUpdate !== false,
+    ...(typeof rawBody.customUserAgent === 'string'
+      ? { customUserAgent: sanitizeCustomUserAgent(rawBody.customUserAgent) }
+      : {}),
+    ...(rawBody.customHeaders !== undefined
+      ? { customHeaders: sanitizeCustomHeaders(rawBody.customHeaders) }
+      : {}),
+  }),
   preparePatchExtras: (patch) => {
     if (Object.prototype.hasOwnProperty.call(patch, 'autoUpdate')) {
       patch.autoUpdate = patch.autoUpdate !== false;
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'customUserAgent')) {
+      patch.customUserAgent = sanitizeCustomUserAgent(patch.customUserAgent);
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'customHeaders')) {
+      patch.customHeaders = sanitizeCustomHeaders(patch.customHeaders);
     }
   },
   clearRuntimeOnUrlChange: (nextObj) => {
@@ -776,6 +792,13 @@ const NODE_DESCRIPTOR: MisubResourceDescriptor = {
   validateUrl: isValidManualNodeUrl,
   generateId: generateNodeId,
   getRepo: (repos) => repos.nodes as unknown as MisubWriteRepo,
+  prepareCreatedExtras: (rawBody) =>
+    /^https?:\/\//i.test(String(rawBody.url || '').trim()) ? { isManualNode: true } : {},
+  preparePatchExtras: (patch) => {
+    if (typeof patch.url === 'string' && /^https?:\/\//i.test(patch.url.trim())) {
+      patch.isManualNode = true;
+    }
+  },
   clearRuntimeOnUrlChange: (nextObj) => {
     for (const field of NODE_RUNTIME_FIELDS) {
       delete nextObj[field];

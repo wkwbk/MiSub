@@ -2,6 +2,7 @@ import type { ClashProxy, MisubItem, NodeIR } from '@misub/core/types.js';
 import { parseUrlsToNodeIRs } from '@misub/core/ir';
 import { extractNodeRegion } from '@misub/core/node/geo-utils.js';
 import { setNodeName } from '@misub/core/operators/node-transformer.js';
+import { isManualNodeItem } from '@misub/core/utils/url-validators.js';
 
 export interface ShadowrocketProxyLike {
   name?: string;
@@ -136,7 +137,7 @@ export function manualProxyKeys(sources: ShadowrocketSourceItem[] = []): string[
         source.enabled !== false &&
         !source.isFromSubProfile &&
         typeof source.url === 'string' &&
-        !/^https?:\/\//i.test(source.url.trim()),
+        isManualNodeItem(source),
     )
     .sort(
       (a, b) => Number(/洛杉矶|los\s*angeles/i.test(b.name || '')) - Number(/洛杉矶|los\s*angeles/i.test(a.name || '')),

@@ -8,7 +8,13 @@ import { parseNodeList } from '@misub/core/node/node-parser.js';
 import { NODE_PROTOCOL_GLOBAL_REGEX } from '@misub/core/protocols/constants.js';
 import { tryDecodeBase64Utf8 } from '@misub/core/utils/base64.js';
 import { getProcessedUserAgent } from '@misub/core/utils/format-utils.js';
+import {
+  buildSubscriptionRequestHeaders,
+  sanitizeCustomHeaders,
+  sanitizeCustomUserAgent,
+} from '@misub/core/utils/custom-headers.js';
 import { filterAutoUpdateSubscriptions } from '@misub/core/domain/auto-update.js';
+import { isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 import type { BatchItemUpdate, Env, StorageAdapter } from '../../types.js';
 import { StorageFactory } from '../../storage-adapter.js';
 import { createRepositories } from '../../repositories/index.js';
@@ -220,7 +226,8 @@ export async function handleNodeCountRequest(request: Request, env: Env): Promis
     let fetchError: ErrorWithStatus | null = null;
 
     let requestUrl = subUrl;
-    const requestedUserAgent = typeof customUserAgent === 'string' ? customUserAgent.trim() : '';
+    const customHeaders = sanitizeCustomHeaders(body.customHeaders);
+    const requestedUserAgent = sanitizeCustomUserAgent(customUserAgent);
     const processedUserAgent = requestedUserAgent || getProcessedUserAgent('v2rayN/7.23', subUrl);
     try {
       assertPublicNetworkUrl(subUrl);
@@ -234,11 +241,11 @@ export async function handleNodeCountRequest(request: Request, env: Env): Promis
 
     try {
       const fetchOptions: RequestInit = {
-        headers: { 'User-Agent': processedUserAgent },
+        headers: buildSubscriptionRequestHeaders(processedUserAgent, customHeaders),
         redirect: 'follow',
       };
       const trafficFetchOptions: RequestInit = {
-        headers: { 'User-Agent': 'clash-verge/v2.4.3' },
+        headers: buildSubscriptionRequestHeaders('clash-verge/v2.4.3', customHeaders),
         redirect: 'follow',
       };
 
@@ -514,7 +521,7 @@ export async function handleBatchUpdateNodesRequest(request: Request, env: Env):
     // 过滤出要更新的订阅（排除已停用及关闭自动刷新的订阅）
     const candidateSubscriptions = subscriptionIds
       .map((id) => (typeof id === 'string' ? subscriptionMap.get(id) : undefined))
-      .filter((sub): sub is SubscriptionItem => Boolean(sub && sub.enabled && sub.url && sub.url.startsWith('http')));
+      .filter((sub): sub is SubscriptionItem => Boolean(sub && sub.enabled && isRemoteSubscriptionItem(sub)));
 
     if (candidateSubscriptions.length === 0) {
       return createJsonResponse(
@@ -552,9 +559,11 @@ export async function handleBatchUpdateNodesRequest(request: Request, env: Env):
       limiter(async () => {
         try {
           assertPublicNetworkUrl(subscription.url);
-          const effectiveUserAgent =
-            (typeof subscription.customUserAgent === 'string' && subscription.customUserAgent.trim()) ||
-            getProcessedUserAgent(userAgent, subscription.url);
+          const customUa =
+            typeof subscription.customUserAgent === 'string'
+              ? sanitizeCustomUserAgent(subscription.customUserAgent)
+              : '';
+          const effectiveUserAgent = customUa || getProcessedUserAgent(userAgent, subscription.url);
           let requestUrl = subscription.url;
           if (
             subscription.fetchProxy &&
@@ -568,7 +577,7 @@ export async function handleBatchUpdateNodesRequest(request: Request, env: Env):
           const response = await createTimeoutFetch(
             requestUrl,
             {
-              headers: { 'User-Agent': effectiveUserAgent },
+              headers: buildSubscriptionRequestHeaders(effectiveUserAgent, subscription.customHeaders),
               redirect: 'follow',
               ...fetchCfOptions,
             },

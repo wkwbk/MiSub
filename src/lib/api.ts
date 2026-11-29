@@ -309,7 +309,7 @@ export async function fetchNodeCount(
   fetchProxy = '',
   plusAsSpace = false,
   userAgent = '',
-  options: { subscriptionId?: string; persist?: boolean } = {},
+  options: { subscriptionId?: string; persist?: boolean; customHeaders?: Record<string, string> } = {},
 ): Promise<ApiResult<NodeCountPayload>> {
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -321,6 +321,7 @@ export async function fetchNodeCount(
       fetchProxy?: string;
       plusAsSpace?: boolean;
       userAgent?: string;
+      customHeaders?: Record<string, string>;
       subscriptionId?: string;
       persist?: boolean;
     } = { url: subUrl };
@@ -338,6 +339,9 @@ export async function fetchNodeCount(
     }
     if (userAgent) {
       payload.userAgent = userAgent;
+    }
+    if (options.customHeaders && Object.keys(options.customHeaders).length > 0) {
+      payload.customHeaders = options.customHeaders;
     }
 
     const data = await api.post<Record<string, unknown>>(API_ENDPOINTS.NODE_COUNT, payload, {

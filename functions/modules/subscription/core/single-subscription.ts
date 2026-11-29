@@ -8,6 +8,7 @@ import { calculateProtocolStats, calculateRegionStats } from '@misub/core/node/n
 import { assertPublicNetworkUrl } from '../../security-utils.js';
 import { fetchSubscriptionNodes, type FetchSubscriptionNodesResult } from '../security/node-fetcher.js';
 import { getDisabledNodeSet } from '@misub/core/domain/disabled-nodes.js';
+import { isManualNodeItem } from '@misub/core/utils/url-validators.js';
 
 type AnnotatedNodeItem = ParsedNodeInfo & {
   subscriptionName?: string;
@@ -53,7 +54,7 @@ export async function handleSingleSubscriptionMode(
   }
 
   // 检查是否为手工节点
-  if (!subscription.url.startsWith('http')) {
+  if (isManualNodeItem(subscription)) {
     // 手工节点：直接解析节点URL
     const nodeInfo = parseNodeInfo(subscription.url);
     const manualNode: AnnotatedNodeItem = {

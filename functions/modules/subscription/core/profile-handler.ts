@@ -12,6 +12,7 @@ import { fetchSubscriptionNodes, type FetchSubscriptionNodesResult } from '../se
 import { applyManualNodeName } from '@misub/core/node/node-cleaner.js';
 import { adaptLegacyTransform } from '@misub/core/operators/legacy-adapter.js';
 import { getDisabledNodeSet } from '@misub/core/domain/disabled-nodes.js';
+import { isManualNodeItem, isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 
 const PROFILE_FETCH_CONCURRENCY = 4;
 
@@ -134,9 +135,8 @@ export async function handleProfileMode(
     });
   }
 
-  const httpProxyPattern = /^https?:\/\/[^/?#]+:\d+(?:[/?#]|$)/i;
-  const targetSubscriptions = targetMisubs.filter((sub) => !httpProxyPattern.test(sub.url));
-  const httpProxyNodes = targetMisubs.filter((sub) => httpProxyPattern.test(sub.url));
+  const targetSubscriptions = targetMisubs.filter((sub) => isRemoteSubscriptionItem(sub));
+  const httpProxyNodes = targetMisubs.filter((sub) => isManualNodeItem(sub));
   const seenManualIds = new Set<string>();
   const allManualNodes: MisubItem[] = [];
   for (const node of [...httpProxyNodes, ...targetManualNodes]) {

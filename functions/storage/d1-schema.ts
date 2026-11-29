@@ -2,6 +2,8 @@
  * D1 存储层 Schema、表常量、键路由规则与线性版本迁移状态机（基于 schema_versions 表）
  */
 
+import { isManualNodeItem } from '@misub/core/utils/url-validators.js';
+
 export const STORAGE_TYPES = {
   D1: 'd1',
 };
@@ -179,10 +181,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function isManualNodeRecord(item: unknown): boolean {
-  if (!isRecord(item)) return false;
-  const url = typeof item.url === 'string' ? item.url.trim() : '';
-  if (!url) return false;
-  return !/^https?:\/\//i.test(url);
+  return isManualNodeItem(item);
 }
 
 const D1_CACHE_KEYS = new Set([

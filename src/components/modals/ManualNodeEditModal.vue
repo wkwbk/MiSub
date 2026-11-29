@@ -4,6 +4,7 @@ import type { ManualNodeItem } from '@misub/core/types.js';
 import { ArrowRightCircle, ClipboardList, CloudUpload, Link2, Tag } from '@lucide/vue';
 import Modal from '@/components/ui/Modal.vue';
 import RecordConflictBanner from '@/components/ui/RecordConflictBanner.vue';
+import ProfileAssignSelector from '@/components/shared/ProfileAssignSelector.vue';
 import type { RecordConflictBannerModel } from '@/stores/useDataStore.js';
 import Input from '@/components/ui/Input.vue';
 import TagInput from '@/components/ui/TagInput.vue';
@@ -49,6 +50,16 @@ const emit = defineEmits<{
   'reload-conflict': [];
   'force-save-conflict': [];
 }>();
+
+const editingNodeTargetProfileIds = computed<string[]>({
+  get: () => {
+    const raw = (props.editingNode as Record<string, unknown> | null)?.targetProfileIds;
+    return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string') : [];
+  },
+  set: (ids: string[]) => {
+    updateEditingNode({ targetProfileIds: ids } as Partial<ManualNodeItem>);
+  },
+});
 
 const updateEditingNode = (patch: Partial<ManualNodeItem>): ManualNodeItem | null => {
   if (!props.editingNode) return null;
@@ -217,7 +228,10 @@ const handleConfirm = async () => {
     if (isImportingBulk.value) return;
     isImportingBulk.value = true;
     try {
-      const ok = await handleBulkImport(props.editingNode.url, targetTags);
+      const ok = await handleBulkImport(props.editingNode.url, targetTags, {
+        preferHttpProxyNodes: true,
+        targetProfileIds: editingNodeTargetProfileIds.value,
+      });
       if (ok !== false) {
         emit('update:show', false);
       }
@@ -337,6 +351,13 @@ const handleConfirm = async () => {
             </div>
           </div>
         </div>
+
+        <ProfileAssignSelector
+          v-if="isNew"
+          v-model="editingNodeTargetProfileIds"
+          :hint="t('manualNodes.assignProfilesHint')"
+          :label="t('manualNodes.assignProfilesLabel')"
+        />
 
         <!-- 节点链接 -->
         <div class="relative group">

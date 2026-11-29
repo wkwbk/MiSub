@@ -10,6 +10,7 @@ import { useSettingsStore } from '@/stores/useSettingsStore.js';
 import { useToastStore } from '@/stores/useToastStore.js';
 import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
 import { cleanNodeUrl, extractHostAndPort, extractNodeName } from '@/lib/utils.js';
+import { isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 import { isUdpOnlyProtocol, pingNode, tcpingNodes, type TcpingEntry } from '@/utils/ping.js';
 import { api } from '@/lib/http.js';
 import { API_ENDPOINTS } from '@/constants/api-endpoints.js';
@@ -241,6 +242,7 @@ export function useManualNodes() {
       {
         ...node,
         url: cleanedUrl,
+        ...(/^https?:\/\//i.test(cleanedUrl) ? { isManualNode: true } : {}),
       },
       node.tags,
     );
@@ -321,6 +323,9 @@ export function useManualNodes() {
     const prepared = nodes.map((raw) => {
       const node = { ...raw };
       node.url = cleanNodeUrl(node.url);
+      if (/^https?:\/\//i.test(node.url)) {
+        (node as Record<string, unknown>).isManualNode = true;
+      }
       const mergedTags =
         extraTags.length > 0 ? normalizeTagList([...extraTags, ...getItemTags(node)]) : getItemTags(node);
       return applyItemTags(node, mergedTags) as StoreMisubItem;
@@ -347,7 +352,7 @@ export function useManualNodes() {
 
   async function autoSortNodes(): Promise<MutationResult<StoreMisubItem[]>> {
     const mergedList = buildAutoSortedSubscriptions(allSubscriptions.value || [], manualNodes.value);
-    const orderedIds = mergedList.filter((item) => item.url && !/^https?:\/\//i.test(item.url)).map((item) => item.id);
+    const orderedIds = mergedList.filter((item) => isManualNodeEntry(item)).map((item) => item.id);
     const res = await dataStore.reorderNodesRecord(orderedIds, mergedList);
     if (res.ok) {
       manualNodesCurrentPage.value = 1;
@@ -399,9 +404,7 @@ export function useManualNodes() {
           })
         : reorderedVisibleNodes;
 
-    const currentSubscriptions = (allSubscriptions.value || []).filter(
-      (item) => item.url && /^https?:\/\//.test(item.url),
-    );
+    const currentSubscriptions = (allSubscriptions.value || []).filter((item) => isRemoteSubscriptionItem(item));
 
     const mergedList = [...orderedManualNodes, ...currentSubscriptions];
     return await dataStore.reorderNodesRecord(

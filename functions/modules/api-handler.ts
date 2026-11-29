@@ -149,6 +149,7 @@ export function pickSubscriptionCacheRelevantFields(sub: SubscriptionLike = {}) 
     nodeTransform: sub.nodeTransform || null,
     disabledNodes: sub.disabledNodes || null,
     customUserAgent: sub.customUserAgent || '',
+    customHeaders: sub.customHeaders || null,
     fetchProxy: sub.fetchProxy || '',
     plusAsSpace: Boolean(sub.plusAsSpace),
     tags: Array.isArray(sub.tags) ? sub.tags : [],

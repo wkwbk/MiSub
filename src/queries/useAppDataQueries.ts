@@ -31,11 +31,13 @@ export interface StoreMisubItem {
   name: string;
   url: string;
   enabled: boolean;
+  isManualNode?: boolean;
   autoUpdate?: boolean;
   nodeCount?: number;
   exclude?: string;
   include?: string;
   customUserAgent?: string;
+  customHeaders?: Record<string, string>;
   fetchProxy?: string;
   plusAsSpace?: boolean;
   tags: string[];
@@ -61,6 +63,7 @@ export interface StoreMisubItem {
   nodeCacheUpdatedAt?: string | null;
   nodeCacheCount?: number | null;
   excludeTraffic?: boolean;
+  targetProfileIds?: string[];
   website?: string;
   description?: string;
   remark?: string;

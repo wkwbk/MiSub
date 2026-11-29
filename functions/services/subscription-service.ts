@@ -14,9 +14,11 @@ import type {
 import type { BoundRequestContext } from '../types.js';
 import { isAutoUpdateEnabled } from '@misub/core/domain/auto-update.js';
 import { getDisabledNodeSet } from '@misub/core/domain/disabled-nodes.js';
+import { isManualNodeItem, isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 import { parseNodeList } from '@misub/core/node/node-parser.js';
 import { tryDecodeBase64Utf8 } from '@misub/core/utils/base64.js';
 import { getProcessedUserAgent } from '@misub/core/utils/format-utils.js';
+import { buildSubscriptionRequestHeaders, sanitizeCustomUserAgent } from '@misub/core/utils/custom-headers.js';
 import { buildFetchProxyUrl } from '../utils/fetch-proxy-utils.js';
 import {
   addFlagEmoji,
@@ -229,8 +231,7 @@ export async function generateCombinedNodeList(
   // 重构后的手动节点处理逻辑
   const manualSubSourceGroups = misubs.filter((sub) => {
     if (sub?.isFromSubProfile) return true;
-    const url = typeof sub?.url === 'string' ? sub.url.trim() : '';
-    return Boolean(url) && !/^https?:\/\//i.test(url);
+    return isManualNodeItem(sub);
   });
 
   const manualProcessedLines: string[] = [];
@@ -262,14 +263,7 @@ export async function generateCombinedNodeList(
 
   const processedManualNodeList = manualProcessedLines.join('\n');
 
-  const httpSubs = misubs.filter(
-    (sub) =>
-      !sub?.isFromSubProfile &&
-      sub &&
-      sub.url &&
-      /^https?:\/\//i.test(sub.url) &&
-      !/^https?:\/\/[^/?#]+:\d+\/?#/i.test(sub.url),
-  );
+  const httpSubs = misubs.filter((sub) => !sub?.isFromSubProfile && isRemoteSubscriptionItem(sub));
   const limiter = createConcurrencyLimiter(FETCH_CONFIG.CONCURRENCY);
   let upstreamSuccessCount = 0; // 追踪真正从远程拉取成功的订阅数（不含 per-sub 缓存回退）
 
@@ -308,9 +302,9 @@ export async function generateCombinedNodeList(
 
     try {
       const subUrl = typeof sub.url === 'string' ? sub.url : '';
-      const customUserAgent = typeof sub.customUserAgent === 'string' ? sub.customUserAgent.trim() : '';
+      const customUserAgent = sanitizeCustomUserAgent(sub.customUserAgent);
       const processedUserAgent = customUserAgent || getProcessedUserAgent(userAgent, subUrl);
-      const requestHeaders = { 'User-Agent': processedUserAgent };
+      const requestHeaders = buildSubscriptionRequestHeaders(processedUserAgent, sub.customHeaders);
 
       // [Fetch Proxy] 获取单点订阅专属拉取代理前缀
       assertPublicNetworkUrl(subUrl);

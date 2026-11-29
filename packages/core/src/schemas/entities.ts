@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import {
-  HTTP_PROXY_AUTH_URL_REGEX,
   HTTP_URL_REGEX,
   isValidHttpUrlString,
   isValidManualNodeUrl,
+  isValidRemoteSubscriptionUrl,
 } from '../utils/url-validators.js';
 
 export const HttpUrlStringSchema = z
@@ -186,7 +186,7 @@ export const RemoteSubscriptionUrlSchema = z
   .trim()
   .regex(HTTP_URL_REGEX, 'Subscription URL must start with http:// or https://')
   .refine(isValidHttpUrlString, 'Subscription URL must be a valid http:// or https:// URL')
-  .refine((value) => !HTTP_PROXY_AUTH_URL_REGEX.test(value), 'Authenticated HTTP proxy URLs belong to manual nodes');
+  .refine(isValidRemoteSubscriptionUrl, 'HTTP proxy URLs belong to manual nodes');
 
 export const ManualNodeUrlSchema = z
   .string()
@@ -204,6 +204,7 @@ export const SubscriptionSchema = z
     exclude: z.string().optional(),
     include: z.string().optional(),
     customUserAgent: z.string().optional(),
+    customHeaders: z.record(z.string(), z.string()).optional(),
     fetchProxy: z.string().optional(),
     plusAsSpace: z.boolean().optional(),
     tags: z.array(z.string()).default([]),
@@ -227,6 +228,7 @@ export const ManualNodeSchema = z
     name: z.string().default(''),
     url: ManualNodeUrlSchema,
     enabled: z.boolean().default(true),
+    isManualNode: z.boolean().optional(),
     status: z.string().optional(),
     colorTag: z.string().nullable().optional(),
     tags: z.array(z.string()).default([]),

@@ -119,6 +119,7 @@ export function buildSubscriptionsExportPayload(
         tags: getItemTags(sub),
         ...(sub.exclude ? { exclude: sub.exclude } : {}),
         ...(sub.customUserAgent ? { customUserAgent: sub.customUserAgent } : {}),
+        ...(sub.customHeaders && Object.keys(sub.customHeaders).length > 0 ? { customHeaders: sub.customHeaders } : {}),
         ...(sub.notes ? { notes: sub.notes } : {}),
       }));
     exportedCount = cleanItems.length;

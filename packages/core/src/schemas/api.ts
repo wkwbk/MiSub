@@ -71,6 +71,7 @@ export const ExternalSubscriptionCreateSchema = z
     tags: z.array(z.string()).optional().default([]),
     userAgent: z.string().optional(),
     customUserAgent: z.string().optional(),
+    customHeaders: z.record(z.string(), z.string()).optional(),
     proxy: z.string().optional(),
     fetchProxy: z.string().optional(),
     plusAsSpace: z.boolean().optional().default(false),

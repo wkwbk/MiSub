@@ -15,6 +15,7 @@ import { TIMING } from '@/constants/timing.js';
 import { confirmAction } from '@/composables/useConfirm.js';
 import { t } from '@/i18n/index.js';
 import { isAutoUpdateEnabled } from '@misub/core/domain/auto-update.js';
+import { isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 import { useListPagination } from '@/composables/useListPagination.js';
 import {
   applyItemTags,
@@ -75,7 +76,7 @@ export function useSubscriptions() {
   const { subscriptions: allSubscriptions } = storeToRefs(dataStore);
 
   const subscriptions = computed<StoreMisubItem[]>(() => {
-    return (allSubscriptions.value || []).filter((sub) => sub.url && /^https?:\/\//.test(sub.url));
+    return (allSubscriptions.value || []).filter((sub) => isRemoteSubscriptionItem(sub));
   });
 
   const searchQuery = ref('');
@@ -229,7 +230,7 @@ export function useSubscriptions() {
   async function handleUpdateNodeCount(subId: string, isInitialLoad = false): Promise<boolean> {
     const subToUpdate = subscriptions.value.find((s) => s.id === subId);
     if (!subToUpdate) return false;
-    if (!subToUpdate.url.startsWith('http')) return false;
+    if (!isRemoteSubscriptionItem(subToUpdate)) return false;
     if (!isInitialLoad && subToUpdate.isUpdating) return false;
 
     if (!isInitialLoad) {
@@ -260,6 +261,9 @@ export function useSubscriptions() {
         {
           subscriptionId: subToUpdate.id,
           persist: true,
+          ...(subToUpdate.customHeaders && Object.keys(subToUpdate.customHeaders).length > 0
+            ? { customHeaders: subToUpdate.customHeaders }
+            : {}),
         },
       )) as FetchNodeCountResult;
 
@@ -347,10 +351,13 @@ export function useSubscriptions() {
     return await dataStore.patchSubscription(id, { enabled });
   }
 
-  async function addSubscription(sub: StoreMisubItem): Promise<MutationResult<StoreMisubItem>> {
+  async function addSubscription(
+    sub: StoreMisubItem,
+    options: { skipInitialFetch?: boolean } = {},
+  ): Promise<MutationResult<StoreMisubItem>> {
     const normalized = applyItemTags(sub, sub.tags);
     const res = await dataStore.createSubscription(normalized);
-    if (res.ok && res.data?.id) {
+    if (res.ok && res.data?.id && !options.skipInitialFetch) {
       void handleUpdateNodeCount(res.data.id);
     }
     return res;
@@ -358,8 +365,9 @@ export function useSubscriptions() {
 
   async function updateSubscription(
     updatedSub: StoreMisubItem,
-    options: RecordPatchOptions = {},
+    options: RecordPatchOptions & { skipInitialFetch?: boolean } = {},
   ): Promise<MutationResult<StoreMisubItem>> {
+    const { skipInitialFetch, ...recordOptions } = options;
     const originalSub = subscriptions.value.find((s) => s.id === updatedSub.id);
     const urlChanged = Boolean(originalSub && originalSub.url !== updatedSub.url);
     const rawTags = updatedSub.tags !== undefined ? updatedSub.tags : getItemTags(updatedSub);
@@ -381,10 +389,12 @@ export function useSubscriptions() {
       ...patchFields
     } = normalized;
 
-    const res = await dataStore.updateSubscriptionRecord(normalized.id, patchFields, options);
+    const res = await dataStore.updateSubscriptionRecord(normalized.id, patchFields, recordOptions);
     if (res.ok && urlChanged) {
       dataStore.applySubscriptionRuntimeUpdate(normalized.id, { nodeCount: 0 });
-      void handleUpdateNodeCount(normalized.id);
+      if (!skipInitialFetch) {
+        void handleUpdateNodeCount(normalized.id);
+      }
     }
     return res;
   }
@@ -487,7 +497,7 @@ export function useSubscriptions() {
     }
 
     const createdList = createRes.data || prepared;
-    const subsToUpdate = createdList.filter((sub) => sub.url && sub.url.startsWith('http'));
+    const subsToUpdate = createdList.filter((sub) => isRemoteSubscriptionItem(sub));
 
     if (subsToUpdate.length > 0) {
       showToast(t('subscriptions.batchUpdating', { count: subsToUpdate.length }), 'info');
@@ -575,6 +585,9 @@ export function useSubscriptions() {
           fetchProxy: sub.fetchProxy,
           plusAsSpace: Boolean(sub.plusAsSpace),
           customUserAgent: sub.customUserAgent,
+          ...(sub.customHeaders && Object.keys(sub.customHeaders).length > 0
+            ? { customHeaders: sub.customHeaders }
+            : {}),
         })),
       )) as BatchUpdateResponseShape | null;
 
@@ -707,7 +720,7 @@ export function useSubscriptions() {
         : reorderedVisible;
 
     const currentManualNodes = (allSubscriptions.value || []).filter(
-      (item) => !item.url || !/^https?:\/\//.test(item.url),
+      (item) => !isRemoteSubscriptionItem(item),
     );
     const mergedList = [...orderedSubs, ...currentManualNodes];
     return await dataStore.reorderSubscriptionsRecord(
