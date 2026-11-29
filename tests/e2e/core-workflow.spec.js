@@ -115,10 +115,11 @@ test.describe('MiSub Core E2E Workflows', () => {
     expect(patchRes.status()).toBe(200);
     await expect(editModal).toBeHidden();
 
-    // Open NodePreviewModal and verify filtered node preview
+    // Open NodePreviewModal via MoreActionsMenu and verify filtered node preview
+    await page.getByRole('button', { name: '更多操作' }).first().click();
     const [previewRes] = await Promise.all([
       page.waitForResponse((res) => res.url().includes('/api/subscription_nodes') && res.request().method() === 'POST'),
-      page.getByRole('button', { name: '预览节点' }).first().click(),
+      page.getByTestId('subscription-menu-preview').click(),
     ]);
     expect(previewRes.status()).toBe(200);
 
