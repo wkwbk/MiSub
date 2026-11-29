@@ -259,7 +259,11 @@ export function serializeNodeIRToUrl(ir: NodeIR | null | undefined): string | nu
     if (protocol === 'vless') {
       const uuid = auth.uuid;
       if (!uuid) return null;
-      const params: string[] = ['encryption=none'];
+      const enc =
+        typeof auth.encryption === 'string' && auth.encryption.trim() && auth.encryption.trim().toLowerCase() !== 'none'
+          ? auth.encryption.trim()
+          : 'none';
+      const params: string[] = [enc === 'none' ? 'encryption=none' : `encryption=${encodeURIComponent(enc)}`];
       const network = transport.type;
       if (network && network !== 'tcp') params.push(`type=${network}`);
 
@@ -270,6 +274,10 @@ export function serializeNodeIRToUrl(ir: NodeIR | null | undefined): string | nu
       } else if (network === 'grpc') {
         if (transport.serviceName) params.push(`serviceName=${encodeURIComponent(transport.serviceName)}`);
         if (transport.mode) params.push(`mode=${encodeURIComponent(transport.mode)}`);
+        const authority = (transport as Record<string, unknown>).authority;
+        if (typeof authority === 'string' && authority) {
+          params.push(`authority=${encodeURIComponent(authority)}`);
+        }
       } else if (network === 'httpupgrade') {
         if (transport.path) params.push(`path=${encodeURIComponent(transport.path)}`);
         if (typeof transport.host === 'string' && transport.host) {

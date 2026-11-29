@@ -30,6 +30,7 @@ import { assertPublicNetworkUrl } from '../security-utils.js';
 import { createConcurrencyLimiter } from '../../services/fetch-utils.js';
 import { buildFetchProxyUrl } from '../../utils/fetch-proxy-utils.js';
 import { isSuspiciousNodeCountDrop } from '../../services/node-cache-service.js';
+import { isRealProxyNode } from '../../services/subscription/airport-metadata.js';
 
 const NODE_COUNT_TIMEOUT_MS = 15000;
 const BATCH_UPDATE_CONCURRENCY = 4;
@@ -308,8 +309,9 @@ export async function handleNodeCountRequest(request: Request, env: Env): Promis
             throw bodyError;
           }
 
-          // 使用 parseNodeList 函数，与预览功能完全一致
+          // 使用 parseNodeList 函数，与预览功能完全一致，并剔除 127.0.0.1 等系统伪节点
           const parsedNodes = parseNodeList(text, { plusAsSpace: Boolean(plusAsSpace) });
+          const realNodes = parsedNodes.filter((node) => isRealProxyNode(node.url));
 
           // [回退2] 如果响应头中也没有流量信息，尝试从 body 伪节点中解析
           // 这在使用 FetchProxy（如 Vercel）时非常重要，因为代理会丢弃上游响应头
@@ -321,8 +323,8 @@ export async function handleNodeCountRequest(request: Request, env: Env): Promis
             }
           }
 
-          if (parsedNodes.length > 0) {
-            result.count = parsedNodes.length;
+          if (realNodes.length > 0) {
+            result.count = realNodes.length;
             nodeCountRequestSucceeded = true;
           } else {
             fetchError = fetchError || new Error('No valid nodes returned from subscription');
@@ -336,21 +338,25 @@ export async function handleNodeCountRequest(request: Request, env: Env): Promis
               `[NodeHandler] Skipping node count fallback because upstream returned an error body: ${toHttpError(e).message}`,
             );
           } else {
-            // 解析失败，尝试简单统计
+            // 解析失败，尝试简单统计并过滤本地伪节点
             console.error('Node count parse error:', e);
 
             try {
               const processedText = tryDecodeBase64Utf8(text);
-              const lineMatches = processedText.match(NODE_PROTOCOL_GLOBAL_REGEX);
-              if (lineMatches) {
+              const lineMatches = (processedText.match(NODE_PROTOCOL_GLOBAL_REGEX) || []).filter((nodeUrl) =>
+                isRealProxyNode(nodeUrl),
+              );
+              if (lineMatches.length > 0) {
                 result.count = lineMatches.length;
                 nodeCountRequestSucceeded = true;
               }
             } catch (error: unknown) {
               // 最后降级到原始文本统计
               console.debug('[NodeHandler] Failed to decode node count response, falling back to raw text:', error);
-              const lineMatches = text.match(NODE_PROTOCOL_GLOBAL_REGEX);
-              if (lineMatches) {
+              const lineMatches = (text.match(NODE_PROTOCOL_GLOBAL_REGEX) || []).filter((nodeUrl) =>
+                isRealProxyNode(nodeUrl),
+              );
+              if (lineMatches.length > 0) {
                 result.count = lineMatches.length;
                 nodeCountRequestSucceeded = true;
               }
@@ -600,24 +606,32 @@ export async function handleBatchUpdateNodesRequest(request: Request, env: Env):
             userInfo = extractUserInfoFromBody(decodeBase64SubscriptionText(text));
           }
 
-          // 使用与预览功能相同的解码和节点统计逻辑
+          // 使用与预览功能相同的解码和真实节点过滤逻辑，避免 0 节点/仅伪节点响应覆写保护性缓存
           let nodeCount = 0;
           try {
             // 使用 parseNodeList 函数，与预览功能完全一致
             const parsedNodes = parseNodeList(text, {
               plusAsSpace: Boolean(subscription.plusAsSpace),
             });
-            nodeCount = parsedNodes.length;
+            nodeCount = parsedNodes.filter((node) => isRealProxyNode(node.url)).length;
           } catch (e: unknown) {
-            // 解码失败，尝试简单统计
+            // 解码失败，尝试简单统计并过滤伪节点
             console.error('Batch update decode error:', e);
             try {
               const processedText = decodeBase64SubscriptionText(text);
-              nodeCount = (processedText.match(NODE_PROTOCOL_GLOBAL_REGEX) || []).length;
+              nodeCount = (processedText.match(NODE_PROTOCOL_GLOBAL_REGEX) || []).filter((nodeUrl) =>
+                isRealProxyNode(nodeUrl),
+              ).length;
             } catch {
               // 如果都失败，使用原始文本进行统计
-              nodeCount = (text.match(NODE_PROTOCOL_GLOBAL_REGEX) || []).length;
+              nodeCount = (text.match(NODE_PROTOCOL_GLOBAL_REGEX) || []).filter((nodeUrl) =>
+                isRealProxyNode(nodeUrl),
+              ).length;
             }
+          }
+
+          if (nodeCount <= 0) {
+            throw new Error('No valid nodes returned from subscription');
           }
 
           return {

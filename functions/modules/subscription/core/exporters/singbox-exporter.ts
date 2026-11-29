@@ -357,6 +357,11 @@ export function buildSingboxOutbound(
   return ir ? buildSingboxOutboundFromIR(ir) : null;
 }
 
+function isIpServerTag(server: unknown): boolean {
+  const clean = String(server || '').trim();
+  return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(clean) || clean.includes(':');
+}
+
 /**
  * 构建 Sing-Box 顶层配置对象
  */
@@ -390,22 +395,126 @@ export function buildSingboxConfigEnvelope({
   };
   experimental?: { clash_api: Record<string, unknown> };
 } {
+  // Sing-Box 1.13+ 已彻底移除 block outbound，selector 亦不允许引用 REJECT；
+  // 统一将 REJECT / REJECT-DROP 及以之为默认出口的选择组收敛为路由 action: 'reject'。
+  const detourReferencedTags = new Set<string>();
+  for (const srv of dnsConfig.servers || []) {
+    if (typeof srv.detour === 'string' && srv.detour) detourReferencedTags.add(srv.detour);
+  }
+  for (const rs of ruleSets || []) {
+    if (rs && typeof rs.download_detour === 'string' && rs.download_detour) {
+      detourReferencedTags.add(rs.download_detour);
+    }
+  }
+  for (const proxy of proxyOutbounds || []) {
+    if (typeof proxy.detour === 'string' && proxy.detour) detourReferencedTags.add(proxy.detour);
+  }
+
+  const rejectDefaultGroups = new Map<string, 'default' | 'drop'>();
+  for (const group of groupOutbounds) {
+    const tag = typeof group.tag === 'string' ? group.tag : '';
+    if (!tag || group.type !== 'selector' || detourReferencedTags.has(tag)) continue;
+    const members = Array.isArray(group.outbounds) ? group.outbounds.map(String) : [];
+    const primary = String(group.default || members[0] || '').toUpperCase();
+    if (primary === 'REJECT') {
+      rejectDefaultGroups.set(tag, 'default');
+    } else if (primary === 'REJECT-DROP') {
+      rejectDefaultGroups.set(tag, 'drop');
+    }
+  }
+
+  const sanitizedRouteRules = routeRules.map((rule) => {
+    const outboundTag = typeof rule.outbound === 'string' ? rule.outbound : '';
+    const upperOutbound = outboundTag.toUpperCase();
+    let rejectMethod: 'default' | 'drop' | null = null;
+    if (upperOutbound === 'REJECT') {
+      rejectMethod = 'default';
+    } else if (upperOutbound === 'REJECT-DROP') {
+      rejectMethod = 'drop';
+    } else if (outboundTag && rejectDefaultGroups.has(outboundTag)) {
+      rejectMethod = rejectDefaultGroups.get(outboundTag)!;
+    }
+    if (!rejectMethod) {
+      return rule;
+    }
+    const { outbound: _omitted, ...rest } = rule;
+    return rejectMethod === 'drop' ? { ...rest, action: 'reject', method: 'drop' } : { ...rest, action: 'reject' };
+  });
+
+  const workingGroups: Array<Record<string, unknown> & { outbounds: string[] }> = groupOutbounds
+    .filter((group) => !rejectDefaultGroups.has(String(group.tag || '')))
+    .map((group) => {
+      const rawMembers = Array.isArray(group.outbounds) ? group.outbounds.map(String) : [];
+      const filteredMembers = rawMembers.filter((member) => {
+        const upper = member.toUpperCase();
+        if (upper === 'REJECT' || upper === 'REJECT-DROP') return false;
+        return !rejectDefaultGroups.has(member);
+      });
+      return {
+        ...group,
+        outbounds: filteredMembers,
+      };
+    });
+
+  const droppedUrltestTags = new Set<string>();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const group of workingGroups) {
+      const tag = String(group.tag || '');
+      if (droppedUrltestTags.has(tag)) continue;
+      group.outbounds = group.outbounds.filter((member) => !droppedUrltestTags.has(member));
+      if (group.type === 'urltest' && group.outbounds.length === 0) {
+        droppedUrltestTags.add(tag);
+        changed = true;
+      }
+    }
+  }
+
+  const sanitizedGroupOutbounds = workingGroups
+    .filter((group) => !droppedUrltestTags.has(String(group.tag || '')))
+    .map((group) => {
+      const finalMembers =
+        group.type === 'selector' && group.outbounds.length === 0 ? ['DIRECT'] : group.outbounds;
+      const next: Record<string, unknown> = {
+        ...group,
+        outbounds: finalMembers,
+      };
+      if (next.type === 'selector') {
+        const currentDefault = typeof next.default === 'string' ? next.default : '';
+        if (!currentDefault || !finalMembers.includes(currentDefault)) {
+          next.default = finalMembers[0];
+        }
+      } else {
+        delete next.default;
+      }
+      return next;
+    });
+
+  const finalOutbounds: Array<Record<string, unknown>> = [
+    { tag: 'DIRECT', type: 'direct' },
+    ...proxyOutbounds,
+    ...sanitizedGroupOutbounds,
+  ];
+  const finalOutboundTags = new Set(finalOutbounds.map((o) => String(o.tag || '')).filter(Boolean));
+  const resolvedFinalOutbound = finalOutboundTags.has(finalOutbound)
+    ? finalOutbound
+    : String(sanitizedGroupOutbounds.find((g) => g.tag !== '🌐 DNS 出口')?.tag || 'DIRECT');
+
+  const ipBootstrapServer = (dnsConfig.servers || []).find((srv) => !srv.detour && isIpServerTag(srv.server));
+  const defaultDomainResolver = ipBootstrapServer?.tag || dnsConfig.servers[0]?.tag || 'dns-cn-1';
+
   return {
     log: { level: 'info' },
     dns: dnsConfig,
     inbounds: [{ ...SINGBOX_TUN_INBOUND, address: [...SINGBOX_TUN_INBOUND.address] }],
-    outbounds: [
-      { tag: 'DIRECT', type: 'direct' },
-      { tag: 'REJECT', type: 'block' },
-      ...proxyOutbounds,
-      ...groupOutbounds,
-    ],
+    outbounds: finalOutbounds,
     route: {
       auto_detect_interface: true,
-      default_domain_resolver: dnsConfig.servers[0]?.tag || 'dns-cn-1',
-      final: finalOutbound,
+      default_domain_resolver: defaultDomainResolver,
+      final: resolvedFinalOutbound,
       rule_set: ruleSets,
-      rules: routeRules,
+      rules: sanitizedRouteRules,
     },
     ...(clashApi ? { experimental: { clash_api: clashApi } } : {}),
   };

@@ -2024,6 +2024,38 @@ export default {
       name: 'CM_Online_Full_MultiMode_CF 识别多地区、CloudFlareCDN 负载均衡 Worker节点专用(与Github同步)',
       description: '完整多模式的 Worker/CDN Clash 预设。',
     },
+    aethersailorStandard: {
+      name: 'Aethersailor 标准版（Custom_Clash）',
+      description: 'Aethersailor OpenClash 日常分流与复杂度均衡规则模板，适合多数用户。',
+    },
+    aethersailorStandardFallback: {
+      name: 'Aethersailor 标准故障转移版（Custom_Clash_Fallback）',
+      description: 'Aethersailor 标准分流结构，主要业务组启用自动故障转移。',
+    },
+    aethersailorLite: {
+      name: 'Aethersailor 轻量版（Custom_Clash_Lite）',
+      description: '策略组较少、结构简洁、维护成本较低的轻量级 Clash 规则模板。',
+    },
+    aethersailorLiteFallback: {
+      name: 'Aethersailor 轻量故障转移版（Custom_Clash_Lite_Fallback）',
+      description: 'Aethersailor 轻量结构结合主要业务组自动故障转移的规则模板。',
+    },
+    aethersailorGfw: {
+      name: 'Aethersailor 极简 GFW 版（Custom_Clash_GFW）',
+      description: '主要代理被屏蔽域名与常见海外流量，其余流量默认直连。',
+    },
+    aethersailorGfwFallback: {
+      name: 'Aethersailor 极简 GFW 故障转移版（Custom_Clash_GFW_Fallback）',
+      description: 'Aethersailor 极简 GFW 分流结合自动故障转移的规则模板。',
+    },
+    aethersailorFull: {
+      name: 'Aethersailor 重度分流版（Custom_Clash_Full）',
+      description: '涵盖最细致的业务、地区与节点用途分组，适合节点丰富的进阶场景。',
+    },
+    aethersailorFullFallback: {
+      name: 'Aethersailor 重度分流故障转移版（Custom_Clash_Full_Fallback）',
+      description: 'Aethersailor 重度分流结构结合自动故障转移的规则模板。',
+    },
   },
   fileImport: {
     dropHint: '点击选择文件，或将文件拖拽到此处',

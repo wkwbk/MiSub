@@ -12,7 +12,7 @@ function toSupportMap(url) {
 }
 
 describe('node client compatibility analyzer', () => {
-  it('identifies VLESS + xhttp + Reality as supported by Xray/Mihomo/Loon and unsupported by Sing-box/Surge/QuanX', () => {
+  it('identifies VLESS + xhttp + Reality as supported by Xray/Mihomo/Surge/Loon and unsupported by Sing-box/QuanX', () => {
     const url =
       'vless://11111111-1111-1111-1111-111111111111@example.com:443?type=xhttp&security=reality&pbk=abc123&sni=example.com#XHTTP-Node';
     const features = parseNodeFeatures(url);
@@ -24,7 +24,7 @@ describe('node client compatibility analyzer', () => {
       xray: true,
       singbox: false,
       mihomo: true,
-      surge: false,
+      surge: true,
       loon: true,
       quanx: false,
     });
@@ -47,30 +47,37 @@ describe('node client compatibility analyzer', () => {
     });
   });
 
-  it('identifies VLESS Encryption as unsupported by Sing-box, Surge, Loon, QuanX', () => {
+  it('identifies VLESS Encryption as supported by Xray/Mihomo/Surge and unsupported by Sing-box/Loon/QuanX', () => {
     const url =
       'vless://11111111-1111-1111-1111-111111111111@example.com:443?encryption=mlkem768x25519plus.native.0rtt.test&type=tcp&security=none#VLESS-Enc';
     expect(toSupportMap(url)).toEqual({
       xray: true,
       singbox: false,
       mihomo: true,
-      surge: false,
+      surge: true,
       loon: false,
       quanx: false,
     });
   });
 
-  it('identifies VLESS + TCP + Reality as unsupported only by Surge', () => {
+  it('identifies VLESS + TCP + Reality and gRPC security requirement for Surge', () => {
     const url =
       'vless://11111111-1111-1111-1111-111111111111@example.com:443?type=tcp&security=reality&pbk=abc&flow=xtls-rprx-vision#Reality';
     expect(toSupportMap(url)).toEqual({
       xray: true,
       singbox: true,
       mihomo: true,
-      surge: false,
+      surge: true,
       loon: true,
       quanx: true,
     });
+
+    const grpcTls =
+      'vless://11111111-1111-1111-1111-111111111111@example.com:443?type=grpc&security=tls&serviceName=svc#gRPC-TLS';
+    const grpcPlain =
+      'vless://11111111-1111-1111-1111-111111111111@example.com:443?type=grpc&security=none&serviceName=svc#gRPC-Plain';
+    expect(toSupportMap(grpcTls).surge).toBe(true);
+    expect(toSupportMap(grpcPlain).surge).toBe(false);
   });
 
   it('identifies Hysteria2 as supported by Sing-box/Mihomo/Surge/Loon and unsupported by Xray/QuanX', () => {

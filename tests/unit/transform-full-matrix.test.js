@@ -160,6 +160,8 @@ function assertSingboxIntegrity(jsonStr) {
 
   const edgesByTag = new Map();
   for (const outbound of parsed.outbounds) {
+    expect(outbound.type, `Legacy outbound type "${outbound.type}" is invalid in sing-box 1.13+`).not.toBe('block');
+    expect(outbound.type, `Legacy outbound type "${outbound.type}" is invalid in sing-box 1.13+`).not.toBe('dns');
     if (outbound.type === 'selector' || outbound.type === 'urltest') {
       expect(Array.isArray(outbound.outbounds)).toBe(true);
       expect(outbound.outbounds.length).toBeGreaterThan(0);
@@ -180,6 +182,8 @@ function assertSingboxIntegrity(jsonStr) {
 
   const ruleSetTags = new Set((parsed.route.rule_set || []).map((rs) => rs.tag));
   for (const rule of parsed.route.rules) {
+    expect(rule.outbound).not.toBe('REJECT');
+    expect(rule.outbound).not.toBe('REJECT-DROP');
     if (rule.outbound) {
       expect(outboundTags.has(rule.outbound), `Route rule outbound "${rule.outbound}" must exist`).toBe(true);
     }
@@ -254,9 +258,10 @@ describe('Full Matrix: All Protocols x All Routing Modes x All Parameters x All 
         expect(surge).toContain('[Proxy]');
         expect(surge).toContain('[Proxy Group]');
         expect(surge).toContain('[Rule]');
-        // Surge 不支持 VLESS，但应包含 SS/VMess/Trojan/Hy2/TUIC/Snell/WireGuard/AnyTLS
+        // Surge 6+ 应包含 SS/VMess/VLESS/Trojan/Hy2/TUIC/Snell/WireGuard/AnyTLS
         expect(surge).toContain('= ss,');
         expect(surge).toContain('= vmess,');
+        expect(surge).toContain('= vless,');
         expect(surge).toContain('= trojan,');
         expect(surge).toContain('= hysteria2,');
         expect(surge).toContain('= tuic-v5,');
@@ -312,8 +317,14 @@ describe('Full Matrix: All Protocols x All Routing Modes x All Parameters x All 
         );
         const sbTags = singbox.outbounds.map((o) => o.tag);
         expect(sbTags).toContain('🏢 公司内网');
-        expect(sbTags).toContain('🚫 屏蔽域名');
+        expect(sbTags).not.toContain('🚫 屏蔽域名');
+        expect(sbTags).not.toContain('REJECT');
         expect(sbTags).toContain('⭐ 专属代理');
+        expect(singbox.route.rules).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ domain_suffix: ['bad-tracker.example'], action: 'reject' }),
+          ]),
+        );
         expect(singbox.experimental?.clash_api?.external_controller).toBe('0.0.0.0:9090');
 
         const surge = await transformBuiltinSubscription(ALL_PROTOCOL_NODES, 'surge', visualOpts);

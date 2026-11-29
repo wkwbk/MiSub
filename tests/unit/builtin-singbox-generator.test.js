@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { generateBuiltinSingboxConfig } from '../../functions/modules/subscription/adapters/generators/builtin-singbox-generator.js';
+import { renderSingboxFromTemplateModel } from '../../functions/modules/subscription/templates/renderers/render-singbox.js';
 
 const SS2022_V2RAY_PLUGIN_NODE =
   'ss://MjAyMi1ibGFrZTMtYWVzLTI1Ni1nY206TldSak1UVmxNVFZtTWpnMU5HRTVaRGsxT1dJd1pUUm1ZbVJrTnpkaU5qTT0@cf.090227.xyz:8080?plugin=v2ray-plugin%3Bmode%3Dwebsocket%3Bhost%3Dss.2227tsj.workers.dev%3Bpath%3D%2F%3Fenc%5C%3D2022-blake3-aes-256-gcm%3Bmux%3D0#2022-blake3-aes-256-gcm';
@@ -15,7 +16,20 @@ describe('Built-in Sing-box generator', () => {
     expect(Array.isArray(parsed.outbounds)).toBe(true);
     expect(parsed.outbounds.some((outbound) => outbound.tag.endsWith('TestNode'))).toBe(true);
     expect(parsed.outbounds.some((outbound) => outbound.tag.includes('节点选择'))).toBe(true);
-    expect(parsed.outbounds.some((outbound) => outbound.tag.includes('广告拦截'))).toBe(true);
+    expect(parsed.outbounds.some((outbound) => outbound.type === 'block' || outbound.tag === 'REJECT')).toBe(false);
+    expect(
+      parsed.outbounds.some(
+        (outbound) => Array.isArray(outbound.outbounds) && outbound.outbounds.includes('REJECT'),
+      ),
+    ).toBe(false);
+    expect(parsed.route.rules).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          rule_set: expect.arrayContaining(['geosite-category-ads-all']),
+          action: 'reject',
+        }),
+      ]),
+    );
     expect(parsed.outbounds.some((outbound) => outbound.tag.includes('苹果服务'))).toBe(true);
     expect(parsed.outbounds.some((outbound) => outbound.tag.includes('日本') && outbound.type === 'urltest')).toBe(
       true,
@@ -207,5 +221,58 @@ describe('Built-in Sing-box generator', () => {
     expect(geoipProvider.type).toBe('remote');
     expect(geoipProvider.url).toContain('sing-geoip');
     expect(geoipProvider.format).toBe('binary');
+  });
+
+  it('converts REJECT and REJECT-DROP template rules/groups into route action reject without block outbounds (sing-box 1.13+)', () => {
+    const rendered = renderSingboxFromTemplateModel(
+      {
+        groups: [
+          { name: '🚀 节点选择', type: 'select', members: ['HK-Node', 'DIRECT'] },
+          { name: '🛑 广告拦截', type: 'select', members: ['REJECT', 'DIRECT'] },
+        ],
+        rules: [
+          { type: 'DOMAIN-SUFFIX', value: 'ads.example.com', policy: '🛑 广告拦截' },
+          { type: 'DOMAIN-KEYWORD', value: 'tracking', policy: 'REJECT' },
+          { type: 'DOMAIN-SUFFIX', value: 'drop.example.com', policy: 'REJECT-DROP' },
+          { type: 'FINAL', value: '', policy: '🚀 节点选择' },
+        ],
+      },
+      { nodeList: 'trojan://password@1.2.3.4:443#HK-Node' },
+    );
+    const parsed = JSON.parse(rendered);
+
+    expect(parsed.outbounds.some((outbound) => outbound.type === 'block' || outbound.tag === 'REJECT')).toBe(false);
+    expect(parsed.outbounds.some((outbound) => outbound.tag === '🛑 广告拦截')).toBe(false);
+    expect(parsed.route.rules).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ domain_suffix: ['ads.example.com'], action: 'reject' }),
+        expect.objectContaining({ domain_keyword: ['tracking'], action: 'reject' }),
+        expect.objectContaining({ domain_suffix: ['drop.example.com'], action: 'reject', method: 'drop' }),
+      ]),
+    );
+    for (const rule of parsed.route.rules) {
+      if (rule.action === 'reject') {
+        expect(rule.outbound).toBeUndefined();
+      }
+    }
+  });
+
+  it('adds IP bootstrap domain_resolver when custom DNS uses domain-based DoH servers', () => {
+    const result = generateBuiltinSingboxConfig('trojan://password@1.2.3.4:443#TestNode', {
+      customDnsOverride: JSON.stringify({
+        domestic: ['https://dns.alidns.com/dns-query'],
+        foreign: ['https://dns.google/dns-query'],
+      }),
+    });
+    const parsed = JSON.parse(result);
+
+    const bootstrap = parsed.dns.servers.find((srv) => srv.tag === 'dns-bootstrap');
+    expect(bootstrap).toMatchObject({ type: 'udp', server: '223.5.5.5', server_port: 53 });
+    expect(bootstrap.detour).toBeUndefined();
+    const cnDns = parsed.dns.servers.find((srv) => srv.tag === 'dns-cn-1');
+    const foreignDns = parsed.dns.servers.find((srv) => srv.tag === 'dns-foreign-1');
+    expect(cnDns.domain_resolver).toBe('dns-bootstrap');
+    expect(foreignDns.domain_resolver).toBe('dns-bootstrap');
+    expect(parsed.route.default_domain_resolver).toBe('dns-bootstrap');
   });
 });

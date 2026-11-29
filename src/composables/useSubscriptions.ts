@@ -310,9 +310,16 @@ export function useSubscriptions() {
       }
 
       const data = result.data?.data || result.data || {};
+      const nextCount = data.count || 0;
+      const shouldPreserveCached =
+        subToUpdate.enableNodeCache === true && nextCount <= 0 && (subToUpdate.nodeCount ?? 0) > 0;
       dataStore.applySubscriptionRuntimeUpdate(subToUpdate.id, {
-        nodeCount: data.count || 0,
-        userInfo: data.userInfo || null,
+        ...(shouldPreserveCached
+          ? {}
+          : {
+              nodeCount: nextCount,
+              userInfo: data.userInfo || null,
+            }),
         lastUpdate: data.lastUpdate || data.lastUpdated || new Date().toISOString(),
         lastError: null,
       });
@@ -603,9 +610,15 @@ export function useSubscriptions() {
         for (const sub of subsToUpdate) {
           const updateResult = resultMap.get(sub.id);
           if (updateResult?.success) {
+            const nextCount = updateResult.nodeCount ?? 0;
+            const shouldPreserveCached = sub.enableNodeCache === true && nextCount <= 0 && (sub.nodeCount ?? 0) > 0;
             dataStore.applySubscriptionRuntimeUpdate(sub.id, {
-              nodeCount: updateResult.nodeCount ?? 0,
-              ...(updateResult.userInfo !== undefined ? { userInfo: updateResult.userInfo } : {}),
+              ...(shouldPreserveCached
+                ? {}
+                : {
+                    nodeCount: nextCount,
+                    ...(updateResult.userInfo !== undefined ? { userInfo: updateResult.userInfo } : {}),
+                  }),
               lastUpdate: updateResult.lastUpdated || new Date().toISOString(),
               lastError: null,
             });

@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { handleBatchUpdateNodesRequest } from '../../functions/modules/handlers/node-handler.js';
+import {
+  handleBatchUpdateNodesRequest,
+  handleNodeCountRequest,
+} from '../../functions/modules/handlers/node-handler.js';
 import { createMemoryD1 } from '../helpers/memory-d1.js';
+import { StorageFactory } from '../../functions/storage-adapter.js';
 
 const makeEnv = (subscriptions) => ({
   MISUB_DB: createMemoryD1({
@@ -161,5 +165,115 @@ describe('handleBatchUpdateNodesRequest', () => {
 
     expect(data.results[0].success).toBe(true);
     expect(data.results[0].nodeCount).toBe(1);
+  });
+
+  it('批量刷新遇到 HTTP 200 空响应时，开启保护缓存保留旧 nodeCount/userInfo，未开启时清零', async () => {
+    const cachedUserInfo = { upload: 1, download: 2, total: 100 };
+    const subscriptions = [
+      {
+        id: 'sub-protected',
+        name: '保护机场',
+        url: 'https://protected.example.com/sub',
+        enabled: true,
+        enableNodeCache: true,
+        nodeCount: 25,
+        userInfo: cachedUserInfo,
+      },
+      {
+        id: 'sub-unprotected',
+        name: '普通机场',
+        url: 'https://unprotected.example.com/sub',
+        enabled: true,
+        enableNodeCache: false,
+        nodeCount: 25,
+        userInfo: cachedUserInfo,
+      },
+    ];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('', { status: 200 })),
+    );
+
+    const env = makeEnv(subscriptions);
+    const req = new Request('http://local/api/batch_update_nodes', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ subscriptionIds: ['sub-protected', 'sub-unprotected'] }),
+    });
+    const res = await handleBatchUpdateNodesRequest(req, env);
+    const data = await res.json();
+
+    expect(data.success).toBe(true);
+    expect(data.summary.failedUpdates).toBe(2);
+    expect(data.results[0].success).toBe(false);
+    expect(data.results[1].success).toBe(false);
+
+    const adapter = StorageFactory.createAdapter(env);
+    const savedSubs = await adapter.getAllSubscriptions({ fresh: true });
+    const protectedSub = savedSubs.find((s) => s.id === 'sub-protected');
+    const unprotectedSub = savedSubs.find((s) => s.id === 'sub-unprotected');
+
+    expect(protectedSub?.nodeCount).toBe(25);
+    expect(protectedSub?.userInfo).toEqual(cachedUserInfo);
+    expect(protectedSub?.lastError).toBeTruthy();
+    expect(protectedSub?.lastUpdate).toBeTruthy();
+
+    expect(unprotectedSub?.nodeCount).toBe(0);
+    expect(unprotectedSub?.userInfo).toBeNull();
+    expect(unprotectedSub?.lastError).toBeTruthy();
+  });
+
+  it('批量刷新与单条刷新遇到仅含 127.0.0.1 伪节点时不得覆盖保护缓存', async () => {
+    const pseudoOnlyBody = 'trojan://00000000-0000-0000-0000-000000000000@127.0.0.1:443#%E5%89%A9%E4%BD%99%E6%B5%81%E9%87%8F';
+    const cachedUserInfo = { upload: 10, download: 20, total: 500 };
+    const subscriptions = [
+      {
+        id: 'sub-pseudo',
+        name: '伪节点机场',
+        url: 'https://pseudo.example.com/sub',
+        enabled: true,
+        enableNodeCache: true,
+        nodeCount: 18,
+        userInfo: cachedUserInfo,
+      },
+    ];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(pseudoOnlyBody, { status: 200 })),
+    );
+
+    const env = makeEnv(subscriptions);
+    const batchRes = await handleBatchUpdateNodesRequest(
+      new Request('http://local/api/batch_update_nodes', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ subscriptionIds: ['sub-pseudo'] }),
+      }),
+      env,
+    );
+    const batchData = await batchRes.json();
+    expect(batchData.results[0].success).toBe(false);
+
+    const singleRes = await handleNodeCountRequest(
+      new Request('http://local/api/node_count', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          url: 'https://pseudo.example.com/sub',
+          subscriptionId: 'sub-pseudo',
+          persist: true,
+        }),
+      }),
+      env,
+    );
+    const singleData = await singleRes.json();
+    expect(singleData.success).toBe(false);
+
+    const adapter = StorageFactory.createAdapter(env);
+    const savedSub = (await adapter.getAllSubscriptions({ fresh: true })).find((s) => s.id === 'sub-pseudo');
+    expect(savedSub?.nodeCount).toBe(18);
+    expect(savedSub?.userInfo).toEqual(cachedUserInfo);
   });
 });

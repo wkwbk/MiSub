@@ -2074,6 +2074,38 @@ export default {
       name: 'CM_Online_Full_MultiMode_CF — detects multi-region, CloudFlareCDN load balancing, for Worker nodes (synced with GitHub)',
       description: 'Complete multi-mode Worker/CDN Clash preset.',
     },
+    aethersailorStandard: {
+      name: 'Aethersailor Standard (Custom_Clash)',
+      description: 'Balanced everyday Aethersailor OpenClash rule preset recommended for most users.',
+    },
+    aethersailorStandardFallback: {
+      name: 'Aethersailor Standard Fallback (Custom_Clash_Fallback)',
+      description: 'Aethersailor standard rule layout with automatic fallback enabled for core service groups.',
+    },
+    aethersailorLite: {
+      name: 'Aethersailor Lite (Custom_Clash_Lite)',
+      description: 'Lightweight Aethersailor Clash preset with fewer policy groups and simpler structure.',
+    },
+    aethersailorLiteFallback: {
+      name: 'Aethersailor Lite Fallback (Custom_Clash_Lite_Fallback)',
+      description: 'Aethersailor lite rule layout combined with automatic fallback policy groups.',
+    },
+    aethersailorGfw: {
+      name: 'Aethersailor GFW Minimal (Custom_Clash_GFW)',
+      description: 'Minimal preset that mainly proxies blocked domains and sends everything else direct.',
+    },
+    aethersailorGfwFallback: {
+      name: 'Aethersailor GFW Minimal Fallback (Custom_Clash_GFW_Fallback)',
+      description: 'Aethersailor minimal GFW rule layout combined with automatic fallback groups.',
+    },
+    aethersailorFull: {
+      name: 'Aethersailor Full (Custom_Clash_Full)',
+      description: 'Comprehensive Aethersailor rule preset with fine-grained service, region, and purpose groups.',
+    },
+    aethersailorFullFallback: {
+      name: 'Aethersailor Full Fallback (Custom_Clash_Full_Fallback)',
+      description: 'Aethersailor full rule layout combined with automatic fallback policy groups.',
+    },
   },
   fileImport: {
     dropHint: 'Click to choose files, or drag them here',

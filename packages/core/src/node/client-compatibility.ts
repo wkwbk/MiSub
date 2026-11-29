@@ -350,6 +350,18 @@ function evaluateMihomo(f: NodeFeatures): CompatibilityDecision {
 
 function evaluateSurge(f: NodeFeatures): CompatibilityDecision {
   switch (f.protocol) {
+    case 'vless':
+      if (f.transport && !['tcp', 'ws', 'httpupgrade', 'grpc', 'xhttp'].includes(f.transport)) {
+        return unsupported('clientCompat.reasons.unsupportedTransport', {
+          transport: f.transport,
+        });
+      }
+      if (f.transport === 'grpc' && f.security === 'none') {
+        return unsupported('clientCompat.reasons.unsupportedTransport', {
+          transport: f.transport,
+        });
+      }
+      return SUPPORTED;
     case 'vmess':
       if (f.transport && f.transport !== 'tcp' && f.transport !== 'ws') {
         return unsupported('clientCompat.reasons.unsupportedTransport', {

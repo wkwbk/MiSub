@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { generateBuiltinSurgeConfig } from '../../functions/modules/subscription/adapters/generators/builtin-surge-generator.js';
+import { renderSurgeFromTemplateModel } from '../../functions/modules/subscription/templates/renderers/render-surge.js';
+import { parseSurgeLine } from '@misub/core/protocols/index.js';
 import {
   GH_PROXY_BASE,
   PINNED_RULE_REVISIONS,
@@ -225,13 +227,83 @@ describe('Surge 内置生成器', () => {
     });
   });
 
-  describe('VLESS（不支持）', () => {
-    it('应跳过 VLESS 节点', () => {
-      const vless = 'vless://uuid@1.2.3.4:443?type=tcp&security=reality#VLESSNode';
+  describe('VLESS (Surge 6+)', () => {
+    it('应导出 RAW + REALITY + Vision 节点', () => {
+      const vless =
+        'vless://2cae91b3-f85c-433b-88ee-a002b9ed6d61@1.2.3.4:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&pbk=dwrjY6KiAMPxKdlF7T4AWFXXBtsxeHCXtBQYeCOdZV4&sid=0123456789abcdef&fp=chrome&type=tcp#Proxy-REALITY';
       const result = generateBuiltinSurgeConfig(vless);
-      expect(result).not.toContain('VLESSNode');
-      // 应生成空配置
-      expect(result).toContain('FINAL,DIRECT');
+      expect(result).toContain(
+        'Proxy-REALITY = vless, 1.2.3.4, 443, username=2cae91b3-f85c-433b-88ee-a002b9ed6d61, flow=xtls-rprx-vision, sni=www.microsoft.com, reality-public-key=dwrjY6KiAMPxKdlF7T4AWFXXBtsxeHCXtBQYeCOdZV4, reality-short-id=0123456789abcdef, client-fingerprint=chrome',
+      );
+      expect(result).not.toContain('Proxy-REALITY = vless, 1.2.3.4, 443, username=2cae91b3-f85c-433b-88ee-a002b9ed6d61, flow=xtls-rprx-vision, tls=true');
+    });
+
+    it('应导出 WebSocket + TLS、RAW + TLS + Vision、HTTPUpgrade + TLS 节点', () => {
+      const nodes = [
+        'vless://2cae91b3-f85c-433b-88ee-a002b9ed6d61@example.com:443?encryption=none&security=tls&sni=example.com&type=ws&host=ws.example.com&path=%2Fvless#Proxy-WS',
+        'vless://2cae91b3-f85c-433b-88ee-a002b9ed6d61@example.com:443?encryption=none&flow=xtls-rprx-vision&security=tls&sni=example.com&type=tcp#Proxy-TLS',
+        'vless://2cae91b3-f85c-433b-88ee-a002b9ed6d61@cdn.example.com:443?encryption=none&security=tls&sni=cdn.example.com&type=httpupgrade&host=cdn.example.com&path=%2Fup#Proxy-HTTPUpgrade',
+      ].join('\n');
+      const result = generateBuiltinSurgeConfig(nodes);
+      expect(result).toContain(
+        'Proxy-WS = vless, example.com, 443, username=2cae91b3-f85c-433b-88ee-a002b9ed6d61, ws=true, ws-path=/vless, ws-headers=Host:ws.example.com, tls=true, sni=example.com',
+      );
+      expect(result).toContain(
+        'Proxy-TLS = vless, example.com, 443, username=2cae91b3-f85c-433b-88ee-a002b9ed6d61, flow=xtls-rprx-vision, tls=true, sni=example.com',
+      );
+      expect(result).toContain(
+        'Proxy-HTTPUpgrade = vless, cdn.example.com, 443, username=2cae91b3-f85c-433b-88ee-a002b9ed6d61, ws=true, ws-http-upgrade=true, ws-path=/up, ws-headers=Host:cdn.example.com, tls=true, sni=cdn.example.com',
+      );
+    });
+
+    it('应导出 gRPC + TLS、XHTTP + REALITY、XHTTP + TLS、以及无 TLS 的 VLESS Encryption 节点', () => {
+      const nodes = [
+        'vless://2cae91b3-f85c-433b-88ee-a002b9ed6d61@example.com:443?encryption=none&security=tls&sni=example.com&type=grpc&serviceName=mygrpc&mode=multi&authority=grpc.example.com#Proxy-gRPC',
+        'vless://2cae91b3-f85c-433b-88ee-a002b9ed6d61@1.2.3.4:443?encryption=none&security=reality&sni=www.microsoft.com&pbk=dwrjY6KiAMPxKdlF7T4AWFXXBtsxeHCXtBQYeCOdZV4&type=xhttp&host=x.example.com&path=%2Fxhttp&mode=stream-one#Proxy-XHTTP-Reality',
+        'vless://2cae91b3-f85c-433b-88ee-a002b9ed6d61@cdn.example.com:443?encryption=none&security=tls&sni=cdn.example.com&type=xhttp&host=cdn.example.com&path=%2Fxhttp&mode=packet-up#Proxy-XHTTP-TLS',
+        'vless://2cae91b3-f85c-433b-88ee-a002b9ed6d61@1.2.3.4:443?encryption=mlkem768x25519plus.native.0rtt.vbS7cJATestKey&flow=xtls-rprx-vision&security=none&type=tcp#Proxy-Enc',
+      ].join('\n');
+      const result = generateBuiltinSurgeConfig(nodes);
+      expect(result).toContain(
+        'Proxy-gRPC = vless, example.com, 443, username=2cae91b3-f85c-433b-88ee-a002b9ed6d61, grpc=true, grpc-service-name=mygrpc, grpc-mode=multi, grpc-authority=grpc.example.com, tls=true, sni=example.com',
+      );
+      expect(result).toContain(
+        'Proxy-XHTTP-Reality = vless, 1.2.3.4, 443, username=2cae91b3-f85c-433b-88ee-a002b9ed6d61, xhttp=true, xhttp-path=/xhttp, xhttp-host=x.example.com, xhttp-mode=stream-one, sni=www.microsoft.com, reality-public-key=dwrjY6KiAMPxKdlF7T4AWFXXBtsxeHCXtBQYeCOdZV4',
+      );
+      expect(result).toContain(
+        'Proxy-XHTTP-TLS = vless, cdn.example.com, 443, username=2cae91b3-f85c-433b-88ee-a002b9ed6d61, xhttp=true, xhttp-path=/xhttp, xhttp-host=cdn.example.com, xhttp-mode=packet-up, tls=true, sni=cdn.example.com',
+      );
+      expect(result).toContain(
+        'Proxy-Enc = vless, 1.2.3.4, 443, username=2cae91b3-f85c-433b-88ee-a002b9ed6d61, flow=xtls-rprx-vision, encryption=mlkem768x25519plus.native.0rtt.vbS7cJATestKey',
+      );
+    });
+
+    it('应跳过 Surge 不支持的 mKCP 与明文 gRPC VLESS 节点，并在模板渲染模式下同步导出', () => {
+      const kcp = 'vless://uuid@1.2.3.4:443?type=kcp&security=none#VLESS-KCP';
+      const plainGrpc = 'vless://uuid@1.2.3.4:443?type=grpc&security=none&serviceName=svc#VLESS-Plain-gRPC';
+      const valid = 'vless://2cae91b3-f85c-433b-88ee-a002b9ed6d61@1.2.3.4:443?security=tls&type=tcp#VLESS-OK';
+      const result = generateBuiltinSurgeConfig([kcp, plainGrpc, valid].join('\n'));
+      expect(result).not.toContain('VLESS-KCP');
+      expect(result).not.toContain('VLESS-Plain-gRPC');
+      expect(result).toContain('VLESS-OK = vless');
+
+      const tplResult = renderSurgeFromTemplateModel(
+        {
+          groups: [{ name: 'Proxy', type: 'select', members: ['VLESS-OK', 'DIRECT'] }],
+          rules: [{ type: 'FINAL', value: '', policy: 'Proxy' }],
+        },
+        { nodeList: valid },
+      );
+      expect(tplResult).toContain('VLESS-OK = vless, 1.2.3.4, 443, username=2cae91b3-f85c-433b-88ee-a002b9ed6d61, tls=true');
+
+      const imported = parseSurgeLine(
+        'Proxy-REALITY = vless, 1.2.3.4, 443, username=2cae91b3-f85c-433b-88ee-a002b9ed6d61, flow=xtls-rprx-vision, sni=www.microsoft.com, reality-public-key=dwrjY6KiAMPxKdlF7T4AWFXXBtsxeHCXtBQYeCOdZV4, reality-short-id=0123456789abcdef',
+      );
+      expect(imported?.protocol).toBe('vless');
+      expect(imported?.url).toContain('security=reality');
+      expect(imported?.url).toContain('flow=xtls-rprx-vision');
+      expect(imported?.url).toContain('pbk=dwrjY6KiAMPxKdlF7T4AWFXXBtsxeHCXtBQYeCOdZV4');
+      expect(imported?.url).toContain('sid=0123456789abcdef');
     });
   });
 
@@ -383,11 +455,11 @@ describe('Surge 内置生成器', () => {
       expect(result).toContain('Hy2Node = hysteria2');
     });
 
-    it('应在代理分组中包含所有有效节点', () => {
+    it('应在代理分组中包含所有有效节点并跳过不支持传输协议的节点', () => {
       const nodeList = [
         'ss://YWVzLTEyOC1nY206cGFzc3dvcmQ=@1.2.3.4:8388#SSNode',
         'trojan://password@5.6.7.8:443#TrojanNode',
-        'vless://uuid@1.2.3.4:443?type=tcp#VLESSSkipped', // 应被跳过
+        'vless://uuid@1.2.3.4:443?type=kcp&security=none#VLESSSkipped', // Surge 不支持 mKCP
       ].join('\n');
       const result = generateBuiltinSurgeConfig(nodeList);
       expect(result).toContain('SSNode');

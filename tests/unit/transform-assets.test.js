@@ -112,4 +112,20 @@ describe('Transform assets', () => {
     expect(localizeTransformAsset(null, t)).toBeNull();
     expect(localizeTransformAsset(undefined, t)).toBeNull();
   });
+
+  it('includes all 8 Aethersailor OpenClash presets under the Aethersailor group', () => {
+    const aethersailor = TRANSFORM_ASSETS.configs.filter((asset) => asset.group === 'Aethersailor');
+    expect(aethersailor).toHaveLength(8);
+    expect(
+      aethersailor.every((asset) =>
+        asset.url.startsWith('https://raw.githubusercontent.com/Aethersailor/Custom_OpenClash_Rules/main/cfg/Custom_Clash'),
+      ),
+    ).toBe(true);
+    for (const asset of aethersailor) {
+      expect(asset.sourceType).toBe('preset');
+      expect(asset.compatibleClients).toContain('clash');
+      expect(t(asset.nameKey, {}, 'zh-CN')).toContain('Aethersailor');
+      expect(t(asset.nameKey, {}, 'en-US')).toContain('Aethersailor');
+    }
+  });
 });

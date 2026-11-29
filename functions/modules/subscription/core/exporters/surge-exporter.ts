@@ -155,7 +155,6 @@ export function buildSurgeProxyFromIR(
   if (!ir || !ir.server || !ir.port) return null;
 
   const protocol = String(ir.protocol || '').toLowerCase();
-  if (protocol === 'vless') return null;
 
   const isBuiltin = mode === 'builtin';
   const name = isBuiltin ? sanitizeIniNodeName(ir.name) : ir.name || 'Untitled';
@@ -341,6 +340,117 @@ export function buildSurgeProxyFromIR(
       if (auth.username) parts.push(`username=${auth.username}`);
       if (auth.password) parts.push(`password=${auth.password}`);
     }
+  } else if (protocol === 'vless') {
+    const uuid = String(auth.uuid || auth.password || '').trim();
+    if (!uuid) return null;
+
+    const rawNet = String(transport.type || 'tcp').toLowerCase();
+    const normalizedNet =
+      rawNet === '' || rawNet === 'tcp' || rawNet === 'raw' || rawNet === 'none'
+        ? 'tcp'
+        : rawNet === 'splithttp'
+          ? 'xhttp'
+          : rawNet;
+    if (!['tcp', 'ws', 'httpupgrade', 'grpc', 'xhttp'].includes(normalizedNet)) {
+      return null;
+    }
+
+    const isReality = tls.security === 'reality' || Boolean(tls.reality?.publicKey);
+    const isTls = !isReality && tls.enabled === true;
+    if (isReality && !tls.reality?.publicKey) {
+      return null;
+    }
+    // Surge gRPC 必须启用 TLS 或 REALITY
+    if (normalizedNet === 'grpc' && !isReality && !isTls) {
+      return null;
+    }
+
+    const encryption = typeof auth.encryption === 'string' ? auth.encryption.trim() : '';
+    const hasEncryption = Boolean(encryption && encryption.toLowerCase() !== 'none');
+
+    parts.push(`${name} = vless`, server, String(port), `username=${uuid}`);
+
+    const flow = typeof auth.flow === 'string' ? auth.flow.trim() : '';
+    if (flow && normalizedNet !== 'grpc' && (hasEncryption || (normalizedNet === 'tcp' && (isReality || isTls)))) {
+      parts.push(`flow=${flow}`);
+    }
+    if (hasEncryption) {
+      parts.push(`encryption=${encryption}`);
+    }
+
+    if (normalizedNet === 'ws') {
+      parts.push('ws=true');
+      if (transport.path) parts.push(`ws-path=${transport.path}`);
+      const host = getHeaderHost(transport.headers) || (typeof transport.host === 'string' ? transport.host : '');
+      if (host) parts.push(`ws-headers=Host:${host}`);
+    } else if (normalizedNet === 'httpupgrade') {
+      parts.push('ws=true', 'ws-http-upgrade=true');
+      if (transport.path) parts.push(`ws-path=${transport.path}`);
+      const host = getHeaderHost(transport.headers) || (typeof transport.host === 'string' ? transport.host : '');
+      if (host) parts.push(`ws-headers=Host:${host}`);
+    } else if (normalizedNet === 'grpc') {
+      parts.push('grpc=true');
+      if (transport.serviceName) parts.push(`grpc-service-name=${transport.serviceName}`);
+      const grpcMode = String(transport.mode || '').toLowerCase();
+      if (grpcMode === 'gun' || grpcMode === 'multi') parts.push(`grpc-mode=${grpcMode}`);
+      const grpcAuthority = (transport as Record<string, unknown>).authority;
+      if (typeof grpcAuthority === 'string' && grpcAuthority.trim()) {
+        parts.push(`grpc-authority=${grpcAuthority.trim()}`);
+      }
+    } else if (normalizedNet === 'xhttp') {
+      parts.push('xhttp=true');
+      const xhttpOpts = asRecord(transport.xhttpOpts) || {};
+      const xhttpPath =
+        (typeof transport.path === 'string' && transport.path) ||
+        (typeof xhttpOpts.path === 'string' && xhttpOpts.path) ||
+        '';
+      if (xhttpPath) parts.push(`xhttp-path=${xhttpPath}`);
+      const xhttpHeadersRecord = asRecord(xhttpOpts.headers) as Record<string, string | string[]> | undefined;
+      const transportHeadersRecord = transport.headers as Record<string, string | string[]> | undefined;
+      const xhttpHost =
+        (typeof transport.host === 'string' && transport.host) ||
+        (typeof xhttpOpts.host === 'string' && xhttpOpts.host) ||
+        getHeaderHost(transportHeadersRecord) ||
+        getHeaderHost(xhttpHeadersRecord) ||
+        '';
+      if (xhttpHost) parts.push(`xhttp-host=${xhttpHost}`);
+      const xhttpMode = String(transport.mode || xhttpOpts.mode || '').toLowerCase();
+      if (['auto', 'packet-up', 'stream-up', 'stream-one'].includes(xhttpMode)) {
+        parts.push(`xhttp-mode=${xhttpMode}`);
+      }
+      const combinedHeaders: Record<string, unknown> = {
+        ...xhttpHeadersRecord,
+        ...transportHeadersRecord,
+      };
+      const extraHeaderPairs: string[] = [];
+      for (const [k, rawVal] of Object.entries(combinedHeaders)) {
+        if (k.toLowerCase() === 'host') continue;
+        const val = Array.isArray(rawVal) ? rawVal[0] : rawVal;
+        if (typeof val === 'string' && val.trim()) {
+          extraHeaderPairs.push(`${k}:${val.trim()}`);
+        }
+      }
+      if (extraHeaderPairs.length > 0) {
+        parts.push(`xhttp-headers=${extraHeaderPairs.join('|')}`);
+      }
+    }
+
+    if (isReality) {
+      if (tls.sni) parts.push(`sni=${tls.sni}`);
+      parts.push(`reality-public-key=${tls.reality!.publicKey}`);
+      if (tls.reality?.shortId) parts.push(`reality-short-id=${tls.reality.shortId}`);
+      if (tls.clientFingerprint && tls.clientFingerprint.toLowerCase() !== 'none') {
+        parts.push(`client-fingerprint=${tls.clientFingerprint}`);
+      }
+    } else if (isTls) {
+      parts.push('tls=true');
+      if (Array.isArray(tls.alpn) && tls.alpn.length > 0) {
+        parts.push(`alpn=${tls.alpn.join(',')}`);
+      }
+      appendSurgeTlsParams(parts, ir);
+    }
+
+    if (ir.udp) parts.push('udp-relay=true');
   } else {
     return null;
   }
