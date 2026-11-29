@@ -629,15 +629,17 @@ export function buildSingboxConfigEnvelope({
   } else {
     sanitizedRuleSets = rawRuleSets.map((rs) => {
       if (!rs || typeof rs !== 'object') return rs;
-      const detour =
-        typeof (rs as Record<string, unknown>).download_detour === 'string'
-          ? String((rs as Record<string, unknown>).download_detour).trim()
-          : '';
-      if (!detour || detour.toUpperCase() === 'DIRECT' || !finalOutboundTags.has(detour)) {
-        const { download_detour: _dropped, ...rest } = rs as Record<string, unknown>;
+      const record = rs as Record<string, unknown>;
+      const isRemote = String(record.type || '').toLowerCase() === 'remote';
+      if (!isRemote) {
+        const { download_detour: _dropped, ...rest } = record;
         return rest;
       }
-      return { ...rs, download_detour: detour };
+      const detour = typeof record.download_detour === 'string' ? record.download_detour.trim() : '';
+      if (!detour || detour.toUpperCase() === 'DIRECT' || !finalOutboundTags.has(detour)) {
+        return { ...record, download_detour: 'DIRECT' };
+      }
+      return { ...record, download_detour: detour };
     });
   }
 

@@ -173,7 +173,6 @@ function resolveRemoteRuleSetForSingbox(
           format: 'binary',
           url: pinRemoteRuleUrl(rawUrl, { isChinaClient }),
           update_interval: '24h',
-          download_detour: DNS_PROXY_GROUP,
         },
       ],
     };
@@ -190,7 +189,6 @@ function resolveRemoteRuleSetForSingbox(
           format: 'source',
           url: pinRemoteRuleUrl(rawUrl, { isChinaClient }),
           update_interval: '24h',
-          download_detour: DNS_PROXY_GROUP,
         },
       ],
     };
@@ -213,7 +211,6 @@ function resolveRemoteRuleSetForSingbox(
         format: 'binary',
         url: pinRemoteRuleUrl(`${SING_GEOSITE_BASE}/geosite-${site}.srs`, { isChinaClient }),
         update_interval: '24h',
-        download_detour: DNS_PROXY_GROUP,
       });
     }
 
@@ -226,7 +223,6 @@ function resolveRemoteRuleSetForSingbox(
         format: 'binary',
         url: resolveSingboxGeoipRuleSetUrl(ip, { isChinaClient }),
         update_interval: '24h',
-        download_detour: DNS_PROXY_GROUP,
       });
     }
 
@@ -243,7 +239,6 @@ function resolveRemoteRuleSetForSingbox(
         format: 'source',
         url: pinRemoteRuleUrl(rawUrl, { isChinaClient }),
         update_interval: '24h',
-        download_detour: DNS_PROXY_GROUP,
       },
     ],
   };
@@ -341,7 +336,6 @@ function buildRuleSets(
             ? resolveSingboxGeoipRuleSetUrl(value, { isChinaClient })
             : pinRemoteRuleUrl(`${SING_GEOSITE_BASE}/geosite-${value}.srs`, { isChinaClient }),
         update_interval: '24h',
-        download_detour: DNS_PROXY_GROUP,
       });
     }
   });

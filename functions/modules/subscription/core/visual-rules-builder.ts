@@ -255,7 +255,6 @@ export function buildVisualRulesAndProviders(
         format: 'binary',
         url: pinRemoteRuleUrl(`${SING_GEOSITE_BASE}/geosite-${tagName}.srs`, options),
         update_interval: '24h',
-        download_detour: DNS_PROXY_GROUP,
       });
     }
     return tag;
@@ -270,7 +269,6 @@ export function buildVisualRulesAndProviders(
         format: 'binary',
         url: resolveSingboxGeoipRuleSetUrl(tagName, options),
         update_interval: '24h',
-        download_detour: DNS_PROXY_GROUP,
       });
     }
     return tag;

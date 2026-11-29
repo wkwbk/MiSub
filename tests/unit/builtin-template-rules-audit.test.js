@@ -8,7 +8,6 @@ import {
   PINNED_RULE_REVISIONS,
   SING_GEOSITE_BASE,
 } from '../../functions/modules/subscription/templates/builtin-rules-provider.js';
-import { DNS_PROXY_GROUP } from '../../functions/modules/subscription/security/safe-dns.js';
 import { generateBuiltinSingboxConfig } from '../../functions/modules/subscription/adapters/generators/builtin-singbox-generator.js';
 import { renderClashFromTemplateModel } from '../../functions/modules/subscription/templates/renderers/render-clash.js';
 import { renderSingboxFromTemplateModel } from '../../functions/modules/subscription/templates/renderers/render-singbox.js';
@@ -201,7 +200,7 @@ describe('Builtin template rule audit', () => {
       type: 'remote',
       format: 'binary',
       url: `https://cdn.jsdelivr.net/gh/SagerNet/sing-geosite@${PINNED_RULE_REVISIONS.SING_GEOSITE}/geosite-category-ads-all.srs`,
-      download_detour: DNS_PROXY_GROUP,
+      download_detour: 'DIRECT',
     });
   });
 

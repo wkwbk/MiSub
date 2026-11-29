@@ -351,9 +351,12 @@ describe('Built-in Sing-box generator', () => {
         userAgent: sfa114Ua,
       }),
     );
-    expect(v114Builtin.http_clients).toEqual([{ tag: 'rule-set-http', detour: '🌐 DNS 出口' }]);
+    expect(v114Builtin.http_clients).toEqual([{ tag: 'rule-set-http' }]);
     expect(v114Builtin.route.default_http_client).toBe('rule-set-http');
     expect(v114Builtin.route.rule_set.every((rs) => rs.download_detour === undefined)).toBe(true);
+    expect(
+      v114Builtin.dns.servers.filter((srv) => srv.tag.startsWith('dns-foreign-')).every((srv) => srv.detour === '🌐 DNS 出口'),
+    ).toBe(true);
     expect(v114Builtin.experimental).toEqual({ cache_file: { enabled: true } });
 
     const v114Template = JSON.parse(
@@ -374,7 +377,7 @@ describe('Built-in Sing-box generator', () => {
         },
       ),
     );
-    expect(v114Template.http_clients).toEqual([{ tag: 'rule-set-http', detour: '🌐 DNS 出口' }]);
+    expect(v114Template.http_clients).toEqual([{ tag: 'rule-set-http' }]);
     expect(v114Template.route.default_http_client).toBe('rule-set-http');
     expect(v114Template.route.rule_set.every((rs) => rs.download_detour === undefined)).toBe(true);
 
@@ -390,7 +393,7 @@ describe('Built-in Sing-box generator', () => {
     );
     expect(v112Builtin.http_clients).toBeUndefined();
     expect(v112Builtin.route.default_http_client).toBeUndefined();
-    expect(v112Builtin.route.rule_set.every((rs) => rs.download_detour === '🌐 DNS 出口')).toBe(true);
+    expect(v112Builtin.route.rule_set.every((rs) => rs.download_detour === 'DIRECT')).toBe(true);
     expect(v112Builtin.outbounds.some((o) => o.type === 'snell')).toBe(false);
   });
 
