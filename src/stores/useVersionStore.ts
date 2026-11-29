@@ -35,9 +35,9 @@ export const useVersionStore = defineStore('version', () => {
   // 当前版本本地更新日志 (v2.9.3)
   const localChangelog = `✨ **订阅/订阅组批量管理、sing-box 规则集与兼容性修复、界面交互升级**
 - **订阅与订阅组批量重命名与导出**：新增机场订阅和订阅组的批量重命名（支持查找替换、变量模板、逐行编辑）与批量导出功能，统一卡片头部、操作菜单、元数据布局及节点测速模式选择器。
-- **sing-box 兼容性与规则集死锁修复**：修复远程规则集下载引发的 sing-box 启动死锁问题，完善 sing-box 导出兼容与内置模板规则处理，并统一遗留协议解析与外部 API 代码路径。
+- **\`sing-box\` 兼容性与规则集死锁修复**：修复远程 \`rule-set\` 下载引发的 \`sing-box\` 启动死锁问题，完善导出兼容与内置模板规则处理，并统一遗留协议解析与外部 API 代码路径。
 - **搜索、设置与细节体验优化**：完善搜索能力与高频问题修复，将公网地址提升至常规设置并优化令牌轮换布局，改进机场名自动识别反馈、经典模式右侧面板操作及移动端中继提示防溢出。
-- **CI 与协作规范优化**：修复 GitHub Actions 并发取消逻辑、增加超时与路径忽略策略，并补充仓库贡献与分支合并规范。`;
+- **CI 与协作规范优化**：修复 GitHub Actions 并发取消逻辑、增加超时与 \`paths-ignore\` 策略，并补充仓库贡献与分支合并规范。`;
 
   function normalizeVersion(version: string | number | null | undefined): string {
     return String(version || '')
