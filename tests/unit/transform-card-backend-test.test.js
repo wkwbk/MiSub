@@ -176,6 +176,9 @@ describe('TransformCard orthogonal 3-mode selector, unified flags, backend test 
     const relayTooltip = wrapper.get('[data-testid="relay-info-tooltip"]');
     expect(relayTooltip.classes()).toContain('group-hover:opacity-100');
     expect(relayTooltip.classes()).toContain('bottom-full');
+    expect(relayTooltip.classes()).toContain('left-0');
+    expect(relayTooltip.classes()).toContain('right-0');
+    expect(relayTooltip.classes()).toContain('sm:left-auto');
     expect(relayTooltip.text()).toContain('relay entry group');
 
     await wrapper.get('[data-testid="toggle-enable-relay"] input').setValue(true);

@@ -483,12 +483,12 @@ const globalSummaryLabel = computed(() => {
             @update:model-value="patchCustomVisualRules({ includeAutoSelect: Boolean($event) })"
           />
         </div>
-        <div class="setting-switch-card">
+        <div class="setting-switch-card relative">
           <div class="flex min-w-0 items-center gap-1">
             <span class="truncate text-xs font-medium text-fg-muted">{{
               t('settings.transformEnableRelayLabel')
             }}</span>
-            <span class="relative group inline-flex shrink-0 items-center">
+            <span class="group inline-flex shrink-0 items-center">
               <button
                 :aria-label="t('settings.transformEnableRelayDesc')"
                 class="inline-flex shrink-0 items-center justify-center rounded-full p-0.5 text-fg-subtle transition-colors hover:text-fg focus-visible:text-fg focus-visible:outline-hidden"
@@ -498,7 +498,7 @@ const globalSummaryLabel = computed(() => {
                 <Info class="h-3.5 w-3.5" />
               </button>
               <div
-                class="popover-surface pointer-events-none invisible absolute bottom-full right-0 z-30 mb-2 w-64 max-w-[calc(100vw-4rem)] rounded-lg p-3 text-xs leading-relaxed text-fg-muted opacity-0 transition-opacity duration-150 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100"
+                class="popover-surface pointer-events-none invisible absolute bottom-full left-0 right-0 z-30 mb-2 rounded-lg p-3 text-xs leading-relaxed text-fg-muted opacity-0 transition-opacity duration-150 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 sm:left-auto sm:right-0 sm:w-64 sm:max-w-[calc(100vw-4rem)]"
                 data-testid="relay-info-tooltip"
                 role="tooltip"
               >
@@ -731,9 +731,9 @@ const globalSummaryLabel = computed(() => {
       data-testid="profile-node-flags-override"
     >
       <div v-if="showProfileRelayOverride" class="space-y-1.5">
-        <div class="flex min-h-5 max-w-full items-center gap-1">
+        <div class="relative flex min-h-5 max-w-full items-center gap-1">
           <label class="text-xs font-medium text-fg-muted">{{ t('settings.transformEnableRelayLabel') }}</label>
-          <span class="relative group inline-flex shrink-0 items-center">
+          <span class="group inline-flex shrink-0 items-center">
             <button
               :aria-label="t('settings.transformEnableRelayDesc')"
               class="inline-flex shrink-0 items-center justify-center rounded-full p-0.5 text-fg-subtle transition-colors hover:text-fg focus-visible:text-fg focus-visible:outline-hidden"
@@ -743,7 +743,7 @@ const globalSummaryLabel = computed(() => {
               <Info class="h-3.5 w-3.5" />
             </button>
             <div
-              class="popover-surface pointer-events-none invisible absolute bottom-full left-0 z-30 mb-2 w-64 max-w-[calc(100vw-4rem)] rounded-lg p-3 text-xs leading-relaxed text-fg-muted opacity-0 transition-opacity duration-150 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100"
+              class="popover-surface pointer-events-none invisible absolute bottom-full left-0 right-0 z-30 mb-2 rounded-lg p-3 text-xs leading-relaxed text-fg-muted opacity-0 transition-opacity duration-150 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 sm:right-auto sm:left-0 sm:w-64 sm:max-w-[calc(100vw-4rem)]"
               data-testid="relay-info-tooltip"
               role="tooltip"
             >
