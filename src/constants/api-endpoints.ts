@@ -21,6 +21,7 @@ export const API_ENDPOINTS = {
   SUBSCRIPTIONS_BATCH: '/api/subscriptions/batch',
   SUBSCRIPTIONS_BATCH_DELETE: '/api/subscriptions/batch-delete',
   SUBSCRIPTIONS_BATCH_TAGS: '/api/subscriptions/batch-tags',
+  SUBSCRIPTIONS_BATCH_RENAME: '/api/subscriptions/batch-rename',
   SUBSCRIPTIONS_REORDER: '/api/subscriptions/reorder',
 
   NODES: '/api/nodes',
@@ -33,6 +34,7 @@ export const API_ENDPOINTS = {
   PROFILES: '/api/profiles',
   PROFILES_BATCH_DELETE: '/api/profiles/batch-delete',
   PROFILES_BATCH_TAGS: '/api/profiles/batch-tags',
+  PROFILES_BATCH_RENAME: '/api/profiles/batch-rename',
   PROFILES_REORDER: '/api/profiles/reorder',
 
   // 订阅与节点相关

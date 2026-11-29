@@ -443,7 +443,7 @@ function buildRenameUpdatedItems(
         return { updatedItems: [], error: desc.invalidUrlMessage };
       }
       nextUrl = candidateUrl;
-    } else {
+    } else if (desc.kind === 'node') {
       nextUrl = applyManualNodeName(current.url, nextName);
     }
 
@@ -1137,7 +1137,9 @@ async function renameMisubBatchFromBody(
     });
   }
 
-  return createJsonResponse({ success: true, data: updatedItems });
+  const responseItems =
+    desc.kind === 'subscription' ? await attachProtectiveCacheMeta(repos.storage, updatedItems) : updatedItems;
+  return createJsonResponse({ success: true, data: responseItems });
 }
 
 async function reorderMisubFromBody(
@@ -1260,6 +1262,11 @@ export const handleSubscriptionsBatchDelete = (req: Request, env: EnvLike, ctx: 
 export const handleSubscriptionsBatchTags = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>
   withJsonWriteContext(req, env, ctx, JSON_BODY_LIMITS.large, (repos, body) =>
     tagsMisubBatchFromBody(SUBSCRIPTION_DESCRIPTOR, repos, body),
+  );
+
+export const handleSubscriptionsBatchRename = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>
+  withJsonWriteContext(req, env, ctx, JSON_BODY_LIMITS.large, (repos, body) =>
+    renameMisubBatchFromBody(SUBSCRIPTION_DESCRIPTOR, repos, body),
   );
 
 export const handleSubscriptionsReorder = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>
@@ -1782,11 +1789,51 @@ async function reorderProfilesFromBody(repos: Repositories, body: RecordObj): Pr
   return createJsonResponse({ success: true, data: reorderedItems });
 }
 
+async function renameProfilesBatchFromBody(repos: Repositories, body: RecordObj): Promise<Response> {
+  if (!Array.isArray(body.updates)) {
+    return createJsonResponse({ success: false, message: 'updates 必须为数组' }, 400);
+  }
+  if (body.updates.length === 0) {
+    return createJsonResponse({ success: true, data: [] });
+  }
+
+  const previousProfiles = await repos.profiles.getAll({ fresh: true });
+  const byId = new Map(previousProfiles.map((p) => [p.id, p]));
+  const timestamp = nowIso();
+  const updatedProfiles: ProfileConfig[] = [];
+
+  for (const entry of body.updates) {
+    if (!isRecord(entry) || typeof entry.id !== 'string') continue;
+    const current = byId.get(entry.id.trim());
+    if (!current) continue;
+    const nextName = String(entry.name ?? '').trim();
+    if (!nextName || nextName === current.name) continue;
+    const next: RecordObj = {
+      ...(current as RecordObj),
+      name: nextName,
+      downloadCount: Number(current.downloadCount) || 0,
+      configVersion: bumpConfigVersion(current.configVersion),
+      updatedAt: timestamp,
+    };
+    delete next.version;
+    updatedProfiles.push(next as unknown as ProfileConfig);
+  }
+
+  if (updatedProfiles.length > 0) {
+    await repos.profiles.putMany(updatedProfiles);
+  }
+
+  return createJsonResponse({ success: true, data: updatedProfiles });
+}
+
 export const handleProfilesBatchDelete = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>
   withJsonWriteContext(req, env, ctx, JSON_BODY_LIMITS.normal, deleteProfilesBatchFromBody);
 
 export const handleProfilesBatchTags = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>
   withJsonWriteContext(req, env, ctx, JSON_BODY_LIMITS.large, tagsProfilesBatchFromBody);
+
+export const handleProfilesBatchRename = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>
+  withJsonWriteContext(req, env, ctx, JSON_BODY_LIMITS.large, renameProfilesBatchFromBody);
 
 export const handleProfilesReorder = (req: Request, env: EnvLike, ctx: BoundRequestContext | null = null) =>
   withJsonWriteContext(req, env, ctx, JSON_BODY_LIMITS.normal, reorderProfilesFromBody);

@@ -60,6 +60,7 @@ const {
   deleteSubscription,
   deleteAllSubscriptions,
   batchUpdateSubscriptionTags,
+  batchRenameSubscriptions,
   batchDeleteSubscriptions,
   addSubscriptionsFromBulk,
   handleUpdateNodeCount,
@@ -284,6 +285,7 @@ const visibleSubscriptions = computed(() =>
       @delete-all="showDeleteSubsModal = true"
       @update-search="subscriptionSearchQuery = $event"
       @open-batch-tag-modal="handleOpenBatchTagModal"
+      @batch-rename-subscriptions="batchRenameSubscriptions"
       @batch-delete-subscriptions="handleBatchDeleteRequest"
     />
 

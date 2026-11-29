@@ -89,6 +89,7 @@ const {
   handleDeleteProfile,
   handleDeleteAllProfiles,
   batchUpdateProfileTags,
+  batchRenameProfiles,
   batchDeleteProfiles,
   reorderProfiles,
   filteredProfiles,
@@ -219,6 +220,7 @@ const handleQRCode = (profileId: string) => {
         :active-tag-filters="activeTagFilters"
         :current-page="profilesCurrentPage"
         :filtered-count="filteredProfiles.length"
+        :filtered-profiles="filteredProfiles"
         :is-sorting="isProfileSorting"
         :items-per-page="profilesPerPage"
         :paginated-profiles="paginatedProfiles"
@@ -244,6 +246,7 @@ const handleQRCode = (profileId: string) => {
         @set-tag-filters="setTagFilters"
         @manage-tags="showTagManagementModal = true"
         @open-batch-tag-modal="handleOpenBatchTagModal"
+        @batch-rename-profiles="batchRenameProfiles"
         @batch-delete-profiles="handleBatchDeleteRequest"
       />
     </div>

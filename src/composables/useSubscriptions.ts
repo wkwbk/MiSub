@@ -1,6 +1,11 @@
 import { computed, ref } from 'vue';
 import { storeToRefs } from 'pinia';
-import { useDataStore, type MutationResult, type RecordPatchOptions } from '@/stores/useDataStore.js';
+import {
+  useDataStore,
+  type MutationResult,
+  type RecordPatchOptions,
+  type ResourceRenameUpdate,
+} from '@/stores/useDataStore.js';
 import { useToastStore } from '@/stores/useToastStore.js';
 import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
 import type { TagBatchMode, TagBatchUpdatePayload } from '@/composables/useManualNodes.js';
@@ -427,6 +432,20 @@ export function useSubscriptions() {
     return res;
   }
 
+  async function batchRenameSubscriptions(
+    updates: ResourceRenameUpdate[],
+    options: { silent?: boolean } = {},
+  ): Promise<MutationResult<StoreMisubItem[]>> {
+    if (!Array.isArray(updates) || updates.length === 0) {
+      return { ok: true, data: [] };
+    }
+    const res = await dataStore.batchRenameSubscriptionsRecord(updates, options);
+    if (res.ok && !options.silent) {
+      showToast(t('subscriptions.batchRenamed', { count: updates.length }), 'success');
+    }
+    return res;
+  }
+
   async function batchDeleteSubscriptions(subIds: string[]) {
     if (!subIds || subIds.length === 0) {
       return { ok: true, data: { deletedIds: [], updatedProfiles: [] } };
@@ -717,6 +736,7 @@ export function useSubscriptions() {
     deleteSubscription,
     deleteAllSubscriptions,
     batchUpdateSubscriptionTags,
+    batchRenameSubscriptions,
     batchDeleteSubscriptions,
     addSubscriptionsFromBulk,
     handleUpdateNodeCount,

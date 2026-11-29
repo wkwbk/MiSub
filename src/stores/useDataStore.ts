@@ -74,6 +74,11 @@ export interface NodeRenameUpdate {
   url: string;
 }
 
+export interface ResourceRenameUpdate {
+  id: string;
+  name: string;
+}
+
 export interface SubscriptionRuntimePatch {
   nodeCount?: number;
   lastGoodNodeCount?: number;
@@ -755,6 +760,76 @@ export const useDataStore = defineStore('data', () => {
     );
   }
 
+  async function batchRenameSubscriptionsRecord(
+    updates: ResourceRenameUpdate[],
+    options: { silent?: boolean } = {},
+  ): Promise<MutationResult<StoreMisubItem[]>> {
+    if (!Array.isArray(updates) || updates.length === 0) {
+      return { ok: true, data: [] };
+    }
+    const prevMap = new Map(subscriptions.value.map((item) => [item.id, item.name]));
+    const updateMap = new Map(updates.map((u) => [u.id, u.name]));
+
+    subscriptions.value = subscriptions.value.map((item) => {
+      const nextName = updateMap.get(item.id);
+      return nextName !== undefined ? normalizeMisubItem({ ...item, name: nextName }) : item;
+    });
+
+    return await runMutation(
+      async () => {
+        const response = await api.post(API_ENDPOINTS.SUBSCRIPTIONS_BATCH_RENAME, { updates });
+        const updatedList = (unwrapApiData<StoreMisubItem[]>(response) || []).map(normalizeMisubItem);
+        const updatedById = new Map(updatedList.map((item) => [item.id, item]));
+        subscriptions.value = subscriptions.value.map((item) => updatedById.get(item.id) || item);
+        return updatedList;
+      },
+      {
+        silent: options.silent,
+        onRollback: () => {
+          subscriptions.value = subscriptions.value.map((item) => {
+            if (!updateMap.has(item.id)) return item;
+            return normalizeMisubItem({ ...item, name: prevMap.get(item.id) ?? item.name });
+          });
+        },
+      },
+    );
+  }
+
+  async function batchRenameProfilesRecord(
+    updates: ResourceRenameUpdate[],
+    options: { silent?: boolean } = {},
+  ): Promise<MutationResult<StoreProfileConfig[]>> {
+    if (!Array.isArray(updates) || updates.length === 0) {
+      return { ok: true, data: [] };
+    }
+    const prevMap = new Map(profiles.value.map((item) => [item.id, item.name]));
+    const updateMap = new Map(updates.map((u) => [u.id, u.name]));
+
+    profiles.value = profiles.value.map((item) => {
+      const nextName = updateMap.get(item.id);
+      return nextName !== undefined ? normalizeProfileItem({ ...item, name: nextName }) : item;
+    });
+
+    return await runMutation(
+      async () => {
+        const response = await api.post(API_ENDPOINTS.PROFILES_BATCH_RENAME, { updates });
+        const updatedList = (unwrapApiData<StoreProfileConfig[]>(response) || []).map(normalizeProfileItem);
+        const updatedById = new Map(updatedList.map((item) => [item.id, item]));
+        profiles.value = profiles.value.map((item) => updatedById.get(item.id) || item);
+        return updatedList;
+      },
+      {
+        silent: options.silent,
+        onRollback: () => {
+          profiles.value = profiles.value.map((item) => {
+            if (!updateMap.has(item.id)) return item;
+            return normalizeProfileItem({ ...item, name: prevMap.get(item.id) ?? item.name });
+          });
+        },
+      },
+    );
+  }
+
   async function reorderRecords<T extends { id: string; tags?: string[] }>(
     adapter: CollectionAdapter<T>,
     orderedIds: string[],
@@ -970,6 +1045,7 @@ export const useDataStore = defineStore('data', () => {
     deleteSubscriptionRecord: subActions.deleteRecord,
     batchDeleteSubscriptionsRecord: subActions.batchDelete,
     batchUpdateSubscriptionTagsRecord: subActions.batchUpdateTags,
+    batchRenameSubscriptionsRecord,
     reorderSubscriptionsRecord: subActions.reorder,
     applySubscriptionRuntimeUpdate,
     syncSubscriptionFromServer,
@@ -991,6 +1067,7 @@ export const useDataStore = defineStore('data', () => {
     deleteProfileRecord: profileActions.deleteRecord,
     batchDeleteProfilesRecord: profileActions.batchDelete,
     batchUpdateProfileTagsRecord: profileActions.batchUpdateTags,
+    batchRenameProfilesRecord,
     reorderProfilesRecord: profileActions.reorder,
     syncProfileFromServer,
 
