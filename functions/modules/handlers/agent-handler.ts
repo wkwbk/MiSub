@@ -1,8 +1,8 @@
 /**
  * Master Agent 桥接处理模块（Panel <-> Master Agent <-> Worker Agent）
  * - 将主 Agent 连接配置保存在 settings.agentHub 中（可选，不影响纯 CF Workers 用户）
- * - 代理转发节点/入站/Client/密钥生成/测速请求至主 Agent
- * - 严禁将上游 Master Agent 的 401 状态码透传给浏览器（防止触发 MiSub 全局退出登录）
+ * - 统一通过 proxyToMasterAgent 代理转发节点/入站/Client/证书/中转/测速请求
+ * - 严禁将上游 Master Agent 的 401/403 透传给浏览器（统一映射为 502，避免触发前端自动退出登录）
  * - 按 `agent:{inboundId}:{clientId}` 幂等同步启用的 Client 节点链接到 MiSub D1 节点库
  */
 
@@ -14,6 +14,7 @@ import { STORAGE_KEY_SETTINGS } from '../config.js';
 import { createErrorResponse, createJsonResponse, JSON_BODY_LIMITS, readJsonWithLimit } from '../utils.js';
 
 const AGENT_TIMEOUT_MS = 12000;
+const UNCONFIGURED_ENDPOINT_MSG = '请先配置并保存 Master Agent 地址';
 
 export interface AgentHubConfig {
   enabled: boolean;
@@ -26,6 +27,12 @@ const DEFAULT_AGENT_HUB_CONFIG: AgentHubConfig = {
   endpoint: '',
   token: '',
 };
+
+interface UpstreamResult {
+  ok: boolean;
+  status: number;
+  data: Record<string, unknown>;
+}
 
 interface UpstreamClient {
   id?: string;
@@ -46,8 +53,23 @@ interface UpstreamInbound {
   clients?: UpstreamClient[];
 }
 
+interface ProxyOptions {
+  method?: string;
+  body?: unknown;
+  timeoutMs?: number;
+  successStatus?: number;
+  extra?: Record<string, unknown>;
+  unconfiguredResponse?: Response;
+  onSuccess?: (result: UpstreamResult) => Promise<Record<string, unknown> | void>;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+async function readJsonObject(request: Request): Promise<Record<string, unknown> | null> {
+  const raw = await readJsonWithLimit(request, JSON_BODY_LIMITS.normal);
+  return isRecord(raw) ? raw : null;
 }
 
 /**
@@ -55,7 +77,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * 关键：上游 401/403 必须映射为 502，避免触发前端 http.ts 的 401 自动登出逻辑。
  */
 function toSafeProxyResponse(
-  result: { ok: boolean; status: number; data: Record<string, unknown> },
+  result: UpstreamResult,
   extra: Record<string, unknown> = {},
   successStatus?: number,
 ): Response {
@@ -137,7 +159,7 @@ async function fetchMasterAgent(
   path: string,
   init: RequestInit = {},
   timeoutMs = AGENT_TIMEOUT_MS,
-): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
+): Promise<UpstreamResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const headers = new Headers(init.headers);
@@ -177,6 +199,32 @@ async function fetchMasterAgent(
   }
 }
 
+async function proxyToMasterAgent(env: Env, targetPath: string, options: ProxyOptions = {}): Promise<Response> {
+  try {
+    const { config } = await loadAgentConfig(env);
+    if (!config.endpoint) {
+      return options.unconfiguredResponse ?? createErrorResponse(UNCONFIGURED_ENDPOINT_MSG, 400);
+    }
+
+    const method = options.method || 'GET';
+    const init: RequestInit = { method };
+    if (options.body !== undefined) {
+      init.body = JSON.stringify(options.body);
+    }
+
+    const result = await fetchMasterAgent(config.endpoint, config.token, targetPath, init, options.timeoutMs);
+    if (!result.ok) {
+      return toSafeProxyResponse(result);
+    }
+
+    const hookExtra = options.onSuccess ? await options.onSuccess(result) : undefined;
+    return toSafeProxyResponse(result, { ...options.extra, ...hookExtra }, options.successStatus);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    return createJsonResponse({ success: false, error: msg }, 502);
+  }
+}
+
 /**
  * 幂等同步一个 Inbound 下所有勾选 subSync 且启用的 Client 到 MiSub D1 节点库。
  * 节点 ID 格式固定为 `agent:{inboundId}:{clientId}`，避免重复插入并自动清理已禁用/移除的节点。
@@ -186,7 +234,7 @@ async function syncInboundClientsToMiSub(
   context: BoundRequestContext | null,
   inbound: UpstreamInbound | null,
 ): Promise<{ syncedCount: number; removedCount: number }> {
-  if (!inbound || !inbound.id) {
+  if (!inbound?.id) {
     return { syncedCount: 0, removedCount: 0 };
   }
   const repos = createRepositories(env, context);
@@ -218,7 +266,10 @@ async function syncInboundClientsToMiSub(
 
     const nodeId = `${prefix}${client.id}`;
     activeIds.add(nodeId);
-    const nodeName = (client.email && client.email.trim()) || (inbound.remark && inbound.remark.trim()) || `Agent-${inbound.port || ''}`;
+    const nodeName =
+      (client.email && client.email.trim()) ||
+      (inbound.remark && inbound.remark.trim()) ||
+      `Agent-${inbound.port || ''}`;
     const nodeItem: ManualNodeItem = {
       id: nodeId,
       name: nodeName,
@@ -233,7 +284,6 @@ async function syncInboundClientsToMiSub(
     syncedCount++;
   }
 
-  // 清理该入站下不再需要同步的旧节点
   let removedCount = 0;
   const allNodes = await repos.nodes.getAllManualNodes({ fresh: true });
   for (const node of allNodes) {
@@ -284,8 +334,8 @@ export async function handleAgentConfigGet(env: Env): Promise<Response> {
 
 export async function handleAgentConfigSave(request: Request, env: Env): Promise<Response> {
   try {
-    const rawBody = await readJsonWithLimit(request, JSON_BODY_LIMITS.normal);
-    if (!isRecord(rawBody)) {
+    const rawBody = await readJsonObject(request);
+    if (!rawBody) {
       return createErrorResponse('Invalid JSON payload', 400);
     }
 
@@ -294,9 +344,7 @@ export async function handleAgentConfigSave(request: Request, env: Env): Promise
     const rawEndpoint = typeof rawBody.endpoint === 'string' ? rawBody.endpoint.trim() : current.endpoint;
     const endpoint = rawEndpoint ? normalizeAgentEndpoint(rawEndpoint) : '';
     const token =
-      typeof rawBody.token === 'string'
-        ? rawBody.token.trim() || current.token
-        : current.token;
+      typeof rawBody.token === 'string' ? rawBody.token.trim() || current.token : current.token;
 
     const nextConfig: AgentHubConfig = {
       ...DEFAULT_AGENT_HUB_CONFIG,
@@ -305,11 +353,10 @@ export async function handleAgentConfigSave(request: Request, env: Env): Promise
       token,
     };
 
-    const nextSettings = {
+    await storageAdapter.put(STORAGE_KEY_SETTINGS, {
       ...rawSettings,
       agentHub: nextConfig,
-    };
-    await storageAdapter.put(STORAGE_KEY_SETTINGS, nextSettings);
+    });
 
     return createJsonResponse({
       success: true,
@@ -332,8 +379,8 @@ export async function handleAgentHealth(request: Request, env: Env): Promise<Res
     let token = config.token;
 
     if (request.method === 'POST') {
-      const rawBody = await readJsonWithLimit(request, JSON_BODY_LIMITS.normal).catch(() => null);
-      if (isRecord(rawBody)) {
+      const rawBody = await readJsonObject(request).catch(() => null);
+      if (rawBody) {
         if (typeof rawBody.endpoint === 'string' && rawBody.endpoint.trim()) {
           endpoint = normalizeAgentEndpoint(rawBody.endpoint);
         }
@@ -355,32 +402,28 @@ export async function handleAgentHealth(request: Request, env: Env): Promise<Res
   }
 }
 
-export async function handleAgentWorkers(env: Env): Promise<Response> {
-  try {
-    const { config } = await loadAgentConfig(env);
-    if (!config.endpoint) {
-      return createJsonResponse({ success: true, workers: [], configured: false });
-    }
-    const result = await fetchMasterAgent(config.endpoint, config.token, '/api/v1/workers', { method: 'GET' });
-    return toSafeProxyResponse(result, { configured: true });
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return createJsonResponse({ success: false, error: msg }, 502);
-  }
+export function handleAgentWorkers(env: Env): Promise<Response> {
+  return proxyToMasterAgent(env, '/api/v1/workers', {
+    extra: { configured: true },
+    unconfiguredResponse: createJsonResponse({ success: true, workers: [], configured: false }),
+  });
 }
 
-export async function handleAgentInboundsList(env: Env): Promise<Response> {
-  try {
-    const { config } = await loadAgentConfig(env);
-    if (!config.endpoint) {
-      return createJsonResponse({ success: true, inbounds: [], configured: false });
-    }
-    const result = await fetchMasterAgent(config.endpoint, config.token, '/api/v1/inbounds', { method: 'GET' });
-    return toSafeProxyResponse(result, { configured: true });
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return createJsonResponse({ success: false, error: msg }, 502);
-  }
+export function handleAgentInboundsList(env: Env): Promise<Response> {
+  return proxyToMasterAgent(env, '/api/v1/inbounds', {
+    extra: { configured: true },
+    unconfiguredResponse: createJsonResponse({ success: true, inbounds: [], configured: false }),
+  });
+}
+
+function inboundSyncHook(env: Env, context: BoundRequestContext | null, includeFlag = false) {
+  return async (result: UpstreamResult) => {
+    const inbound = isRecord(result.data.inbound) ? (result.data.inbound as unknown as UpstreamInbound) : null;
+    const syncStats = await syncInboundClientsToMiSub(env, context, inbound);
+    return includeFlag
+      ? { ...syncStats, syncedToMiSub: syncStats.syncedCount > 0 }
+      : syncStats;
+  };
 }
 
 export async function handleAgentInboundCreate(
@@ -388,38 +431,16 @@ export async function handleAgentInboundCreate(
   env: Env,
   context: BoundRequestContext | null,
 ): Promise<Response> {
-  try {
-    const { config } = await loadAgentConfig(env);
-    if (!config.endpoint) {
-      return createErrorResponse('请先配置并保存 Master Agent 地址', 400);
-    }
-
-    const rawBody = await readJsonWithLimit(request, JSON_BODY_LIMITS.normal);
-    if (!isRecord(rawBody)) {
-      return createErrorResponse('Invalid JSON payload', 400);
-    }
-
-    const result = await fetchMasterAgent(config.endpoint, config.token, '/api/v1/inbounds', {
-      method: 'POST',
-      body: JSON.stringify(rawBody),
-    });
-
-    if (!result.ok) {
-      return toSafeProxyResponse(result);
-    }
-
-    const inbound = isRecord(result.data.inbound) ? (result.data.inbound as unknown as UpstreamInbound) : null;
-    const syncStats = await syncInboundClientsToMiSub(env, context, inbound);
-
-    return toSafeProxyResponse(result, {
-      syncedCount: syncStats.syncedCount,
-      removedCount: syncStats.removedCount,
-      syncedToMiSub: syncStats.syncedCount > 0,
-    }, 201);
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return createJsonResponse({ success: false, error: msg }, 502);
+  const rawBody = await readJsonObject(request).catch(() => null);
+  if (!rawBody) {
+    return createErrorResponse('Invalid JSON payload', 400);
   }
+  return proxyToMasterAgent(env, '/api/v1/inbounds', {
+    method: 'POST',
+    body: rawBody,
+    successStatus: 201,
+    onSuccess: inboundSyncHook(env, context, true),
+  });
 }
 
 export async function handleAgentInboundUpdate(
@@ -428,68 +449,45 @@ export async function handleAgentInboundUpdate(
   inboundId: string,
   context: BoundRequestContext | null,
 ): Promise<Response> {
-  try {
-    const { config } = await loadAgentConfig(env);
-    if (!config.endpoint) {
-      return createErrorResponse('请先配置并保存 Master Agent 地址', 400);
-    }
-
-    const rawBody = await readJsonWithLimit(request, JSON_BODY_LIMITS.normal);
-    if (!isRecord(rawBody)) {
-      return createErrorResponse('Invalid JSON payload', 400);
-    }
-
-    const id = encodeURIComponent(inboundId.trim());
-    const result = await fetchMasterAgent(config.endpoint, config.token, `/api/v1/inbounds/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify(rawBody),
-    });
-
-    if (!result.ok) {
-      return toSafeProxyResponse(result);
-    }
-
-    const inbound = isRecord(result.data.inbound) ? (result.data.inbound as unknown as UpstreamInbound) : null;
-    const syncStats = await syncInboundClientsToMiSub(env, context, inbound);
-
-    return toSafeProxyResponse(result, {
-      syncedCount: syncStats.syncedCount,
-      removedCount: syncStats.removedCount,
-    });
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return createJsonResponse({ success: false, error: msg }, 502);
+  const rawBody = await readJsonObject(request).catch(() => null);
+  if (!rawBody) {
+    return createErrorResponse('Invalid JSON payload', 400);
   }
+  const id = encodeURIComponent(inboundId.trim());
+  return proxyToMasterAgent(env, `/api/v1/inbounds/${id}`, {
+    method: 'PUT',
+    body: rawBody,
+    onSuccess: inboundSyncHook(env, context),
+  });
 }
 
-export async function handleAgentInboundDelete(
+export async function handleAgentInboundToggle(
+  request: Request,
   env: Env,
   inboundId: string,
   context: BoundRequestContext | null,
 ): Promise<Response> {
-  try {
-    const { config } = await loadAgentConfig(env);
-    if (!config.endpoint) {
-      return createErrorResponse('请先配置并保存 Master Agent 地址', 400);
-    }
-    const cleanId = inboundId.trim();
-    const result = await fetchMasterAgent(
-      config.endpoint,
-      config.token,
-      `/api/v1/inbounds/${encodeURIComponent(cleanId)}`,
-      { method: 'DELETE' },
-    );
+  const rawBody = (await readJsonObject(request).catch(() => null)) || {};
+  const id = encodeURIComponent(inboundId.trim());
+  return proxyToMasterAgent(env, `/api/v1/inbounds/${id}/toggle`, {
+    method: 'POST',
+    body: rawBody,
+    onSuccess: inboundSyncHook(env, context),
+  });
+}
 
-    if (!result.ok) {
-      return toSafeProxyResponse(result);
-    }
-
-    const removedCount = await removeInboundNodesFromMiSub(env, context, cleanId);
-    return toSafeProxyResponse(result, { removedCount });
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return createJsonResponse({ success: false, error: msg }, 502);
-  }
+export function handleAgentInboundDelete(
+  env: Env,
+  inboundId: string,
+  context: BoundRequestContext | null,
+): Promise<Response> {
+  const cleanId = inboundId.trim();
+  return proxyToMasterAgent(env, `/api/v1/inbounds/${encodeURIComponent(cleanId)}`, {
+    method: 'DELETE',
+    onSuccess: async () => ({
+      removedCount: await removeInboundNodesFromMiSub(env, context, cleanId),
+    }),
+  });
 }
 
 export async function handleAgentInboundClientOp(
@@ -499,40 +497,23 @@ export async function handleAgentInboundClientOp(
   clientId: string | undefined,
   context: BoundRequestContext | null,
 ): Promise<Response> {
-  try {
-    const { config } = await loadAgentConfig(env);
-    if (!config.endpoint) {
-      return createErrorResponse('请先配置并保存 Master Agent 地址', 400);
+  const basePath = `/api/v1/inbounds/${encodeURIComponent(inboundId.trim())}/clients`;
+  const targetPath = clientId ? `${basePath}/${encodeURIComponent(clientId.trim())}` : basePath;
+
+  let body: Record<string, unknown> | undefined;
+  if (request.method === 'POST' || request.method === 'PUT') {
+    const parsed = await readJsonObject(request).catch(() => null);
+    if (!parsed) {
+      return createErrorResponse('Invalid JSON payload', 400);
     }
-
-    const basePath = `/api/v1/inbounds/${encodeURIComponent(inboundId.trim())}/clients`;
-    const targetPath = clientId ? `${basePath}/${encodeURIComponent(clientId.trim())}` : basePath;
-
-    const init: RequestInit = { method: request.method };
-    if (request.method === 'POST' || request.method === 'PUT') {
-      const rawBody = await readJsonWithLimit(request, JSON_BODY_LIMITS.normal);
-      if (!isRecord(rawBody)) {
-        return createErrorResponse('Invalid JSON payload', 400);
-      }
-      init.body = JSON.stringify(rawBody);
-    }
-
-    const result = await fetchMasterAgent(config.endpoint, config.token, targetPath, init);
-    if (!result.ok) {
-      return toSafeProxyResponse(result);
-    }
-
-    const inbound = isRecord(result.data.inbound) ? (result.data.inbound as unknown as UpstreamInbound) : null;
-    const syncStats = await syncInboundClientsToMiSub(env, context, inbound);
-
-    return toSafeProxyResponse(result, {
-      syncedCount: syncStats.syncedCount,
-      removedCount: syncStats.removedCount,
-    });
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return createJsonResponse({ success: false, error: msg }, 502);
+    body = parsed;
   }
+
+  return proxyToMasterAgent(env, targetPath, {
+    method: request.method,
+    body,
+    onSuccess: inboundSyncHook(env, context),
+  });
 }
 
 export async function handleAgentResetTraffic(
@@ -542,165 +523,152 @@ export async function handleAgentResetTraffic(
   clientId: string | undefined,
   context: BoundRequestContext | null,
 ): Promise<Response> {
-  try {
-    const { config } = await loadAgentConfig(env);
-    if (!config.endpoint) {
-      return createErrorResponse('请先配置并保存 Master Agent 地址', 400);
-    }
+  const rawBody = (await readJsonObject(request).catch(() => null)) || {};
+  const basePath = `/api/v1/inbounds/${encodeURIComponent(inboundId.trim())}`;
+  const targetPath = clientId
+    ? `${basePath}/clients/${encodeURIComponent(clientId.trim())}/reset-traffic`
+    : `${basePath}/reset-traffic`;
 
-    const rawBody = await readJsonWithLimit(request, JSON_BODY_LIMITS.normal).catch(() => ({}));
-    const basePath = `/api/v1/inbounds/${encodeURIComponent(inboundId.trim())}`;
-    const targetPath = clientId
-      ? `${basePath}/clients/${encodeURIComponent(clientId.trim())}/reset-traffic`
-      : `${basePath}/reset-traffic`;
-
-    const result = await fetchMasterAgent(config.endpoint, config.token, targetPath, {
-      method: 'POST',
-      body: JSON.stringify(isRecord(rawBody) ? rawBody : {}),
-    });
-    if (!result.ok) {
-      return toSafeProxyResponse(result);
-    }
-
-    const inbound = isRecord(result.data.inbound) ? (result.data.inbound as unknown as UpstreamInbound) : null;
-    const syncStats = await syncInboundClientsToMiSub(env, context, inbound);
-
-    return toSafeProxyResponse(result, {
-      syncedCount: syncStats.syncedCount,
-      removedCount: syncStats.removedCount,
-    });
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return createJsonResponse({ success: false, error: msg }, 502);
-  }
+  return proxyToMasterAgent(env, targetPath, {
+    method: 'POST',
+    body: rawBody,
+    onSuccess: inboundSyncHook(env, context),
+  });
 }
 
-export async function handleAgentRealityKeyPair(env: Env): Promise<Response> {
-  try {
-    const { config } = await loadAgentConfig(env);
-    if (!config.endpoint) {
-      return createErrorResponse('请先配置并保存 Master Agent 地址', 400);
-    }
-    const result = await fetchMasterAgent(config.endpoint, config.token, '/api/v1/xray/reality-keypair', {
-      method: 'POST',
-    });
-    return toSafeProxyResponse(result);
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return createJsonResponse({ success: false, error: msg }, 502);
-  }
+export function handleAgentRealityKeyPair(env: Env): Promise<Response> {
+  return proxyToMasterAgent(env, '/api/v1/xray/reality-keypair', { method: 'POST' });
 }
 
-export async function handleAgentUUID(env: Env): Promise<Response> {
-  try {
-    const { config } = await loadAgentConfig(env);
-    if (!config.endpoint) {
-      return createErrorResponse('请先配置并保存 Master Agent 地址', 400);
-    }
-    const result = await fetchMasterAgent(config.endpoint, config.token, '/api/v1/xray/uuid', {
-      method: 'GET',
-    });
-    return toSafeProxyResponse(result);
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return createJsonResponse({ success: false, error: msg }, 502);
-  }
+export function handleAgentUUID(env: Env): Promise<Response> {
+  return proxyToMasterAgent(env, '/api/v1/xray/uuid', { method: 'GET' });
 }
 
-export async function handleAgentWorkerOutbounds(
+async function handleWorkerResourceProxy(
+  request: Request,
+  env: Env,
+  workerId: string,
+  resource: 'outbounds' | 'routing',
+  itemId?: string,
+): Promise<Response> {
+  const basePath = `/api/v1/workers/${encodeURIComponent(workerId.trim())}/${resource}`;
+  const targetPath = itemId ? `${basePath}/${encodeURIComponent(itemId.trim())}` : basePath;
+
+  let body: Record<string, unknown> | undefined;
+  if (request.method === 'POST' || request.method === 'PUT') {
+    const parsed = await readJsonObject(request).catch(() => null);
+    if (!parsed) {
+      return createErrorResponse('Invalid JSON payload', 400);
+    }
+    body = parsed;
+  }
+
+  return proxyToMasterAgent(env, targetPath, {
+    method: request.method,
+    body,
+    successStatus: request.method === 'POST' ? 201 : undefined,
+  });
+}
+
+export function handleAgentWorkerOutbounds(
   request: Request,
   env: Env,
   workerId: string,
   outboundId?: string,
 ): Promise<Response> {
-  try {
-    const { config } = await loadAgentConfig(env);
-    if (!config.endpoint) {
-      return createErrorResponse('请先配置并保存 Master Agent 地址', 400);
-    }
-
-    const basePath = `/api/v1/workers/${encodeURIComponent(workerId.trim())}/outbounds`;
-    const targetPath = outboundId ? `${basePath}/${encodeURIComponent(outboundId.trim())}` : basePath;
-    const init: RequestInit = { method: request.method };
-
-    if (request.method === 'POST' || request.method === 'PUT') {
-      const rawBody = await readJsonWithLimit(request, JSON_BODY_LIMITS.normal);
-      if (!isRecord(rawBody)) {
-        return createErrorResponse('Invalid JSON payload', 400);
-      }
-      init.body = JSON.stringify(rawBody);
-    }
-
-    const result = await fetchMasterAgent(config.endpoint, config.token, targetPath, init);
-    return toSafeProxyResponse(result, {}, result.ok && request.method === 'POST' ? 201 : undefined);
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return createJsonResponse({ success: false, error: msg }, 502);
-  }
+  return handleWorkerResourceProxy(request, env, workerId, 'outbounds', outboundId);
 }
 
-export async function handleAgentWorkerRouting(
+export function handleAgentWorkerRouting(
   request: Request,
   env: Env,
   workerId: string,
   ruleId?: string,
 ): Promise<Response> {
-  try {
-    const { config } = await loadAgentConfig(env);
-    if (!config.endpoint) {
-      return createErrorResponse('请先配置并保存 Master Agent 地址', 400);
-    }
-
-    const basePath = `/api/v1/workers/${encodeURIComponent(workerId.trim())}/routing`;
-    const targetPath = ruleId ? `${basePath}/${encodeURIComponent(ruleId.trim())}` : basePath;
-    const init: RequestInit = { method: request.method };
-
-    if (request.method === 'POST' || request.method === 'PUT') {
-      const rawBody = await readJsonWithLimit(request, JSON_BODY_LIMITS.normal);
-      if (!isRecord(rawBody)) {
-        return createErrorResponse('Invalid JSON payload', 400);
-      }
-      init.body = JSON.stringify(rawBody);
-    }
-
-    const result = await fetchMasterAgent(config.endpoint, config.token, targetPath, init);
-    return toSafeProxyResponse(result, {}, result.ok && request.method === 'POST' ? 201 : undefined);
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return createJsonResponse({ success: false, error: msg }, 502);
-  }
+  return handleWorkerResourceProxy(request, env, workerId, 'routing', ruleId);
 }
 
 export async function handleAgentProbe(request: Request, env: Env): Promise<Response> {
-  try {
-    const { config } = await loadAgentConfig(env);
-    if (!config.endpoint) {
-      return createErrorResponse('请先配置并保存 Master Agent 地址', 400);
-    }
-    const rawBody = await readJsonWithLimit(request, JSON_BODY_LIMITS.normal);
-    if (!isRecord(rawBody) || !Array.isArray(rawBody.targets) || rawBody.targets.length === 0) {
-      return createErrorResponse('请提供至少一个测速目标', 400);
-    }
-
-    const result = await fetchMasterAgent(
-      config.endpoint,
-      config.token,
-      '/api/v1/probe',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          targets: rawBody.targets,
-          timeoutMs: Number(rawBody.timeoutMs) || 5000,
-          mode: typeof rawBody.mode === 'string' ? rawBody.mode : 'latency',
-          testUrl: typeof rawBody.testUrl === 'string' ? rawBody.testUrl : undefined,
-          downloadUrl: typeof rawBody.downloadUrl === 'string' ? rawBody.downloadUrl : undefined,
-        }),
-      },
-      45000,
-    );
-    return toSafeProxyResponse(result);
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    return createJsonResponse({ success: false, error: msg }, 502);
+  const rawBody = await readJsonObject(request).catch(() => null);
+  if (!rawBody || !Array.isArray(rawBody.targets) || rawBody.targets.length === 0) {
+    return createErrorResponse('请提供至少一个测速目标', 400);
   }
+  return proxyToMasterAgent(env, '/api/v1/probe', {
+    method: 'POST',
+    timeoutMs: 45000,
+    body: {
+      targets: rawBody.targets,
+      timeoutMs: Number(rawBody.timeoutMs) || 5000,
+      mode: typeof rawBody.mode === 'string' ? rawBody.mode : 'latency',
+      testUrl: typeof rawBody.testUrl === 'string' ? rawBody.testUrl : undefined,
+      downloadUrl: typeof rawBody.downloadUrl === 'string' ? rawBody.downloadUrl : undefined,
+    },
+  });
+}
+
+export async function handleAgentWorkerCommand(
+  request: Request,
+  env: Env,
+  workerId: string,
+): Promise<Response> {
+  const rawBody = await readJsonObject(request).catch(() => null);
+  if (!rawBody || typeof rawBody.action !== 'string') {
+    return createErrorResponse('请指定有效的远控指令 action', 400);
+  }
+  return proxyToMasterAgent(env, `/api/v1/workers/${encodeURIComponent(workerId.trim())}/command`, {
+    method: 'POST',
+    body: {
+      action: rawBody.action,
+      proxyPrefix: typeof rawBody.proxyPrefix === 'string' ? rawBody.proxyPrefix : undefined,
+    },
+  });
+}
+
+export function handleAgentWorkerLogs(env: Env, workerId: string): Promise<Response> {
+  return proxyToMasterAgent(env, `/api/v1/workers/${encodeURIComponent(workerId.trim())}/logs`, {
+    method: 'GET',
+  });
+}
+
+export function handleAgentWorkerConfigPreview(env: Env, workerId: string): Promise<Response> {
+  return proxyToMasterAgent(env, `/api/v1/workers/${encodeURIComponent(workerId.trim())}/config-preview`, {
+    method: 'GET',
+  });
+}
+
+export function handleAgentStateExport(env: Env): Promise<Response> {
+  return proxyToMasterAgent(env, '/api/v1/state/export', {
+    method: 'GET',
+    timeoutMs: 20000,
+  });
+}
+
+export async function handleAgentStateImport(request: Request, env: Env): Promise<Response> {
+  const raw = await readJsonWithLimit(request, JSON_BODY_LIMITS.large).catch(() => null);
+  if (!isRecord(raw)) {
+    return createErrorResponse('请上传有效的 Master Agent JSON 备份文件', 400);
+  }
+  return proxyToMasterAgent(env, '/api/v1/state/import', {
+    method: 'POST',
+    body: raw,
+    timeoutMs: 25000,
+  });
+}
+
+export async function handleAgentWorkerCertIssue(
+  request: Request,
+  env: Env,
+  workerId: string,
+): Promise<Response> {
+  const rawBody = await readJsonObject(request).catch(() => null);
+  if (!rawBody || typeof rawBody.domain !== 'string' || !rawBody.domain.trim()) {
+    return createErrorResponse('请提供需要签发证书的域名', 400);
+  }
+  return proxyToMasterAgent(env, `/api/v1/workers/${encodeURIComponent(workerId.trim())}/certs/issue`, {
+    method: 'POST',
+    body: {
+      domain: rawBody.domain.trim(),
+      email: typeof rawBody.email === 'string' ? rawBody.email.trim() : undefined,
+    },
+  });
 }

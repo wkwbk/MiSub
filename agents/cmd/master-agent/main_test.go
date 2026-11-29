@@ -1,73 +1,549 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/misub/agents/internal/protocol"
 )
 
-func TestLoadStateMigratesLegacyV01Inbound(t *testing.T) {
+func TestLoadStatePersistsAndRestoresInbounds(t *testing.T) {
 	dir := t.TempDir()
-	stateFile := filepath.Join(dir, "master-state.json")
-
-	legacyJSON := `{
-  "workers": {
-    "jp-01": {
-      "id": "jp-01",
-      "name": "JP-Tokyo-01",
-      "publicHost": "jp.example.com"
-    }
-  },
-  "inbounds": {
-    "ib-legacy": {
-      "id": "ib-legacy",
-      "workerId": "jp-01",
-      "tag": "vless-reality-24443",
-      "remark": "JP-Tokyo-01-24443",
-      "protocol": "vless-reality",
-      "listen": "0.0.0.0",
-      "port": 24443,
-      "enabled": true,
-      "uuid": "11111111-1111-1111-1111-111111111111",
-      "flow": "xtls-rprx-vision",
-      "serverName": "www.microsoft.com",
-      "dest": "www.microsoft.com:443",
-      "publicKey": "LEGACY_PUB",
-      "privateKey": "LEGACY_PRIV",
-      "shortId": "abcd1234"
-    }
-  },
-  "versions": {
-    "jp-01": 2
-  }
-}`
-	if err := os.WriteFile(stateFile, []byte(legacyJSON), 0o600); err != nil {
-		t.Fatalf("write legacy state failed: %v", err)
+	srv1, err := NewMasterServer("tok", "tok", "", dir)
+	if err != nil {
+		t.Fatalf("NewMasterServer 1 failed: %v", err)
 	}
 
-	srv, err := NewMasterServer("tok", "tok", "", dir)
+	regBody, _ := json.Marshal(protocol.WorkerRegisterRequest{
+		ID:         "jp-01",
+		Name:       "JP-Tokyo-01",
+		PublicHost: "jp.example.com",
+	})
+	regRec := httptest.NewRecorder()
+	srv1.handleWorkerRegister(regRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/register", bytes.NewReader(regBody)))
+	if regRec.Code != http.StatusOK {
+		t.Fatalf("register status %d", regRec.Code)
+	}
+
+	createBody, _ := json.Marshal(protocol.UpsertInboundRequest{
+		WorkerID: "jp-01",
+		Remark:   "JP-Main",
+		Protocol: "vless",
+		Port:     24443,
+		StreamSettings: &protocol.StreamSettings{
+			Network:  "tcp",
+			Security: "reality",
+			RealitySettings: &protocol.RealitySettings{
+				Dest:        "www.microsoft.com:443",
+				ServerNames: []string{"www.microsoft.com"},
+				PublicKey:   "TEST_PUB",
+				PrivateKey:  "TEST_PRIV",
+				ShortIds:    []string{"abcd1234"},
+			},
+		},
+	})
+	createRec := httptest.NewRecorder()
+	srv1.handleInbounds(createRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", bytes.NewReader(createBody)))
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create inbound failed (%d): %s", createRec.Code, createRec.Body.String())
+	}
+
+	// Reload from disk in a fresh MasterServer instance
+	srv2, err := NewMasterServer("tok", "tok", "", dir)
+	if err != nil {
+		t.Fatalf("NewMasterServer 2 failed: %v", err)
+	}
+	if len(srv2.state.Inbounds) != 1 {
+		t.Fatalf("expected 1 persisted inbound, got %d", len(srv2.state.Inbounds))
+	}
+	for _, ib := range srv2.state.Inbounds {
+		if ib.Protocol != "vless" || ib.StreamSettings.Security != "reality" {
+			t.Fatalf("unexpected restored inbound: %+v", ib)
+		}
+		if len(ib.Clients) != 1 || !strings.Contains(ib.Clients[0].ShareLink, "pbk=TEST_PUB") {
+			t.Fatalf("expected restored client with shareLink, got %+v", ib.Clients)
+		}
+	}
+}
+
+func TestWorkerCommandsLogsAndMetricsFlow(t *testing.T) {
+	srv, err := NewMasterServer("admin-tok", "worker-tok", "", t.TempDir())
 	if err != nil {
 		t.Fatalf("NewMasterServer failed: %v", err)
 	}
 
-	ib := srv.state.Inbounds["ib-legacy"]
-	if ib == nil {
-		t.Fatal("migrated inbound not found")
+	// Register worker
+	regBody, _ := json.Marshal(protocol.WorkerRegisterRequest{
+		ID:         "jp-01",
+		Name:       "JP-Tokyo",
+		PublicHost: "1.2.3.4",
+		OS:         "linux",
+		Arch:       "amd64",
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/worker/register", bytes.NewReader(regBody))
+	srv.handleWorkerRegister(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("register status %d: %s", rec.Code, rec.Body.String())
 	}
-	if ib.Protocol != "vless" {
-		t.Fatalf("expected protocol=vless, got %q", ib.Protocol)
+
+	// Queue invalid action -> 400
+	badCmdRec := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(badCmdRec, httptest.NewRequest(http.MethodPost, "/api/v1/workers/jp-01/command", strings.NewReader(`{"action":"rm_rf"}`)))
+	if badCmdRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid action, got %d", badCmdRec.Code)
 	}
-	if ib.StreamSettings.Network != "tcp" || ib.StreamSettings.Security != "reality" {
-		t.Fatalf("unexpected migrated streamSettings: %+v", ib.StreamSettings)
+
+	// Queue restart_xray command
+	cmdRec := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(cmdRec, httptest.NewRequest(http.MethodPost, "/api/v1/workers/jp-01/command", strings.NewReader(`{"action":"restart_xray"}`)))
+	if cmdRec.Code != http.StatusOK {
+		t.Fatalf("command queue status %d: %s", cmdRec.Code, cmdRec.Body.String())
 	}
-	if ib.StreamSettings.RealitySettings == nil || ib.StreamSettings.RealitySettings.PublicKey != "LEGACY_PUB" {
-		t.Fatalf("expected preserved realitySettings, got %+v", ib.StreamSettings.RealitySettings)
+
+	// Worker heartbeat #1 reports metrics + logs and receives queued command
+	hbBody, _ := json.Marshal(protocol.WorkerHeartbeatRequest{
+		ID:          "jp-01",
+		XrayRunning: true,
+		XrayVersion: "Xray 25.1.1",
+		Metrics: &protocol.HostMetrics{
+			CPUPercent:    18.5,
+			MemUsedBytes:  256 * 1024 * 1024,
+			MemTotalBytes: 1024 * 1024 * 1024,
+			UptimeSec:     3600,
+			RxBytesPerSec: 12000,
+			TxBytesPerSec: 45000,
+		},
+		RecentLogs: []string{"line 1", "line 2"},
+	})
+	hbRec := httptest.NewRecorder()
+	srv.handleWorkerHeartbeat(hbRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/heartbeat", bytes.NewReader(hbBody)))
+	if hbRec.Code != http.StatusOK {
+		t.Fatalf("heartbeat status %d: %s", hbRec.Code, hbRec.Body.String())
 	}
-	if len(ib.Clients) != 1 || ib.Clients[0].UUID != "11111111-1111-1111-1111-111111111111" {
-		t.Fatalf("expected 1 migrated client with legacy UUID, got %+v", ib.Clients)
+	var hbResp protocol.WorkerHeartbeatResponse
+	if err := json.Unmarshal(hbRec.Body.Bytes(), &hbResp); err != nil {
+		t.Fatalf("decode heartbeat response: %v", err)
 	}
-	if !strings.Contains(ib.Clients[0].ShareLink, "security=reality") || !strings.Contains(ib.Clients[0].ShareLink, "pbk=LEGACY_PUB") {
-		t.Fatalf("unexpected migrated shareLink: %s", ib.Clients[0].ShareLink)
+	if len(hbResp.Commands) != 1 || hbResp.Commands[0].Action != "restart_xray" {
+		t.Fatalf("expected 1 restart_xray command in heartbeat response, got %+v", hbResp.Commands)
+	}
+
+	// Heartbeat #2 reports command result; queue should now be empty
+	hb2Body, _ := json.Marshal(protocol.WorkerHeartbeatRequest{
+		ID:          "jp-01",
+		XrayRunning: true,
+		CommandResults: []protocol.CommandResult{
+			{ID: hbResp.Commands[0].ID, Action: "restart_xray", OK: true, Message: "xray restarted", FinishedAt: time.Now().UTC()},
+		},
+	})
+	hb2Rec := httptest.NewRecorder()
+	srv.handleWorkerHeartbeat(hb2Rec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/heartbeat", bytes.NewReader(hb2Body)))
+	var hb2Resp protocol.WorkerHeartbeatResponse
+	_ = json.Unmarshal(hb2Rec.Body.Bytes(), &hb2Resp)
+	if len(hb2Resp.Commands) != 0 {
+		t.Fatalf("expected drained command queue, still got %+v", hb2Resp.Commands)
+	}
+
+	// Check GET /api/v1/workers/{id}/logs
+	logsRec := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(logsRec, httptest.NewRequest(http.MethodGet, "/api/v1/workers/jp-01/logs", nil))
+	if logsRec.Code != http.StatusOK {
+		t.Fatalf("logs status %d: %s", logsRec.Code, logsRec.Body.String())
+	}
+	var logsPayload struct {
+		Success           bool                    `json:"success"`
+		Lines             []string                `json:"lines"`
+		LastCommandResult *protocol.CommandResult `json:"lastCommandResult"`
+	}
+	if err := json.Unmarshal(logsRec.Body.Bytes(), &logsPayload); err != nil {
+		t.Fatalf("decode logs response: %v", err)
+	}
+	if len(logsPayload.Lines) != 2 || logsPayload.Lines[1] != "line 2" {
+		t.Fatalf("unexpected logs lines: %+v", logsPayload.Lines)
+	}
+	if logsPayload.LastCommandResult == nil || !logsPayload.LastCommandResult.OK {
+		t.Fatalf("expected ok lastCommandResult, got %+v", logsPayload.LastCommandResult)
+	}
+
+	// Check GET /api/v1/workers includes Metrics
+	wksRec := httptest.NewRecorder()
+	srv.handleWorkers(wksRec, httptest.NewRequest(http.MethodGet, "/api/v1/workers", nil))
+	var wksPayload struct {
+		Workers []protocol.WorkerInfo `json:"workers"`
+	}
+	_ = json.Unmarshal(wksRec.Body.Bytes(), &wksPayload)
+	if len(wksPayload.Workers) != 1 || wksPayload.Workers[0].Metrics == nil || wksPayload.Workers[0].Metrics.CPUPercent != 18.5 {
+		t.Fatalf("expected worker metrics cpu=18.5, got %+v", wksPayload.Workers)
+	}
+}
+
+func TestWorkerCertIssueCommandAndHeartbeat(t *testing.T) {
+	srv, err := NewMasterServer("admin-tok", "worker-tok", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMasterServer failed: %v", err)
+	}
+
+	regBody, _ := json.Marshal(protocol.WorkerRegisterRequest{
+		ID:         "cdn-01",
+		Name:       "CDN-Edge-01",
+		PublicHost: "203.0.113.5",
+		OS:         "linux",
+		Arch:       "amd64",
+	})
+	regRec := httptest.NewRecorder()
+	srv.handleWorkerRegister(regRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/register", bytes.NewReader(regBody)))
+	if regRec.Code != http.StatusOK {
+		t.Fatalf("register failed: %d", regRec.Code)
+	}
+
+	// Reject invalid domain
+	badRec := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(badRec, httptest.NewRequest(http.MethodPost, "/api/v1/workers/cdn-01/certs/issue", strings.NewReader(`{"domain":"../evil"}`)))
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid domain, got %d", badRec.Code)
+	}
+
+	// Queue valid issue_cert command
+	okRec := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(okRec, httptest.NewRequest(http.MethodPost, "/api/v1/workers/cdn-01/certs/issue", strings.NewReader(`{"domain":"CDN.Example.com","email":"ops@example.com"}`)))
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for issue_cert, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+
+	// Heartbeat receives issue_cert command and reports local certs[]
+	hbBody, _ := json.Marshal(protocol.WorkerHeartbeatRequest{
+		ID: "cdn-01",
+		Certs: []protocol.CertInfo{
+			{
+				Domain:   "cdn.example.com",
+				CertFile: "/opt/worker/certs/cdn.example.com/fullchain.pem",
+				KeyFile:  "/opt/worker/certs/cdn.example.com/privkey.pem",
+				Issuer:   "R10",
+				DaysLeft: 89,
+			},
+		},
+	})
+	hbRec := httptest.NewRecorder()
+	srv.handleWorkerHeartbeat(hbRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/heartbeat", bytes.NewReader(hbBody)))
+	if hbRec.Code != http.StatusOK {
+		t.Fatalf("heartbeat failed: %d", hbRec.Code)
+	}
+	var hbResp protocol.WorkerHeartbeatResponse
+	_ = json.Unmarshal(hbRec.Body.Bytes(), &hbResp)
+	if len(hbResp.Commands) != 1 || hbResp.Commands[0].Action != "issue_cert" || hbResp.Commands[0].Domain != "cdn.example.com" {
+		t.Fatalf("expected issue_cert command, got %+v", hbResp.Commands)
+	}
+
+	wksRec := httptest.NewRecorder()
+	srv.handleWorkers(wksRec, httptest.NewRequest(http.MethodGet, "/api/v1/workers", nil))
+	var wksPayload struct {
+		Workers []protocol.WorkerInfo `json:"workers"`
+	}
+	_ = json.Unmarshal(wksRec.Body.Bytes(), &wksPayload)
+	if len(wksPayload.Workers) != 1 || len(wksPayload.Workers[0].Certs) != 1 || wksPayload.Workers[0].Certs[0].DaysLeft != 89 {
+		t.Fatalf("expected worker certs reported, got %+v", wksPayload.Workers)
+	}
+}
+
+func TestCrossWorkerRelayOrchestration(t *testing.T) {
+	srv, err := NewMasterServer("admin-tok", "worker-tok", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMasterServer failed: %v", err)
+	}
+
+	for _, wk := range []protocol.WorkerRegisterRequest{
+		{ID: "hk-entry", Name: "HK-Entry", PublicHost: "203.0.113.10", OS: "linux", Arch: "amd64"},
+		{ID: "jp-exit", Name: "JP-Exit", PublicHost: "198.51.100.20", OS: "linux", Arch: "amd64"},
+	} {
+		b, _ := json.Marshal(wk)
+		rec := httptest.NewRecorder()
+		srv.handleWorkerRegister(rec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/register", bytes.NewReader(b)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("register %s failed: %d", wk.ID, rec.Code)
+		}
+	}
+
+	// Self-relay rejected
+	selfBody, _ := json.Marshal(protocol.UpsertInboundRequest{
+		WorkerID:            "hk-entry",
+		Remark:              "Self-Loop",
+		Protocol:            "vless",
+		Port:                24443,
+		RelayTargetWorkerID: "hk-entry",
+	})
+	selfRec := httptest.NewRecorder()
+	srv.handleInbounds(selfRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", bytes.NewReader(selfBody)))
+	if selfRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for self-relay, got %d", selfRec.Code)
+	}
+
+	// Create entry inbound on hk-entry relaying to jp-exit
+	createBody, _ := json.Marshal(protocol.UpsertInboundRequest{
+		WorkerID:            "hk-entry",
+		Remark:              "HK-Relay-Entry",
+		Protocol:            "vless",
+		Port:                24443,
+		RelayTargetWorkerID: "jp-exit",
+	})
+	createRec := httptest.NewRecorder()
+	srv.handleInbounds(createRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", bytes.NewReader(createBody)))
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create relay inbound failed (%d): %s", createRec.Code, createRec.Body.String())
+	}
+	var createPayload struct {
+		Success bool                 `json:"success"`
+		Inbound protocol.InboundSpec `json:"inbound"`
+		Relay   map[string]any       `json:"relay"`
+	}
+	if err := json.Unmarshal(createRec.Body.Bytes(), &createPayload); err != nil {
+		t.Fatalf("decode create payload: %v", err)
+	}
+	if createPayload.Relay["outboundTag"] != "relay-to-jp-exit" || createPayload.Relay["landingCreated"] != true {
+		t.Fatalf("unexpected relay summary: %+v", createPayload.Relay)
+	}
+
+	// Verify jp-exit automatically gained internal landing VLESS+REALITY inbound with subSync=false
+	inbRec := httptest.NewRecorder()
+	srv.handleInbounds(inbRec, httptest.NewRequest(http.MethodGet, "/api/v1/inbounds", nil))
+	var inbList struct {
+		Inbounds []protocol.InboundSpec `json:"inbounds"`
+	}
+	_ = json.Unmarshal(inbRec.Body.Bytes(), &inbList)
+	var foundLanding *protocol.InboundSpec
+	for i := range inbList.Inbounds {
+		if inbList.Inbounds[i].WorkerID == "jp-exit" {
+			foundLanding = &inbList.Inbounds[i]
+			break
+		}
+	}
+	if foundLanding == nil || foundLanding.Protocol != "vless" || foundLanding.StreamSettings.Security != "reality" {
+		t.Fatalf("expected auto-created VLESS+REALITY landing inbound on jp-exit, got %+v", foundLanding)
+	}
+	if len(foundLanding.Clients) != 1 || foundLanding.Clients[0].SubSync {
+		t.Fatalf("expected 1 internal client with subSync=false on landing inbound, got %+v", foundLanding.Clients)
+	}
+
+	// Heartbeat hk-entry to pull rendered xray-config.json and confirm relay outbound + routing rule
+	hbEntryBody, _ := json.Marshal(protocol.WorkerHeartbeatRequest{ID: "hk-entry", AppliedVersion: 0})
+	hbEntryRec := httptest.NewRecorder()
+	srv.handleWorkerHeartbeat(hbEntryRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/heartbeat", bytes.NewReader(hbEntryBody)))
+	var hbEntryResp protocol.WorkerHeartbeatResponse
+	_ = json.Unmarshal(hbEntryRec.Body.Bytes(), &hbEntryResp)
+	if !hbEntryResp.NeedsUpdate || !strings.Contains(hbEntryResp.XrayConfig, `"tag": "relay-to-jp-exit"`) {
+		t.Fatalf("expected relay-to-jp-exit outbound in rendered hk-entry xrayConfig, got: %s", hbEntryResp.XrayConfig)
+	}
+	if !strings.Contains(hbEntryResp.XrayConfig, `"outboundTag": "relay-to-jp-exit"`) {
+		t.Fatalf("expected routing rule targeting relay-to-jp-exit in xrayConfig, got: %s", hbEntryResp.XrayConfig)
+	}
+	if !strings.Contains(hbEntryResp.XrayConfig, `"address": "198.51.100.20"`) {
+		t.Fatalf("expected jp-exit publicHost in outbound address, got: %s", hbEntryResp.XrayConfig)
+	}
+
+	// Clear relayTargetWorkerId via PUT and confirm relay routing rule is removed
+	clearBody, _ := json.Marshal(protocol.UpsertInboundRequest{
+		WorkerID:            "hk-entry",
+		Remark:              "HK-Direct-Now",
+		Protocol:            "vless",
+		Port:                24443,
+		RelayTargetWorkerID: "",
+	})
+	putRec := httptest.NewRecorder()
+	srv.handleInboundSubroutes(putRec, httptest.NewRequest(http.MethodPut, "/api/v1/inbounds/"+createPayload.Inbound.ID, bytes.NewReader(clearBody)))
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("clear relay failed: %d %s", putRec.Code, putRec.Body.String())
+	}
+
+	rulesRec := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(rulesRec, httptest.NewRequest(http.MethodGet, "/api/v1/workers/hk-entry/routing", nil))
+	if strings.Contains(rulesRec.Body.String(), `"rule-relay-`+createPayload.Inbound.ID+`"`) {
+		t.Fatalf("expected auto-managed relay rule to be deleted after clearing relayTargetWorkerId: %s", rulesRec.Body.String())
+	}
+}
+
+func TestDualCoreConfigAndSingboxLifecycle(t *testing.T) {
+	srv, err := NewMasterServer("admin-tok", "worker-tok", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMasterServer: %v", err)
+	}
+
+	regBody, _ := json.Marshal(protocol.WorkerRegisterRequest{
+		ID:               "dual-1",
+		Name:             "Dual-Host",
+		PublicHost:       "dual.example.com",
+		XrayInstalled:    true,
+		SingboxInstalled: true,
+	})
+	regRec := httptest.NewRecorder()
+	srv.handleWorkerRegister(regRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/register", bytes.NewReader(regBody)))
+	if regRec.Code != http.StatusOK {
+		t.Fatalf("register failed: %d", regRec.Code)
+	}
+
+	// Create one Hysteria2 inbound and one VLESS inbound
+	hy2Body, _ := json.Marshal(protocol.UpsertInboundRequest{
+		WorkerID: "dual-1",
+		Remark:   "HY2-Test",
+		Protocol: "hysteria2",
+		Port:     8443,
+		Hysteria2Settings: &protocol.Hysteria2Settings{
+			UpMbps:       100,
+			DownMbps:     200,
+			ObfsType:     "salamander",
+			ObfsPassword: "salamander-pass",
+		},
+	})
+	hy2Rec := httptest.NewRecorder()
+	srv.handleInbounds(hy2Rec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", bytes.NewReader(hy2Body)))
+	if hy2Rec.Code != http.StatusCreated {
+		t.Fatalf("create hy2 failed: %d %s", hy2Rec.Code, hy2Rec.Body.String())
+	}
+	if !strings.Contains(hy2Rec.Body.String(), "hysteria2://") {
+		t.Fatalf("expected hysteria2:// shareLink in response: %s", hy2Rec.Body.String())
+	}
+
+	vlessBody, _ := json.Marshal(protocol.UpsertInboundRequest{
+		WorkerID: "dual-1",
+		Remark:   "VLESS-Test",
+		Protocol: "vless",
+		Port:     24443,
+	})
+	vlessRec := httptest.NewRecorder()
+	srv.handleInbounds(vlessRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", bytes.NewReader(vlessBody)))
+	if vlessRec.Code != http.StatusCreated {
+		t.Fatalf("create vless failed: %d %s", vlessRec.Code, vlessRec.Body.String())
+	}
+
+	hbBody, _ := json.Marshal(protocol.WorkerHeartbeatRequest{
+		ID:               "dual-1",
+		AppliedVersion:   0,
+		XrayInstalled:    true,
+		XrayRunning:      true,
+		SingboxInstalled: true,
+		SingboxRunning:   true,
+	})
+	hbRec := httptest.NewRecorder()
+	srv.handleWorkerHeartbeat(hbRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/heartbeat", bytes.NewReader(hbBody)))
+	var hbResp protocol.WorkerHeartbeatResponse
+	if err := json.Unmarshal(hbRec.Body.Bytes(), &hbResp); err != nil {
+		t.Fatalf("decode heartbeat resp: %v", err)
+	}
+	if !hbResp.NeedsUpdate {
+		t.Fatalf("expected NeedsUpdate=true")
+	}
+	if !strings.Contains(hbResp.XrayConfig, `"protocol": "vless"`) || strings.Contains(hbResp.XrayConfig, "hysteria2") {
+		t.Fatalf("expected xrayConfig to include vless and skip hysteria2, got:\n%s", hbResp.XrayConfig)
+	}
+	if !strings.Contains(hbResp.SingboxConfig, `"type": "hysteria2"`) || strings.Contains(hbResp.SingboxConfig, "vless") {
+		t.Fatalf("expected singboxConfig to include hysteria2 and skip vless, got:\n%s", hbResp.SingboxConfig)
+	}
+}
+
+func TestToggleConfigPreviewAndStateBackupRestore(t *testing.T) {
+	srv, err := NewMasterServer("admin-tok", "worker-tok", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMasterServer: %v", err)
+	}
+
+	regBody, _ := json.Marshal(protocol.WorkerRegisterRequest{
+		ID:         "bk-1",
+		Name:       "Backup-Host",
+		PublicHost: "bk.example.com",
+	})
+	regRec := httptest.NewRecorder()
+	srv.handleWorkerRegister(regRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/register", bytes.NewReader(regBody)))
+	if regRec.Code != http.StatusOK {
+		t.Fatalf("register failed: %d", regRec.Code)
+	}
+
+	createBody, _ := json.Marshal(protocol.UpsertInboundRequest{
+		WorkerID: "bk-1",
+		Remark:   "VLESS-BK",
+		Protocol: "vless",
+		Port:     24443,
+	})
+	createRec := httptest.NewRecorder()
+	srv.handleInbounds(createRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", bytes.NewReader(createBody)))
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create inbound failed: %d", createRec.Code)
+	}
+	var createPayload struct {
+		Inbound       protocol.InboundSpec `json:"inbound"`
+		ConfigVersion int64                `json:"configVersion"`
+	}
+	_ = json.Unmarshal(createRec.Body.Bytes(), &createPayload)
+	if !createPayload.Inbound.Enabled {
+		t.Fatal("expected created inbound to be enabled")
+	}
+
+	// Toggle inbound OFF with empty body (flips enabled)
+	toggleRec := httptest.NewRecorder()
+	srv.handleInboundSubroutes(toggleRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds/"+createPayload.Inbound.ID+"/toggle", nil))
+	if toggleRec.Code != http.StatusOK {
+		t.Fatalf("toggle off failed: %d %s", toggleRec.Code, toggleRec.Body.String())
+	}
+	var toggleResp struct {
+		Inbound       protocol.InboundSpec `json:"inbound"`
+		ConfigVersion int64                `json:"configVersion"`
+	}
+	_ = json.Unmarshal(toggleRec.Body.Bytes(), &toggleResp)
+	if toggleResp.Inbound.Enabled || toggleResp.ConfigVersion <= createPayload.ConfigVersion {
+		t.Fatalf("expected enabled=false and incremented configVersion, got enabled=%v v%d", toggleResp.Inbound.Enabled, toggleResp.ConfigVersion)
+	}
+
+	// Explicit toggle ON
+	onBody, _ := json.Marshal(map[string]bool{"enabled": true})
+	toggleOnRec := httptest.NewRecorder()
+	srv.handleInboundSubroutes(toggleOnRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds/"+createPayload.Inbound.ID+"/toggle", bytes.NewReader(onBody)))
+	if toggleOnRec.Code != http.StatusOK {
+		t.Fatalf("toggle on failed: %d", toggleOnRec.Code)
+	}
+	_ = json.Unmarshal(toggleOnRec.Body.Bytes(), &toggleResp)
+	if !toggleResp.Inbound.Enabled {
+		t.Fatal("expected explicit enabled=true")
+	}
+
+	// Config preview endpoint
+	prevRec := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(prevRec, httptest.NewRequest(http.MethodGet, "/api/v1/workers/bk-1/config-preview", nil))
+	if prevRec.Code != http.StatusOK {
+		t.Fatalf("config preview failed: %d %s", prevRec.Code, prevRec.Body.String())
+	}
+	var prevResp struct {
+		Success       bool   `json:"success"`
+		XrayConfig    string `json:"xrayConfig"`
+		SingboxConfig string `json:"singboxConfig"`
+	}
+	_ = json.Unmarshal(prevRec.Body.Bytes(), &prevResp)
+	if !prevResp.Success || !strings.Contains(prevResp.XrayConfig, `"protocol": "vless"`) {
+		t.Fatalf("expected rendered xrayConfig in preview, got: %+v", prevResp)
+	}
+
+	// Export state and import into fresh MasterServer
+	expRec := httptest.NewRecorder()
+	srv.handleStateExport(expRec, httptest.NewRequest(http.MethodGet, "/api/v1/state/export", nil))
+	if expRec.Code != http.StatusOK {
+		t.Fatalf("export failed: %d %s", expRec.Code, expRec.Body.String())
+	}
+
+	srv2, err := NewMasterServer("admin-tok", "worker-tok", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMasterServer 2: %v", err)
+	}
+	impRec := httptest.NewRecorder()
+	srv2.handleStateImport(impRec, httptest.NewRequest(http.MethodPost, "/api/v1/state/import", bytes.NewReader(expRec.Body.Bytes())))
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("import failed: %d %s", impRec.Code, impRec.Body.String())
+	}
+	if len(srv2.state.Workers) != 1 || len(srv2.state.Inbounds) != 1 {
+		t.Fatalf("expected restored 1 worker & 1 inbound, got workers=%d inbounds=%d", len(srv2.state.Workers), len(srv2.state.Inbounds))
+	}
+	if srv2.state.Versions["bk-1"] <= toggleResp.ConfigVersion {
+		t.Fatalf("expected imported worker version bumped above %d, got %d", toggleResp.ConfigVersion, srv2.state.Versions["bk-1"])
 	}
 }

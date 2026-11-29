@@ -1,27 +1,138 @@
-# MiSub Agents (MVP)
+# MiSub Agents
 
-Lightweight, zero-dependency Go binaries implementing the **MiSub Panel → Master Agent → Headless Worker Agent** 3-tier architecture (no Docker required).
+Lightweight, zero-dependency Go binaries implementing the **MiSub Panel -> Master Agent (single source of truth) -> Headless Worker Agent** 3-tier architecture (no Docker required).
 
 ## Components
 
 1. **`master-agent` (`cmd/master-agent`)**:
-   - Runs on your local machine (via Cloudflare Tunnel or localhost) or a master VPS.
-   - Exposes REST API (`/api/v1/*`) for MiSub Panel: worker inventory, inbound creation (VLESS-REALITY / Trojan / VMess), Xray config generation (including outbounds & routing), and real TCP/HTTP latency probing.
-   - Receives outbound heartbeats from headless worker agents.
-
+   - Exposes REST API (`/api/v1/*`) for the MiSub panel (worker inventory, Xray / sing-box configs, Outbounds & Routing rules, ACME cert orchestration, cross-host relay, multi-protocol probing, and state backup/restore).
+   - Stores canonical state in `--data-dir` (`master-state.json`) and serves worker registration/heartbeats.
 2. **`worker-agent` (`cmd/worker-agent`)**:
-   - Ultra-lightweight headless binary for proxy VPS / NAT instances (no Web UI, no DB, no Docker).
-   - Connects **outbound** to Master Agent, pulls updated Xray `config.json` on version change, writes atomically, and supervises `xray-core`.
+   - Headless agent for VPS / NAT nodes (no web UI, no database, no Docker).
+   - Connects **outbound** to Master Agent, atomically updates configs, collects telemetry/traffic deltas, manages ACME/self-signed certs, and supervises **`xray`** + on-demand **`sing-box`** (started automatically when active `Hysteria2` or `TUIC v5` inbounds exist).
 
-## Local Quick Start
+---
+
+## 快速部署指南
+
+> 安全说明：为遵守 Cloudflare 平台风控策略，面板前端内置仅生成纯配置参数，不内嵌下载与安装脚本。请在服务端 SSH 终端按以下方式部署。
+
+### 1. 部署 Master Agent
+
+#### 方式 A：Linux 服务器（systemd 一键安装/升级）
+
+默认监听 `127.0.0.1:18080`，若未传 `--token` 将自动生成 32 位随机密钥并输出在终端：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/wkwbk/MiSub/main/agents/scripts/install.sh -o install.sh
+sudo bash install.sh master --listen 127.0.0.1:18080
+```
+
+如需自定义监听端口、Token 与国内 GitHub 加速前缀：
+
+```bash
+sudo bash install.sh master \
+  --listen 0.0.0.0:18080 \
+  --token "YOUR_32_CHAR_TOKEN" \
+  --data-dir /var/lib/misub-master \
+  --github-proxy https://gh-proxy.com/
+```
+
+#### 方式 B：Windows 本机运行（PowerShell）
+
+从 GitHub Releases 下载 `misub-master-windows-amd64.exe`（或本机编译 `go build -o ./dist/master-agent.exe ./cmd/master-agent`）：
+
+```powershell
+.\misub-master-windows-amd64.exe --listen 127.0.0.1:18080 --token "YOUR_MASTER_TOKEN" --data-dir .\data\master
+```
+
+#### 通过 Cloudflare Tunnel 安全暴露 Master
+
+当 MiSub 部署在 Cloudflare Pages / Workers 时，推荐使用 `cloudflared` 将本机或内网 Master 安全映射到 HTTPS 域名（无需开放入站防火墙端口）：
+
+```bash
+cloudflared tunnel --url http://127.0.0.1:18080
+# 或在正式环境使用命名隧道将 master.example.com 指向 http://127.0.0.1:18080
+```
+
+随后在 MiSub 面板「主机管理 -> 连接设置」填入 `https://master.example.com` 与 Master Token 即可。
+
+---
+
+### 2. 部署 Worker Agent（节点 VPS）
+
+#### 基础单行安装（Xray 内核 + 自动探测公网 IPv4）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/wkwbk/MiSub/main/agents/scripts/install.sh -o install.sh
+sudo bash install.sh worker \
+  --master https://master.example.com \
+  --token "YOUR_MASTER_TOKEN" \
+  --name "JP-Tokyo-01" \
+  --region "JP"
+```
+
+#### 开启 `sing-box` 双内核（支持 Hysteria2 / TUIC v5）
+
+```bash
+sudo bash install.sh worker \
+  --master https://master.example.com \
+  --token "YOUR_MASTER_TOKEN" \
+  --name "SG-Edge-01" \
+  --region "SG" \
+  --with-singbox
+```
+
+#### 国内 / 弱网机器使用 GitHub 加速前缀并手动指定公网域名
+
+```bash
+sudo bash install.sh worker \
+  --master https://master.example.com \
+  --token "YOUR_MASTER_TOKEN" \
+  --name "HK-CDN-01" \
+  --region "HK" \
+  --public-host "hk.example.com" \
+  --with-singbox \
+  --github-proxy https://gh-proxy.com/
+```
+
+> 升级提示：重新执行相同的 `install.sh worker` 或 `install.sh master` 命令即可自动拉取新版本二进制并重启对应的 `systemd` 服务，现有 `/etc/misub-*` 配置与 `/var/lib/misub-master` 状态不受影响。
+
+#### 卸载清理
+
+```bash
+# 仅卸载 Worker（保留 /etc/misub-worker）
+sudo bash install.sh uninstall worker
+
+# 仅卸载 Master（保留 /var/lib/misub-master）
+sudo bash install.sh uninstall master
+
+# 彻底清理全部服务、二进制与配置文件
+sudo bash install.sh uninstall all --purge
+```
+
+---
+
+## GitHub Actions 自动发版与源码编译
+
+### 触发自动发版（`.github/workflows/release-agents.yml`）
+
+```bash
+git tag agent-v0.4.0
+git push origin agent-v0.4.0
+```
+
+工作流将使用 `CGO_ENABLED=0`、`ldflags="-s -w"` 交叉编译 `linux-amd64`、`linux-arm64`、`windows-amd64` 二进制并生成 `checksums.txt` 上传至 GitHub Release。
+
+### 本机开发环境源码运行
 
 ```bash
 cd agents
 
-# 1. Start Master Agent
+# 启动 Master Agent
 go run ./cmd/master-agent --listen 127.0.0.1:18080 --token dev-master-token
 
-# 2. Start a Worker Agent (use --dry-run if xray-core is not installed locally)
+# 启动 Worker Agent（--dry-run 仅写配置不拉起核心）
 go run ./cmd/worker-agent \
   --master http://127.0.0.1:18080 \
   --token dev-master-token \
@@ -30,11 +141,4 @@ go run ./cmd/worker-agent \
   --region JP \
   --public-host jp.example.com \
   --dry-run
-```
-
-## Cross-Compile for Linux VPS (No Docker)
-
-```bash
-GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o dist/misub-master-agent ./cmd/master-agent
-GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o dist/misub-worker-agent ./cmd/worker-agent
 ```

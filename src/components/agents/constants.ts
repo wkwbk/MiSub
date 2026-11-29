@@ -1,0 +1,204 @@
+import { formatBytes } from '@misub/core/utils/format-utils.js';
+import type { ClientSpec, ProtocolCapability, ProtocolName, WorkerMetrics } from './types.js';
+
+export const BYTES_PER_GB = 1024 * 1024 * 1024;
+
+export const SS_METHODS = [
+  '2022-blake3-aes-128-gcm',
+  '2022-blake3-aes-256-gcm',
+  'aes-256-gcm',
+  'aes-128-gcm',
+  'chacha20-ietf-poly1305',
+];
+
+export const FINGERPRINTS = ['chrome', 'firefox', 'safari', 'ios', 'android', 'edge', 'random'];
+export const XHTTP_MODES = ['auto', 'packet-up', 'stream-up', 'stream-one'] as const;
+
+export const PROBE_MODE_OPTIONS = [
+  { value: 'latency', label: '仅真实延迟 (URLTest)' },
+  { value: 'geo', label: '延迟 + 落地 IP / 国家' },
+  { value: 'speed', label: '延迟 + 落地 + 下载测速' },
+];
+
+export const OUTBOUND_PROTOCOL_OPTIONS = [
+  { value: 'socks', label: 'SOCKS5 代理出站' },
+  { value: 'wireguard', label: 'WireGuard / WARP' },
+  { value: 'freedom', label: 'Freedom 直连' },
+  { value: 'blackhole', label: 'Blackhole 黑洞' },
+];
+
+export const PROTOCOL_CAPABILITIES: Record<ProtocolName, ProtocolCapability> = {
+  vless: {
+    canTransport: true,
+    canSecurity: true,
+    allowedSecurities: ['none', 'tls', 'reality'],
+    canSniffing: true,
+    usesUUID: true,
+    usesPassword: false,
+    supportsFlow: true,
+    supportsSelfSignedTls: false,
+    defaultPort: 24443,
+    defaultSecurity: 'reality',
+  },
+  vmess: {
+    canTransport: true,
+    canSecurity: true,
+    allowedSecurities: ['none', 'tls'],
+    canSniffing: true,
+    usesUUID: true,
+    usesPassword: false,
+    supportsFlow: false,
+    supportsSelfSignedTls: false,
+    defaultPort: 24445,
+    defaultSecurity: 'none',
+  },
+  trojan: {
+    canTransport: true,
+    canSecurity: true,
+    allowedSecurities: ['none', 'tls', 'reality'],
+    canSniffing: true,
+    usesUUID: false,
+    usesPassword: true,
+    supportsFlow: false,
+    supportsSelfSignedTls: false,
+    defaultPort: 24446,
+    defaultSecurity: 'tls',
+  },
+  shadowsocks: {
+    canTransport: false,
+    canSecurity: false,
+    allowedSecurities: ['none'],
+    canSniffing: true,
+    usesUUID: false,
+    usesPassword: true,
+    supportsFlow: false,
+    supportsSelfSignedTls: false,
+    defaultPort: 24447,
+    defaultSecurity: 'none',
+  },
+  hysteria2: {
+    canTransport: false,
+    canSecurity: true,
+    allowedSecurities: ['tls'],
+    canSniffing: false,
+    usesUUID: false,
+    usesPassword: true,
+    supportsFlow: false,
+    supportsSelfSignedTls: true,
+    defaultPort: 8443,
+    defaultSecurity: 'tls',
+  },
+  tuic: {
+    canTransport: false,
+    canSecurity: true,
+    allowedSecurities: ['tls'],
+    canSniffing: false,
+    usesUUID: true,
+    usesPassword: true,
+    supportsFlow: false,
+    supportsSelfSignedTls: true,
+    defaultPort: 9443,
+    defaultSecurity: 'tls',
+  },
+};
+
+export const INBOUND_PROTOCOL_OPTIONS = [
+  { value: 'vless', label: 'VLESS (Xray)' },
+  { value: 'vmess', label: 'VMess (Xray)' },
+  { value: 'trojan', label: 'Trojan (Xray)' },
+  { value: 'shadowsocks', label: 'Shadowsocks / SS2022 (Xray)' },
+  { value: 'hysteria2', label: 'Hysteria2 (sing-box QUIC)' },
+  { value: 'tuic', label: 'TUIC v5 (sing-box QUIC)' },
+];
+
+export const SS_METHOD_OPTIONS = SS_METHODS.map((m) => ({ value: m, label: m }));
+
+export const HY2_OBFS_OPTIONS = [
+  { value: '', label: '不启用混淆（直连推荐）' },
+  { value: 'salamander', label: 'Salamander 混淆' },
+];
+
+export const TUIC_CC_OPTIONS = [
+  { value: 'bbr', label: 'BBR（推荐）' },
+  { value: 'cubic', label: 'CUBIC' },
+  { value: 'new_reno', label: 'New Reno' },
+];
+
+export const NETWORK_OPTIONS = [
+  { value: 'tcp', label: 'TCP (Raw)' },
+  { value: 'ws', label: 'WebSocket (WS)' },
+  { value: 'grpc', label: 'gRPC' },
+  { value: 'xhttp', label: 'XHTTP' },
+];
+
+export const SECURITY_OPTIONS = [
+  { value: 'none', label: 'None' },
+  { value: 'tls', label: 'TLS' },
+  { value: 'reality', label: 'REALITY' },
+];
+
+export const XHTTP_MODE_OPTIONS = XHTTP_MODES.map((m) => ({ value: m, label: m }));
+export const FINGERPRINT_OPTIONS = FINGERPRINTS.map((fp) => ({ value: fp, label: fp }));
+export const FLOW_OPTIONS = [
+  { value: '', label: '无' },
+  { value: 'xtls-rprx-vision', label: 'xtls-rprx-vision' },
+];
+
+export function toDatetimeLocal(ms: number): string {
+  if (!ms || ms <= 0) return '';
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function fromDatetimeLocal(val: string): number {
+  if (!val || !val.trim()) return 0;
+  const t = new Date(val).getTime();
+  return Number.isFinite(t) && t > 0 ? t : 0;
+}
+
+export function getUsagePercent(c: ClientSpec): number {
+  if (!c.totalGB || c.totalGB <= 0) return 0;
+  const used = (c.up || 0) + (c.down || 0);
+  return Math.min(100, Math.round((used / c.totalGB) * 100));
+}
+
+export function formatRate(bytesPerSec?: number): string {
+  const val = Math.max(0, Number(bytesPerSec) || 0);
+  return `${formatBytes(val, 1)}/s`;
+}
+
+export function getMemPercent(m?: WorkerMetrics): number {
+  if (!m || !m.memTotalBytes || m.memTotalBytes <= 0) return 0;
+  return Math.min(100, Math.round((m.memUsedBytes / m.memTotalBytes) * 100));
+}
+
+export function isQuotaExceeded(c: ClientSpec): boolean {
+  return Boolean(c.totalGB && c.totalGB > 0 && (c.up || 0) + (c.down || 0) >= c.totalGB);
+}
+
+export function getExpiryBadge(ms: number): { label: string; cls: string } {
+  if (!ms || ms <= 0) {
+    return { label: '永不过期', cls: 'bg-hover text-fg-muted border border-line' };
+  }
+  const diffMs = ms - Date.now();
+  if (diffMs <= 0) {
+    return { label: '已过期', cls: 'bg-status-danger-bg text-status-danger border border-status-danger-border' };
+  }
+  const days = Math.ceil(diffMs / (24 * 60 * 60 * 1000));
+  if (days <= 3) {
+    return { label: `剩 ${days} 天`, cls: 'bg-status-warning-bg text-status-warning border border-status-warning-border' };
+  }
+  return { label: `剩 ${days} 天`, cls: 'bg-status-success-bg text-status-success border border-status-success-border' };
+}
+
+export function isClientExpired(c: ClientSpec): boolean {
+  return Boolean(c.expiryTime && c.expiryTime > 0 && c.expiryTime <= Date.now());
+}
+
+export function splitCommaList(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}

@@ -1,0 +1,233 @@
+export interface AgentConfig {
+  enabled: boolean;
+  endpoint: string;
+  hasToken: boolean;
+}
+
+export interface HealthInfo {
+  success: boolean;
+  version?: string;
+  uptimeSeconds?: number;
+  workersTotal?: number;
+  workersOnline?: number;
+  inboundsTotal?: number;
+  probeCore?: string;
+  probeCorePath?: string;
+  error?: string;
+}
+
+export interface WorkerMetrics {
+  cpuPercent: number;
+  memUsedBytes: number;
+  memTotalBytes: number;
+  uptimeSec: number;
+  rxBytesPerSec: number;
+  txBytesPerSec: number;
+}
+
+export interface WorkerCommandResult {
+  id: string;
+  action: string;
+  ok: boolean;
+  message?: string;
+  finishedAt: string;
+}
+
+export interface CertInfo {
+  domain: string;
+  certFile: string;
+  keyFile: string;
+  issuer?: string;
+  notAfter?: string;
+  daysLeft: number;
+  updatedAt?: string;
+}
+
+export interface WorkerInfo {
+  id: string;
+  name: string;
+  region?: string;
+  publicHost: string;
+  os: string;
+  arch: string;
+  version: string;
+  xrayInstalled: boolean;
+  xrayRunning: boolean;
+  xrayVersion?: string;
+  singboxInstalled?: boolean;
+  singboxRunning?: boolean;
+  singboxVersion?: string;
+  dryRun: boolean;
+  configVersion: number;
+  appliedVersion: number;
+  inboundsCount: number;
+  online: boolean;
+  lastSeen: string;
+  lastError?: string;
+  metrics?: WorkerMetrics;
+  lastCommandResult?: WorkerCommandResult;
+  certs?: CertInfo[];
+}
+
+export interface ClientSpec {
+  id?: string;
+  email: string;
+  uuid?: string;
+  password?: string;
+  flow?: string;
+  enable: boolean;
+  expiryTime: number;
+  totalGB: number;
+  up?: number;
+  down?: number;
+  subSync: boolean;
+  shareLink?: string;
+}
+
+export interface StreamSettings {
+  network: 'tcp' | 'ws' | 'grpc' | 'xhttp' | 'udp';
+  security: 'none' | 'tls' | 'reality';
+  wsSettings?: { path: string; host: string };
+  grpcSettings?: { serviceName: string; multiMode: boolean };
+  xhttpSettings?: { path: string; host: string; mode: 'auto' | 'packet-up' | 'stream-up' | 'stream-one' };
+  tlsSettings?: { serverName: string; alpn: string[]; certFile: string; keyFile: string; allowInsecure?: boolean };
+  realitySettings?: {
+    dest: string;
+    serverNames: string[];
+    privateKey: string;
+    publicKey: string;
+    shortIds: string[];
+    fingerprint: string;
+    spiderX: string;
+  };
+}
+
+export interface Hysteria2Settings {
+  upMbps?: number;
+  downMbps?: number;
+  obfsType?: '' | 'salamander';
+  obfsPassword?: string;
+  ignoreClientBandwidth?: boolean;
+}
+
+export interface TuicSettings {
+  congestionControl?: 'bbr' | 'cubic' | 'new_reno';
+  zeroRttHandshake?: boolean;
+}
+
+export type ProtocolName = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'hysteria2' | 'tuic';
+export type InboundModalTab = 'basic' | 'protocol' | 'transport' | 'security' | 'sniffing' | 'advanced';
+
+export interface ProtocolCapability {
+  canTransport: boolean;
+  canSecurity: boolean;
+  allowedSecurities: Array<'none' | 'tls' | 'reality'>;
+  canSniffing: boolean;
+  usesUUID: boolean;
+  usesPassword: boolean;
+  supportsFlow: boolean;
+  supportsSelfSignedTls: boolean;
+  defaultPort: number;
+  defaultSecurity: 'none' | 'tls' | 'reality';
+}
+
+export interface InboundSpec {
+  id: string;
+  workerId: string;
+  tag: string;
+  remark: string;
+  protocol: ProtocolName;
+  listen: string;
+  port: number;
+  enabled: boolean;
+  method?: string;
+  password?: string;
+  totalGB?: number;
+  expiryTime?: number;
+  streamSettings: StreamSettings;
+  sniffing: { enabled: boolean; destOverride: string[] };
+  hysteria2Settings?: Hysteria2Settings;
+  tuicSettings?: TuicSettings;
+  clients: ClientSpec[];
+  up?: number;
+  down?: number;
+  shareLink?: string;
+  relayTargetWorkerId?: string;
+  createdAt: string;
+}
+
+export interface OutboundSpec {
+  id: string;
+  tag: string;
+  remark?: string;
+  protocol: string;
+  isDefault?: boolean;
+  sourceUri?: string;
+  settings?: Record<string, unknown>;
+  createdAt?: string;
+}
+
+export interface RoutingRuleSpec {
+  id: string;
+  remark?: string;
+  enabled: boolean;
+  type: string;
+  inboundTag?: string[];
+  domain?: string[];
+  ip?: string[];
+  protocol?: string[];
+  outboundTag: string;
+}
+
+export interface ProbeResult {
+  id?: string;
+  name?: string;
+  url: string;
+  host?: string;
+  port?: number;
+  ok: boolean;
+  latencyMs: number;
+  mode: string;
+  probeMode?: 'core' | 'tcp-fallback';
+  coreEngine?: string;
+  exitIp?: string;
+  country?: string;
+  asn?: string;
+  org?: string;
+  speedMbps?: number;
+  error?: string;
+}
+
+export interface EditableClient {
+  id?: string;
+  email: string;
+  uuid: string;
+  password: string;
+  flow: string;
+  enable: boolean;
+  expiryLocal: string;
+  totalGBInput: number;
+  subSync: boolean;
+  shareLink?: string;
+}
+
+export interface PendingImportSummary {
+  filename: string;
+  workersCount: number;
+  inboundsCount: number;
+  exportedAt?: string;
+}
+
+export interface ConfigPreviewData {
+  workerName: string;
+  configVersion: number;
+  xrayConfig: string;
+  singboxConfig: string;
+}
+
+export interface WorkerLogsMeta {
+  xrayRunning?: boolean;
+  xrayVersion?: string;
+  lastError?: string;
+  lastCommandResult?: WorkerCommandResult;
+}

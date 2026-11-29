@@ -67,11 +67,18 @@ import {
   handleAgentInboundCreate,
   handleAgentInboundDelete,
   handleAgentInboundsList,
+  handleAgentInboundToggle,
   handleAgentInboundUpdate,
   handleAgentProbe,
   handleAgentRealityKeyPair,
   handleAgentResetTraffic,
+  handleAgentStateExport,
+  handleAgentStateImport,
   handleAgentUUID,
+  handleAgentWorkerCertIssue,
+  handleAgentWorkerCommand,
+  handleAgentWorkerConfigPreview,
+  handleAgentWorkerLogs,
   handleAgentWorkerOutbounds,
   handleAgentWorkerRouting,
   handleAgentWorkers,
@@ -456,6 +463,18 @@ function createApiRouter() {
   apiApp.post('/agent/config', (c) => handleAgentConfigSave(c.req.raw, c.env));
   apiApp.all('/agent/health', (c) => handleAgentHealth(c.req.raw, c.env));
   apiApp.get('/agent/workers', (c) => handleAgentWorkers(c.env));
+  apiApp.post('/agent/workers/:workerId/command', (c) =>
+    handleAgentWorkerCommand(c.req.raw, c.env, c.req.param('workerId')),
+  );
+  apiApp.get('/agent/workers/:workerId/logs', (c) =>
+    handleAgentWorkerLogs(c.env, c.req.param('workerId')),
+  );
+  apiApp.get('/agent/workers/:workerId/config-preview', (c) =>
+    handleAgentWorkerConfigPreview(c.env, c.req.param('workerId')),
+  );
+  apiApp.post('/agent/workers/:workerId/certs/issue', (c) =>
+    handleAgentWorkerCertIssue(c.req.raw, c.env, c.req.param('workerId')),
+  );
   apiApp.get('/agent/workers/:workerId/outbounds', (c) =>
     handleAgentWorkerOutbounds(c.req.raw, c.env, c.req.param('workerId')),
   );
@@ -486,6 +505,9 @@ function createApiRouter() {
   );
   apiApp.put('/agent/inbounds/:id', (c) =>
     handleAgentInboundUpdate(c.req.raw, c.env, c.req.param('id'), getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.post('/agent/inbounds/:id/toggle', (c) =>
+    handleAgentInboundToggle(c.req.raw, c.env, c.req.param('id'), getBoundContext(c.req.raw, c.env)),
   );
   apiApp.delete('/agent/inbounds/:id', (c) =>
     handleAgentInboundDelete(c.env, c.req.param('id'), getBoundContext(c.req.raw, c.env)),
@@ -526,6 +548,8 @@ function createApiRouter() {
   apiApp.post('/agent/xray/reality-keypair', (c) => handleAgentRealityKeyPair(c.env));
   apiApp.get('/agent/xray/uuid', (c) => handleAgentUUID(c.env));
   apiApp.post('/agent/probe', (c) => handleAgentProbe(c.req.raw, c.env));
+  apiApp.get('/agent/state/export', (c) => handleAgentStateExport(c.env));
+  apiApp.post('/agent/state/import', (c) => handleAgentStateImport(c.req.raw, c.env));
 
   apiApp.get('/logs', async (c) => {
     const { LogService } = await import('../services/log-service.js');

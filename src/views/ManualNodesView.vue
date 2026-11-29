@@ -16,8 +16,6 @@ import ManualNodeEditModal from '@/components/modals/ManualNodeEditModal.vue';
 import ManualNodeDedupModal from '@/components/modals/ManualNodeDedupModal.vue';
 import ImportModal from '@/components/modals/ImportModal.vue';
 import BatchTagModal from '@/components/modals/BatchTagModal.vue';
-import Select from '@/components/ui/Select.vue';
-import Switch from '@/components/ui/Switch.vue';
 import { useI18n } from '@/i18n/index.js';
 import { scheduleIdlePrefetch } from '@/utils/prefetch.js';
 
@@ -212,12 +210,6 @@ interface AgentProbeResultItem {
   error?: string;
 }
 
-const AGENT_PROBE_MODE_OPTIONS = [
-  { value: 'latency', label: '仅真实延迟' },
-  { value: 'geo', label: '延迟 + 落地国家/IP' },
-  { value: 'speed', label: '延迟 + 落地 + 下载测速' },
-];
-
 const agentProbeMode = ref<'latency' | 'geo' | 'speed'>('geo');
 const writeBackProbeNotes = ref(true);
 const isAgentProbing = ref(false);
@@ -290,63 +282,14 @@ async function runAgentProbeForManualNodes() {
 
 <template>
   <div class="w-full">
-    <!-- Master Agent Real Probe Bar -->
-    <div
-      v-if="manualNodes.length > 0"
-      class="mb-4 min-w-0 rounded-md border border-line bg-surface px-4 py-3 shadow-none space-y-2.5 text-xs"
-    >
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <span class="font-semibold text-fg">Master Agent 真连接测速</span>
-          <span v-if="agentProbeCore" class="px-2 py-0.5 rounded-md border border-line bg-transparent font-mono text-[11px] text-fg-muted">
-            {{ agentProbeCore }}
-          </span>
-        </div>
-        <div class="flex flex-wrap items-center gap-3">
-          <div class="w-44">
-            <Select v-model="agentProbeMode" :options="AGENT_PROBE_MODE_OPTIONS" size="sm" aria-label="测速模式" />
-          </div>
-          <Switch v-model="writeBackProbeNotes" label="写回节点备注" />
-          <button
-            type="button"
-            class="inline-flex h-8 px-3 items-center justify-center gap-1.5 rounded-md border border-line-strong bg-active text-xs font-semibold text-fg transition-colors hover:bg-hover disabled:opacity-50 shadow-none"
-            :disabled="isAgentProbing"
-            @click="runAgentProbeForManualNodes"
-          >
-            {{ isAgentProbing ? '测速中...' : '真连接测速' }}
-          </button>
-          <button
-            v-if="agentProbeResults.length > 0"
-            type="button"
-            class="h-8 px-2.5 rounded-md border border-line bg-transparent text-fg-muted hover:text-fg hover:bg-hover hover:border-line-strong transition-colors"
-            @click="agentProbeResults = []"
-          >
-            收起结果
-          </button>
-        </div>
-      </div>
-
-      <div v-if="agentProbeResults.length > 0" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
-        <div
-          v-for="(item, idx) in agentProbeResults"
-          :key="item.id || idx"
-          class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-line bg-bg"
-        >
-          <span class="truncate text-fg">{{ item.name || item.url }}</span>
-          <span class="shrink-0 flex items-center gap-1.5 font-mono">
-            <span v-if="item.country" class="px-1 rounded bg-hover text-fg-muted">{{ item.country }}</span>
-            <span v-if="item.speedMbps" class="text-sky-600 dark:text-sky-400">{{ item.speedMbps }}M</span>
-            <span :class="item.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'">
-              {{ item.ok ? `${item.latencyMs}ms` : 'FAIL' }}
-            </span>
-          </span>
-        </div>
-      </div>
-    </div>
     <ManualNodePanel
       :active-tag-filters="activeTagFilters"
+      :agent-probe-core="agentProbeCore"
+      :agent-probe-mode="agentProbeMode"
+      :agent-probe-results="agentProbeResults"
       :attr-filters="attrFilters"
       :current-page="manualNodesCurrentPage"
+      :is-agent-probing="isAgentProbing"
       :is-inspecting-nodes="isInspectingNodes"
       :is-pinging-all="isPingingAll"
       :is-sorting="isSortingNodes"
@@ -360,6 +303,7 @@ async function runAgentProbeForManualNodes() {
       :search-term="searchTerm"
       :tags="manualNodeTags"
       :total-pages="manualNodesTotalPages"
+      :write-back-probe-notes="writeBackProbeNotes"
       @add="handleAddNode"
       @deduplicate="handleDeduplicateNodes"
       @delete="handleDeleteNodeWithCleanup"
@@ -387,6 +331,10 @@ async function runAgentProbeForManualNodes() {
       @manage-tags="handleOpenTagManagement"
       @ping-all="pingAllNodes"
       @sort-by-latency="handleSortByLatency"
+      @update:agent-probe-mode="(val) => (agentProbeMode = val)"
+      @update:write-back-probe-notes="(val) => (writeBackProbeNotes = val)"
+      @run-agent-probe="runAgentProbeForManualNodes"
+      @clear-agent-probe-results="agentProbeResults = []"
     />
 
     <ManualNodeEditModal

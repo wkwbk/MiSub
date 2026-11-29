@@ -1,0 +1,317 @@
+<script setup lang="ts">
+import { reactive, ref } from 'vue';
+import { request } from '@/lib/http.js';
+import Select from '@/components/ui/Select.vue';
+import Switch from '@/components/ui/Switch.vue';
+import { OUTBOUND_PROTOCOL_OPTIONS, splitCommaList } from './constants.js';
+import type { OutboundSpec, WorkerInfo } from './types.js';
+
+const props = defineProps<{
+  worker: WorkerInfo | null;
+  outbounds: OutboundSpec[];
+}>();
+
+const emit = defineEmits<{
+  'update:outbounds': [outbounds: OutboundSpec[]];
+  flash: [message: string, isError?: boolean];
+}>();
+
+const importOutboundUri = ref('');
+const importOutboundTag = ref('');
+const importOutboundRemark = ref('');
+const importOutboundDefault = ref(false);
+const savingOutbound = ref(false);
+const showManualOutboundForm = ref(false);
+
+const manualOutbound = reactive({
+  protocol: 'socks' as 'socks' | 'wireguard' | 'freedom' | 'blackhole',
+  tag: '',
+  remark: '',
+  isDefault: false,
+  socksHost: '',
+  socksPort: 1080,
+  socksUser: '',
+  socksPass: '',
+  wgSecretKey: '',
+  wgLocalAddress: '172.16.0.2/32',
+  wgPeerPublicKey: 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=',
+  wgEndpoint: 'engage.cloudflareclient.com:2408',
+  wgReserved: '',
+});
+
+async function importChainOutbound() {
+  const wk = props.worker;
+  if (!wk) return;
+  if (!importOutboundUri.value.trim()) {
+    emit('flash', '请粘贴节点分享链接（vless:// / vmess:// / trojan:// / socks5://）', true);
+    return;
+  }
+  savingOutbound.value = true;
+  try {
+    const res = await request<{ success: boolean; outbounds?: OutboundSpec[]; error?: string }>(
+      `/api/agent/workers/${encodeURIComponent(wk.id)}/outbounds`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          sourceUri: importOutboundUri.value.trim(),
+          tag: importOutboundTag.value.trim(),
+          remark: importOutboundRemark.value.trim(),
+          isDefault: importOutboundDefault.value,
+        }),
+      },
+    );
+    if (res.success) {
+      if (Array.isArray(res.outbounds)) emit('update:outbounds', res.outbounds);
+      importOutboundUri.value = '';
+      importOutboundTag.value = '';
+      importOutboundRemark.value = '';
+      importOutboundDefault.value = false;
+      emit('flash', '已导入链式落地出站并推送新配置版本');
+    } else {
+      emit('flash', res.error || '导入出站失败', true);
+    }
+  } catch (err) {
+    emit('flash', err instanceof Error ? err.message : String(err), true);
+  } finally {
+    savingOutbound.value = false;
+  }
+}
+
+async function addManualOutbound() {
+  const wk = props.worker;
+  if (!wk) return;
+  savingOutbound.value = true;
+  try {
+    const body: Record<string, unknown> = {
+      protocol: manualOutbound.protocol,
+      tag: manualOutbound.tag.trim(),
+      remark: manualOutbound.remark.trim(),
+      isDefault: manualOutbound.isDefault,
+    };
+    if (manualOutbound.protocol === 'socks') {
+      body.settings = {
+        servers: [
+          {
+            address: manualOutbound.socksHost.trim(),
+            port: Number(manualOutbound.socksPort) || 1080,
+            ...(manualOutbound.socksUser.trim()
+              ? { users: [{ user: manualOutbound.socksUser.trim(), pass: manualOutbound.socksPass }] }
+              : {}),
+          },
+        ],
+      };
+    } else if (manualOutbound.protocol === 'wireguard') {
+      body.secretKey = manualOutbound.wgSecretKey.trim();
+      body.localAddress = manualOutbound.wgLocalAddress.trim();
+      body.peerPublicKey = manualOutbound.wgPeerPublicKey.trim();
+      body.endpoint = manualOutbound.wgEndpoint.trim();
+      const resNums = splitCommaList(manualOutbound.wgReserved)
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n));
+      if (resNums.length === 3) {
+        body.reserved = resNums;
+      }
+    }
+    const res = await request<{ success: boolean; outbounds?: OutboundSpec[]; error?: string }>(
+      `/api/agent/workers/${encodeURIComponent(wk.id)}/outbounds`,
+      { method: 'POST', body: JSON.stringify(body) },
+    );
+    if (res.success) {
+      if (Array.isArray(res.outbounds)) emit('update:outbounds', res.outbounds);
+      showManualOutboundForm.value = false;
+      manualOutbound.tag = '';
+      manualOutbound.remark = '';
+      emit('flash', '已添加出站并递增节点配置版本');
+    } else {
+      emit('flash', res.error || '添加出站失败', true);
+    }
+  } catch (err) {
+    emit('flash', err instanceof Error ? err.message : String(err), true);
+  } finally {
+    savingOutbound.value = false;
+  }
+}
+
+async function setDefaultOutbound(ob: OutboundSpec) {
+  const wk = props.worker;
+  if (!wk) return;
+  try {
+    const res = await request<{ success: boolean; outbounds?: OutboundSpec[] }>(
+      `/api/agent/workers/${encodeURIComponent(wk.id)}/outbounds/${encodeURIComponent(ob.id)}`,
+      { method: 'PUT', body: JSON.stringify({ isDefault: true }) },
+    );
+    if (res.success && Array.isArray(res.outbounds)) {
+      emit('update:outbounds', res.outbounds);
+      emit('flash', `已将出站「${ob.tag}」设为默认出口`);
+    }
+  } catch (err) {
+    emit('flash', err instanceof Error ? err.message : String(err), true);
+  }
+}
+
+async function deleteOutbound(ob: OutboundSpec) {
+  const wk = props.worker;
+  if (!wk) return;
+  try {
+    const res = await request<{ success: boolean; outbounds?: OutboundSpec[] }>(
+      `/api/agent/workers/${encodeURIComponent(wk.id)}/outbounds/${encodeURIComponent(ob.id)}`,
+      { method: 'DELETE' },
+    );
+    if (res.success && Array.isArray(res.outbounds)) {
+      emit('update:outbounds', res.outbounds);
+      emit('flash', `已移除出站「${ob.tag}」`);
+    }
+  } catch (err) {
+    emit('flash', err instanceof Error ? err.message : String(err), true);
+  }
+}
+</script>
+
+<template>
+  <div class="space-y-4 text-xs">
+    <div v-if="!worker" class="text-fg-muted py-4">请先选择或接入一台主机。</div>
+    <template v-else>
+      <!-- One-click URI Import -->
+      <div class="rounded-md border border-line bg-elevated-card p-3.5 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <span class="font-semibold text-fg">一键导入落地节点为链式 Outbound（中转 → 落地）</span>
+          <button
+            type="button"
+            class="px-2.5 py-1 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+            @click="showManualOutboundForm = !showManualOutboundForm"
+          >
+            {{ showManualOutboundForm ? '收起手动/WARP表单' : '+ 手动添加 / WARP' }}
+          </button>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+          <input
+            v-model="importOutboundUri"
+            type="text"
+            placeholder="粘贴 vless:// / vmess:// / trojan:// / socks5:// 落地节点链接"
+            class="md:col-span-6 h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none"
+          />
+          <input
+            v-model="importOutboundTag"
+            type="text"
+            placeholder="Outbound Tag（如 us-exit）"
+            class="md:col-span-2 h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+          />
+          <input
+            v-model="importOutboundRemark"
+            type="text"
+            placeholder="备注（可选）"
+            class="md:col-span-2 h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+          />
+          <button
+            type="button"
+            class="md:col-span-2 h-8 px-3 rounded-md border border-line-strong bg-active text-fg font-semibold hover:bg-hover transition-colors disabled:opacity-50"
+            :disabled="savingOutbound"
+            @click="importChainOutbound"
+          >
+            {{ savingOutbound ? '导入中...' : '导入出站' }}
+          </button>
+        </div>
+        <div class="pt-0.5">
+          <Switch v-model="importOutboundDefault" label="设为该节点的默认出口（全局中转落地）" />
+        </div>
+      </div>
+
+      <!-- Manual / WARP Outbound Form -->
+      <div v-if="showManualOutboundForm" class="rounded-md border border-line bg-elevated-card p-3.5 space-y-3">
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-center">
+          <Select v-model="manualOutbound.protocol" :options="OUTBOUND_PROTOCOL_OPTIONS" size="sm" />
+          <input
+            v-model="manualOutbound.tag"
+            type="text"
+            placeholder="Tag（如 warp-out）"
+            class="h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+          />
+          <input
+            v-model="manualOutbound.remark"
+            type="text"
+            placeholder="备注名称"
+            class="h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+          />
+          <div class="px-1">
+            <Switch v-model="manualOutbound.isDefault" label="设为默认出站" />
+          </div>
+        </div>
+
+        <div v-if="manualOutbound.protocol === 'socks'" class="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+          <input v-model="manualOutbound.socksHost" type="text" placeholder="SOCKS 服务器 IP/域名" class="h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+          <input v-model.number="manualOutbound.socksPort" type="number" placeholder="端口" class="h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+          <input v-model="manualOutbound.socksUser" type="text" placeholder="用户名（可选）" class="h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+          <input v-model="manualOutbound.socksPass" type="password" placeholder="密码（可选）" class="h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+        </div>
+
+        <div v-if="manualOutbound.protocol === 'wireguard'" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <input v-model="manualOutbound.wgSecretKey" type="text" placeholder="WireGuard PrivateKey (secretKey)" class="h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none" />
+          <input v-model="manualOutbound.wgPeerPublicKey" type="text" placeholder="Peer PublicKey" class="h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none" />
+          <input v-model="manualOutbound.wgLocalAddress" type="text" placeholder="本地地址，如 172.16.0.2/32" class="h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none" />
+          <input v-model="manualOutbound.wgEndpoint" type="text" placeholder="Endpoint，如 engage.cloudflareclient.com:2408" class="h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none" />
+          <input v-model="manualOutbound.wgReserved" type="text" placeholder="WARP Reserved（可选，如 1,2,3）" class="h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none" />
+        </div>
+
+        <div class="flex justify-end">
+          <button
+            type="button"
+            class="px-4 py-1.5 rounded-md border border-line-strong bg-active text-fg font-semibold hover:bg-hover transition-colors disabled:opacity-50"
+            :disabled="savingOutbound"
+            @click="addManualOutbound"
+          >
+            保存出站
+          </button>
+        </div>
+      </div>
+
+      <!-- Outbounds Table -->
+      <div class="overflow-x-auto rounded-md border border-line bg-elevated-card">
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="border-b border-line text-fg-muted">
+              <th class="py-2 px-3">Tag</th>
+              <th class="py-2 px-3">协议</th>
+              <th class="py-2 px-3">备注</th>
+              <th class="py-2 px-3">状态</th>
+              <th class="py-2 px-3 text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="ob in outbounds" :key="ob.id || ob.tag" class="border-b border-line/50 last:border-0">
+              <td class="py-2 px-3 font-mono font-semibold text-fg">{{ ob.tag }}</td>
+              <td class="py-2 px-3 uppercase font-mono text-fg">{{ ob.protocol }}</td>
+              <td class="py-2 px-3 text-fg-muted">{{ ob.remark || '-' }}</td>
+              <td class="py-2 px-3">
+                <span
+                  v-if="ob.isDefault"
+                  class="px-2 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[11px]"
+                >
+                  默认出口
+                </span>
+                <span v-else class="text-fg-muted">备用</span>
+              </td>
+              <td class="py-2 px-3 text-right whitespace-nowrap space-x-2">
+                <button
+                  v-if="!ob.isDefault"
+                  type="button"
+                  class="px-2 py-1 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+                  @click="setDefaultOutbound(ob)"
+                >
+                  设为默认
+                </button>
+                <button
+                  v-if="ob.tag !== 'direct' && ob.tag !== 'blocked'"
+                  type="button"
+                  class="px-2 py-1 rounded-md border border-line text-red-500 dark:text-red-400 hover:border-red-500/40 hover:bg-red-500/10 transition-colors"
+                  @click="deleteOutbound(ob)"
+                >
+                  删除
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
+  </div>
+</template>

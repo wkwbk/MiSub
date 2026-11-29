@@ -2,7 +2,7 @@
 import { computed, nextTick, ref } from 'vue';
 import type { ManualNodeItem } from '@misub/core/types.js';
 import BulkOperations from '@/components/nodes/ManualNodePanel/BulkOperations.vue';
-import NodeActions from '@/components/nodes/ManualNodePanel/NodeActions.vue';
+import NodeActions, { type AgentProbeResultSummary } from '@/components/nodes/ManualNodePanel/NodeActions.vue';
 import NodeTable from '@/components/nodes/ManualNodePanel/NodeTable.vue';
 import NodeDetailModal from '@/components/modals/NodeDetailModal.vue';
 import ManualNodeExportModal from '@/components/modals/ManualNodeExportModal.vue';
@@ -39,6 +39,11 @@ const props = withDefaults(
     pingMode?: string;
     attrFilters?: NodeAttrFilters;
     compactGrid?: boolean;
+    agentProbeMode?: 'latency' | 'geo' | 'speed';
+    writeBackProbeNotes?: boolean;
+    isAgentProbing?: boolean;
+    agentProbeCore?: string;
+    agentProbeResults?: AgentProbeResultSummary[];
   }>(),
   {
     manualNodes: () => [],
@@ -58,6 +63,11 @@ const props = withDefaults(
     pingMode: 'local',
     attrFilters: () => ({ protocol: '', country: '', network: '' }),
     compactGrid: false,
+    agentProbeMode: 'geo',
+    writeBackProbeNotes: true,
+    isAgentProbing: false,
+    agentProbeCore: '',
+    agentProbeResults: () => [],
   },
 );
 
@@ -89,6 +99,10 @@ const emit = defineEmits<{
   'update:pingMode': [mode: string];
   'sort-by-latency': [];
   'manage-tags': [];
+  'update:agentProbeMode': [mode: 'latency' | 'geo' | 'speed'];
+  'update:writeBackProbeNotes': [val: boolean];
+  'run-agent-probe': [];
+  'clear-agent-probe-results': [];
 }>();
 
 const isSelectionMode = ref(false);
@@ -244,6 +258,11 @@ const handleBatchRenameConfirm = (updates: NodeRenameUpdate[]) => {
       :manual-nodes-count="manualNodes.length"
       :ping-mode="pingMode"
       :search-term="localSearchTerm"
+      :agent-probe-mode="agentProbeMode"
+      :write-back-probe-notes="writeBackProbeNotes"
+      :is-agent-probing="isAgentProbing"
+      :agent-probe-core="agentProbeCore"
+      :agent-probe-results="agentProbeResults"
       @add="handleAdd"
       @clear-attr-filters="emit('clear-attr-filters')"
       @deduplicate="handleDeduplicate"
@@ -264,6 +283,10 @@ const handleBatchRenameConfirm = (updates: NodeRenameUpdate[]) => {
       @update:ping-mode="emit('update:pingMode', $event)"
       @sort-by-latency="emit('sort-by-latency')"
       @manage-tags="emit('manage-tags')"
+      @update:agent-probe-mode="emit('update:agentProbeMode', $event)"
+      @update:write-back-probe-notes="emit('update:writeBackProbeNotes', $event)"
+      @run-agent-probe="emit('run-agent-probe')"
+      @clear-agent-probe-results="emit('clear-agent-probe-results')"
     />
 
     <BulkOperations

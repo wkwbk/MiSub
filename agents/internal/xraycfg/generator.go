@@ -327,6 +327,9 @@ func RenderXrayConfigAt(
 			listen = "0.0.0.0"
 		}
 		proto := strings.ToLower(strings.TrimSpace(ib.Protocol))
+		if proto == "hysteria2" || proto == "tuic" {
+			continue
+		}
 		settings := buildInboundSettings(proto, ib, active)
 		if settings == nil {
 			continue

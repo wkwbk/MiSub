@@ -1,165 +1,26 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/misub/agents/internal/certmgr"
 	"github.com/misub/agents/internal/protocol"
 	"github.com/misub/agents/internal/stats"
+	"github.com/misub/agents/internal/sysmon"
 )
 
-const workerVersion = "0.2.0-mvp"
-
-type XraySupervisor struct {
-	mu         sync.Mutex
-	xrayBin    string
-	configPath string
-	dryRun     bool
-	cmd        *exec.Cmd
-	running    bool
-	lastError  string
-}
-
-func (s *XraySupervisor) Installed() (bool, string) {
-	if s.xrayBin == "" {
-		return false, ""
-	}
-	path, err := exec.LookPath(s.xrayBin)
-	if err != nil {
-		return false, ""
-	}
-	out, err := exec.Command(path, "version").Output()
-	if err != nil {
-		return true, "unknown"
-	}
-	firstLine := strings.TrimSpace(strings.Split(string(out), "\n")[0])
-	return true, firstLine
-}
-
-func (s *XraySupervisor) ApplyConfig(configJSON string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if err := os.MkdirAll(filepath.Dir(s.configPath), 0o755); err != nil {
-		s.lastError = err.Error()
-		return err
-	}
-	tmp := s.configPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(configJSON), 0o600); err != nil {
-		s.lastError = err.Error()
-		return err
-	}
-	if err := os.Rename(tmp, s.configPath); err != nil {
-		s.lastError = err.Error()
-		return err
-	}
-	log.Printf("[worker] wrote Xray config to %s (%d bytes)", s.configPath, len(configJSON))
-
-	if s.dryRun {
-		s.lastError = ""
-		s.running = false
-		return nil
-	}
-
-	binPath, err := exec.LookPath(s.xrayBin)
-	if err != nil {
-		s.lastError = fmt.Sprintf("xray binary %q not found; config saved only", s.xrayBin)
-		s.running = false
-		return nil
-	}
-
-	// Stop existing child process if running
-	if s.cmd != nil && s.cmd.Process != nil {
-		_ = s.cmd.Process.Kill()
-		_, _ = s.cmd.Process.Wait()
-		s.cmd = nil
-		s.running = false
-	}
-
-	cmd := exec.Command(binPath, "run", "-c", s.configPath)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		s.lastError = err.Error()
-		return err
-	}
-	s.cmd = cmd
-	s.running = true
-	s.lastError = ""
-	log.Printf("[worker] started xray-core (pid=%d)", cmd.Process.Pid)
-
-	go func(c *exec.Cmd) {
-		err := c.Wait()
-		s.mu.Lock()
-		if s.cmd == c {
-			s.running = false
-			if err != nil {
-				s.lastError = fmt.Sprintf("xray exited: %v", err)
-			}
-		}
-		s.mu.Unlock()
-	}(cmd)
-
-	return nil
-}
-
-func (s *XraySupervisor) Stop() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cmd != nil && s.cmd.Process != nil {
-		_ = s.cmd.Process.Kill()
-		_, _ = s.cmd.Process.Wait()
-		s.cmd = nil
-		s.running = false
-	}
-}
-
-func (s *XraySupervisor) Status() (running bool, lastError string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.running, s.lastError
-}
-
-func postJSON(ctx context.Context, client *http.Client, endpoint, token string, body any, out any) error {
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, endpoint)
-	}
-	if out != nil {
-		return json.NewDecoder(resp.Body).Decode(out)
-	}
-	return nil
-}
+const workerVersion = "0.3.0-mvp"
 
 func envOrDefault(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -178,39 +39,60 @@ func main() {
 	publicHost := flag.String("public-host", envOrDefault("MISUB_PUBLIC_HOST", "127.0.0.1"), "Public IP or domain used in generated share links")
 	configPath := flag.String("config-path", envOrDefault("MISUB_XRAY_CONFIG", "./data/worker/xray-config.json"), "Path to write rendered Xray config.json")
 	xrayBin := flag.String("xray-bin", envOrDefault("MISUB_XRAY_BIN", "xray"), "Path or name of xray-core binary")
+	singboxConfigPath := flag.String("singbox-config-path", envOrDefault("MISUB_SINGBOX_CONFIG", "./data/worker/singbox-config.json"), "Path to write rendered sing-box config.json")
+	singboxBin := flag.String("singbox-bin", envOrDefault("MISUB_SINGBOX_BIN", "sing-box"), "Path or name of sing-box binary (started on demand for HY2/TUIC)")
 	xrayAPI := flag.String("xray-api", envOrDefault("MISUB_XRAY_API", "127.0.0.1:10085"), "Local Xray API address for statsquery")
 	dryRun := flag.Bool("dry-run", envOrDefault("MISUB_WORKER_DRY_RUN", "") == "true", "Write config.json without starting xray-core")
+	githubProxy := flag.String("github-proxy", envOrDefault("MISUB_GITHUB_PROXY", ""), "Optional GitHub proxy URL prefix for Xray auto-upgrade")
+	certsDir := flag.String("certs-dir", envOrDefault("MISUB_CERTS_DIR", "./certs"), "Directory to store ACME TLS certificates")
+	acmeHTTPAddr := flag.String("acme-http-addr", envOrDefault("MISUB_ACME_HTTP_ADDR", ":80"), "Listen address for standalone ACME HTTP-01 challenges")
 	intervalSec := flag.Int("interval", 5, "Heartbeat interval in seconds")
 	statsIntervalSec := flag.Int("stats-interval", 15, "Traffic stats collection interval in seconds")
 	flag.Parse()
 
 	base := strings.TrimRight(strings.TrimSpace(*masterURL), "/")
+	ringLog := sysmon.NewRingLog(sysmon.DefaultRingCapacity)
+	certMgr := certmgr.NewManager(*certsDir, *acmeHTTPAddr)
 	supervisor := &XraySupervisor{
 		xrayBin:    *xrayBin,
 		configPath: *configPath,
 		dryRun:     *dryRun,
+		logs:       ringLog,
 	}
+	sbSupervisor := &SingboxSupervisor{
+		bin:        *singboxBin,
+		configPath: *singboxConfigPath,
+		certsDir:   *certsDir,
+		dryRun:     *dryRun,
+		logs:       ringLog,
+	}
+	sampler := sysmon.NewSampler()
 	deltaBuf := stats.NewDeltaBuffer()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	defer supervisor.Stop()
+	defer sbSupervisor.Stop()
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	installed, xrayVer := supervisor.Installed()
+	sbInstalled, sbVer := sbSupervisor.Installed()
+	ringLog.AppendLine(fmt.Sprintf("[worker] agent %s starting (os=%s arch=%s xrayInstalled=%v singboxInstalled=%v dryRun=%v)", workerVersion, runtime.GOOS, runtime.GOARCH, installed, sbInstalled, *dryRun))
 
 	register := func() error {
-		return postJSON(ctx, client, base+"/api/v1/worker/register", *token, protocol.WorkerRegisterRequest{
-			ID:            *workerID,
-			Name:          *workerName,
-			Region:        *region,
-			PublicHost:    *publicHost,
-			OS:            runtime.GOOS,
-			Arch:          runtime.GOARCH,
-			Version:       workerVersion,
-			XrayInstalled: installed,
-			XrayVersion:   xrayVer,
-			DryRun:        *dryRun,
+		return protocol.PostJSON(ctx, client, base+"/api/v1/worker/register", *token, protocol.WorkerRegisterRequest{
+			ID:               *workerID,
+			Name:             *workerName,
+			Region:           *region,
+			PublicHost:       *publicHost,
+			OS:               runtime.GOOS,
+			Arch:             runtime.GOARCH,
+			Version:          workerVersion,
+			XrayInstalled:    installed,
+			XrayVersion:      xrayVer,
+			SingboxInstalled: sbInstalled,
+			SingboxVersion:   sbVer,
+			DryRun:           *dryRun,
 		}, nil)
 	}
 
@@ -256,44 +138,188 @@ func main() {
 		}
 	}()
 
+	var cmdMu sync.Mutex
+	var cmdResults []protocol.CommandResult
+	cmdQueue := make(chan protocol.WorkerCommand, 16)
+	wakeHeartbeat := make(chan struct{}, 1)
+
+	recordResult := func(res protocol.CommandResult) {
+		cmdMu.Lock()
+		cmdResults = append(cmdResults, res)
+		cmdMu.Unlock()
+		select {
+		case wakeHeartbeat <- struct{}{}:
+		default:
+		}
+	}
+
+	// Sequential command worker so downloads/cert issuance/restarts never overlap or block heartbeats
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case c := <-cmdQueue:
+				res := protocol.CommandResult{
+					ID:         c.ID,
+					Action:     c.Action,
+					FinishedAt: time.Now().UTC(),
+				}
+				switch c.Action {
+				case "restart_xray":
+					if err := supervisor.Restart(); err != nil {
+						res.OK = false
+						res.Message = err.Error()
+						ringLog.AppendLine("[worker] restart_xray failed: " + err.Error())
+					} else {
+						res.OK = true
+						res.Message = "xray restarted"
+						ringLog.AppendLine("[worker] restart_xray succeeded")
+					}
+				case "upgrade_xray":
+					proxy := strings.TrimSpace(c.ProxyPrefix)
+					if proxy == "" {
+						proxy = *githubProxy
+					}
+					newVer, err := supervisor.UpgradeXray(ctx, proxy)
+					if err != nil {
+						res.OK = false
+						res.Message = err.Error()
+						ringLog.AppendLine("[worker] upgrade_xray failed: " + err.Error())
+					} else {
+						res.OK = true
+						res.Message = "upgraded to " + newVer
+					}
+				case "issue_cert":
+					info, err := certMgr.Issue(ctx, c.Domain, c.Email, ringLog.AppendLine)
+					if err != nil {
+						res.OK = false
+						res.Message = err.Error()
+						ringLog.AppendLine("[worker] issue_cert failed: " + err.Error())
+					} else {
+						if err := supervisor.Restart(); err != nil {
+							ringLog.AppendLine("[certmgr] issued cert; xray reload skipped/deferred: " + err.Error())
+						} else {
+							ringLog.AppendLine("[certmgr] reloaded xray with new cert for " + info.Domain)
+						}
+						if err := sbSupervisor.Restart(); err != nil {
+							ringLog.AppendLine("[certmgr] issued cert; sing-box reload note: " + err.Error())
+						}
+						res.OK = true
+						res.Message = fmt.Sprintf("issued %s (%s)", info.Domain, info.CertFile)
+					}
+				default:
+					res.OK = false
+					res.Message = "unknown command action: " + c.Action
+				}
+				res.FinishedAt = time.Now().UTC()
+				recordResult(res)
+			}
+		}
+	}()
+
+	// Background certificate renewal check (every 12 hours, renews certs with <= 30 days left)
+	go func() {
+		renewTicker := time.NewTicker(12 * time.Hour)
+		defer renewTicker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-renewTicker.C:
+				renewed, errs := certMgr.RenewDueCerts(ctx, 30, ringLog.AppendLine)
+				for _, e := range errs {
+					ringLog.AppendLine("[certmgr] auto-renew error: " + e.Error())
+				}
+				if renewed > 0 {
+					if err := supervisor.Restart(); err != nil {
+						ringLog.AppendLine("[certmgr] renewed certs; xray reload note: " + err.Error())
+					} else {
+						ringLog.AppendLine(fmt.Sprintf("[certmgr] renewed %d cert(s) and reloaded xray", renewed))
+					}
+					_ = sbSupervisor.Restart()
+				}
+			}
+		}
+	}()
+
 	var appliedVersion int64 = 0
 	ticker := time.NewTicker(time.Duration(*intervalSec) * time.Second)
 	defer ticker.Stop()
 
 	sendHeartbeat := func() {
 		running, lastErr := supervisor.Status()
+		installed, xrayVer = supervisor.Installed()
+		sbRunning, sbLastErr := sbSupervisor.Status()
+		sbInstalled, sbVer = sbSupervisor.Installed()
+		if sbLastErr != "" {
+			if lastErr == "" {
+				lastErr = sbLastErr
+			} else {
+				lastErr = lastErr + "; " + sbLastErr
+			}
+		}
+		metrics := sampler.Sample()
 		pendingTraffic := deltaBuf.Take()
+		cmdMu.Lock()
+		pendingResults := cmdResults
+		cmdResults = nil
+		cmdMu.Unlock()
 
 		var resp protocol.WorkerHeartbeatResponse
-		err := postJSON(ctx, client, base+"/api/v1/worker/heartbeat", *token, protocol.WorkerHeartbeatRequest{
-			ID:             *workerID,
-			AppliedVersion: appliedVersion,
-			XrayInstalled:  installed,
-			XrayRunning:    running,
-			XrayVersion:    xrayVer,
-			DryRun:         *dryRun,
-			LastError:      lastErr,
-			Traffic:        pendingTraffic,
+		err := protocol.PostJSON(ctx, client, base+"/api/v1/worker/heartbeat", *token, protocol.WorkerHeartbeatRequest{
+			ID:               *workerID,
+			AppliedVersion:   appliedVersion,
+			XrayInstalled:    installed,
+			XrayRunning:      running,
+			XrayVersion:      xrayVer,
+			SingboxInstalled: sbInstalled,
+			SingboxRunning:   sbRunning,
+			SingboxVersion:   sbVer,
+			DryRun:           *dryRun,
+			LastError:        lastErr,
+			Traffic:          pendingTraffic,
+			Metrics:          metrics,
+			RecentLogs:       ringLog.Lines(),
+			CommandResults:   pendingResults,
+			Certs:            certMgr.ListCerts(),
 		}, &resp)
 		if err != nil {
-			// Preserve unsent traffic deltas for the next successful heartbeat
 			if pendingTraffic != nil {
 				deltaBuf.Add(pendingTraffic)
+			}
+			if len(pendingResults) > 0 {
+				cmdMu.Lock()
+				cmdResults = append(pendingResults, cmdResults...)
+				cmdMu.Unlock()
 			}
 			log.Printf("[worker] heartbeat error: %v", err)
 			return
 		}
-		if resp.NeedsUpdate && resp.XrayConfig != "" {
-			if err := supervisor.ApplyConfig(resp.XrayConfig); err != nil {
-				log.Printf("[worker] apply config v%d failed: %v", resp.ConfigVersion, err)
+		if resp.NeedsUpdate {
+			if resp.XrayConfig != "" {
+				if err := supervisor.ApplyConfig(resp.XrayConfig); err != nil {
+					log.Printf("[worker] apply xray config v%d failed: %v", resp.ConfigVersion, err)
+					return
+				}
+			}
+			if err := sbSupervisor.ApplyConfig(resp.SingboxConfig); err != nil {
+				log.Printf("[worker] apply sing-box config v%d failed: %v", resp.ConfigVersion, err)
 				return
 			}
 			appliedVersion = resp.ConfigVersion
 			log.Printf("[worker] synced config version v%d", appliedVersion)
 		}
+		for _, c := range resp.Commands {
+			select {
+			case cmdQueue <- c:
+				ringLog.AppendLine(fmt.Sprintf("[worker] queued remote command: %s (%s)", c.Action, c.ID))
+			default:
+				ringLog.AppendLine(fmt.Sprintf("[worker] dropped command %s: queue full", c.Action))
+			}
+		}
 	}
 
-	// Immediately pull initial config on startup
 	sendHeartbeat()
 
 	for {
@@ -302,6 +328,8 @@ func main() {
 			log.Printf("[worker] shutting down...")
 			return
 		case <-ticker.C:
+			sendHeartbeat()
+		case <-wakeHeartbeat:
 			sendHeartbeat()
 		}
 	}

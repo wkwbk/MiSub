@@ -23,7 +23,7 @@ export default {
     groups: 'Subscription groups',
     nodes: 'Manual nodes',
     subscriptions: 'My subscriptions',
-    agents: 'Agent Hub',
+    agents: 'Hosts',
     settings: 'Settings',
   },
   nav: {
@@ -31,7 +31,7 @@ export default {
     groups: 'Sources',
     nodes: 'Nodes',
     subscriptions: 'Subscriptions',
-    agents: 'Agents',
+    agents: 'Hosts',
     settings: 'Settings',
     explore: 'Public Page',
     feedback: 'Feedback',

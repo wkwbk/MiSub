@@ -99,6 +99,7 @@ test-new-protocols.js
 test-screenshots/
 .ace-tool/
 agents/data/
+agents/certs/
 agents/dist/
 .agent/
 .shared/

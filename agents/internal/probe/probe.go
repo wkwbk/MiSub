@@ -42,11 +42,6 @@ type coreProbeItem struct {
 	LocalPort int
 }
 
-// Run executes concurrent TCP/HTTP probes (legacy entrypoint kept for compatibility).
-func Run(ctx context.Context, targets []protocol.ProbeTarget, timeout time.Duration) []protocol.ProbeResult {
-	return RunWithOptions(ctx, targets, Options{Timeout: timeout, Mode: "latency"})
-}
-
 // RunWithOptions executes real multi-protocol probing via local sing-box/mihomo when available,
 // gracefully falling back to TCP/HTTP reachability probing with `probeMode: "tcp-fallback"`.
 func RunWithOptions(ctx context.Context, targets []protocol.ProbeTarget, opts Options) []protocol.ProbeResult {
