@@ -70,4 +70,22 @@ describe('manual nodes labels', () => {
     expect(wrapper.find('[data-testid="manual-node-tag-tabs"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="manage-manual-node-tags"]').exists()).toBe(false);
   });
+
+  it('renders segmented ping mode selector and groups menu actions cleanly', async () => {
+    const wrapper = mountNodeActions({
+      manualNodeTags: ['香港'],
+      pingMode: 'tcping',
+    });
+
+    const localBtn = wrapper.get('[data-testid="ping-mode-local-btn"]');
+    const tcpingBtn = wrapper.get('[data-testid="ping-mode-tcping-btn"]');
+
+    expect(localBtn.text()).toBe('本地 Ping');
+    expect(tcpingBtn.text()).toBe('CF TCPing');
+    expect(localBtn.attributes('aria-pressed')).toBe('false');
+    expect(tcpingBtn.attributes('aria-pressed')).toBe('true');
+
+    await localBtn.trigger('click');
+    expect(wrapper.emitted('update:pingMode')).toEqual([['local']]);
+  });
 });

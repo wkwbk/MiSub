@@ -928,7 +928,7 @@ const goToPage = (page: number) => {
               :class="
                 pingMode === 'tcping' ? 'bg-active text-fg font-semibold' : 'bg-transparent text-fg-muted hover:text-fg'
               "
-              class="inline-flex h-full items-center px-2.5 whitespace-nowrap transition-colors"
+              class="inline-flex h-full items-center rounded-none px-2.5 whitespace-nowrap transition-colors"
               type="button"
               @click="pingMode = 'tcping'"
             >
@@ -938,7 +938,7 @@ const goToPage = (page: number) => {
               :class="
                 pingMode === 'local' ? 'bg-active text-fg font-semibold' : 'bg-transparent text-fg-muted hover:text-fg'
               "
-              class="inline-flex h-full items-center px-2.5 whitespace-nowrap transition-colors"
+              class="inline-flex h-full items-center rounded-none px-2.5 whitespace-nowrap transition-colors"
               type="button"
               @click="pingMode = 'local'"
             >
