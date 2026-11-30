@@ -15,12 +15,15 @@ import (
 	"time"
 
 	"github.com/misub/agents/internal/certmgr"
+	"github.com/misub/agents/internal/netdiag"
+	"github.com/misub/agents/internal/netutil"
 	"github.com/misub/agents/internal/protocol"
+	"github.com/misub/agents/internal/snimux"
 	"github.com/misub/agents/internal/stats"
 	"github.com/misub/agents/internal/sysmon"
 )
 
-var workerVersion = "0.3.0-beta.5"
+var workerVersion = "0.3.0-beta.6"
 
 func envOrDefault(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -42,37 +45,49 @@ func main() {
 	singboxConfigPath := flag.String("singbox-config-path", envOrDefault("MISUB_SINGBOX_CONFIG", "./data/worker/singbox-config.json"), "Path to write rendered sing-box config.json")
 	singboxBin := flag.String("singbox-bin", envOrDefault("MISUB_SINGBOX_BIN", "sing-box"), "Path or name of sing-box binary (started on demand for HY2/TUIC)")
 	xrayAPI := flag.String("xray-api", envOrDefault("MISUB_XRAY_API", "127.0.0.1:10085"), "Local Xray API address for statsquery")
+	singboxAPI := flag.String("singbox-api", envOrDefault("MISUB_SINGBOX_API", "127.0.0.1:10086"), "Local sing-box Clash API address for connections/traffic stats")
+	repo := flag.String("repo", envOrDefault("MISUB_REPO", "wkwbk/MiSub"), "GitHub owner/repo for agent self-upgrade")
 	dryRun := flag.Bool("dry-run", envOrDefault("MISUB_WORKER_DRY_RUN", "") == "true", "Write config.json without starting xray-core")
 	githubProxy := flag.String("github-proxy", envOrDefault("MISUB_GITHUB_PROXY", ""), "Optional GitHub proxy URL prefix for Xray auto-upgrade")
 	certsDir := flag.String("certs-dir", envOrDefault("MISUB_CERTS_DIR", "./certs"), "Directory to store ACME TLS certificates")
 	acmeHTTPAddr := flag.String("acme-http-addr", envOrDefault("MISUB_ACME_HTTP_ADDR", ":80"), "Listen address for standalone ACME HTTP-01 challenges")
 	intervalSec := flag.Int("interval", 5, "Heartbeat interval in seconds")
-	statsIntervalSec := flag.Int("stats-interval", 15, "Traffic stats collection interval in seconds")
+	statsIntervalSec := flag.Int("stats-interval", 10, "Traffic & online user stats collection interval in seconds")
 	flag.Parse()
 
 	base := strings.TrimRight(strings.TrimSpace(*masterURL), "/")
 	ringLog := sysmon.NewRingLog(sysmon.DefaultRingCapacity)
 	certMgr := certmgr.NewManager(*certsDir, *acmeHTTPAddr)
 	supervisor := &XraySupervisor{
-		xrayBin:    *xrayBin,
-		configPath: *configPath,
-		dryRun:     *dryRun,
-		logs:       ringLog,
+		xrayBin:     *xrayBin,
+		configPath:  *configPath,
+		xrayAPI:     *xrayAPI,
+		masterBase:  base,
+		workerToken: *token,
+		dryRun:      *dryRun,
+		logs:        ringLog,
 	}
 	sbSupervisor := &SingboxSupervisor{
-		bin:        *singboxBin,
-		configPath: *singboxConfigPath,
-		certsDir:   *certsDir,
-		dryRun:     *dryRun,
-		logs:       ringLog,
+		bin:         *singboxBin,
+		configPath:  *singboxConfigPath,
+		certsDir:    *certsDir,
+		masterBase:  base,
+		workerToken: *token,
+		dryRun:      *dryRun,
+		logs:        ringLog,
 	}
 	sampler := sysmon.NewSampler()
 	deltaBuf := stats.NewDeltaBuffer()
+	sbTracker := stats.NewSingboxTracker(*singboxAPI)
+	onlineTracker := stats.NewOnlineTracker(60 * time.Second)
+	muxMgr := snimux.NewManager(ringLog)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	defer supervisor.Stop()
 	defer sbSupervisor.Stop()
+	defer muxMgr.Stop()
+	defer netutil.CleanupPortHopping()
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	installed, xrayVer := supervisor.Installed()
@@ -110,9 +125,14 @@ func main() {
 		break
 	}
 
-	// Background traffic collector: atomically queries & resets Xray StatsService every stats-interval
+	var onlineIPsMu sync.Mutex
+	var latestOnlineIPs map[string][]string
+	var netDiagMu sync.Mutex
+	var latestNetDiag *protocol.NetDiagReport
+
+	// Background traffic & online collector: queries Xray StatsService and sing-box Clash API
 	if *statsIntervalSec < 3 {
-		*statsIntervalSec = 15
+		*statsIntervalSec = 10
 	}
 	go func() {
 		stTicker := time.NewTicker(time.Duration(*statsIntervalSec) * time.Second)
@@ -122,21 +142,51 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-stTicker.C:
+				now := time.Now()
 				running, _ := supervisor.Status()
-				if !running || *dryRun {
-					continue
+				if running && !*dryRun {
+					rep, err := stats.QueryXrayStats(ctx, *xrayBin, *xrayAPI)
+					if err != nil {
+						log.Printf("[worker] statsquery warn: %v", err)
+					} else if !stats.IsEmpty(rep) {
+						deltaBuf.Add(rep)
+						onlineTracker.RecordTrafficUsers(rep, now)
+					}
 				}
-				rep, err := stats.QueryXrayStats(ctx, *xrayBin, *xrayAPI)
-				if err != nil {
-					log.Printf("[worker] statsquery warn: %v", err)
-					continue
-				}
-				if !stats.IsEmpty(rep) {
-					deltaBuf.Add(rep)
+
+				sbRunning, _ := sbSupervisor.Status()
+				if sbRunning && !*dryRun {
+					sbRep, activeUsers, userIPs, err := sbTracker.PollWithIPs(ctx)
+					if err != nil {
+						log.Printf("[worker] sing-box stats warn: %v", err)
+					} else {
+						if !stats.IsEmpty(sbRep) {
+							deltaBuf.Add(sbRep)
+						}
+						onlineTracker.SetLiveCounts(activeUsers, now)
+						onlineIPsMu.Lock()
+						latestOnlineIPs = userIPs
+						onlineIPsMu.Unlock()
+					}
+				} else {
+					onlineTracker.SetLiveCounts(nil, now)
+					onlineIPsMu.Lock()
+					latestOnlineIPs = nil
+					onlineIPsMu.Unlock()
 				}
 			}
 		}
 	}()
+
+	resolveProxy := func(c protocol.WorkerCommand) string {
+		if c.UseMasterProxy {
+			return base + "/api/v1/worker/gh-proxy/"
+		}
+		if p := strings.TrimSpace(c.ProxyPrefix); p != "" {
+			return p
+		}
+		return *githubProxy
+	}
 
 	var cmdMu sync.Mutex
 	var cmdResults []protocol.CommandResult
@@ -177,11 +227,7 @@ func main() {
 						ringLog.AppendLine("[worker] restart_xray succeeded")
 					}
 				case "upgrade_xray":
-					proxy := strings.TrimSpace(c.ProxyPrefix)
-					if proxy == "" {
-						proxy = *githubProxy
-					}
-					newVer, err := supervisor.UpgradeXray(ctx, proxy)
+					newVer, err := supervisor.UpgradeXray(ctx, resolveProxy(c))
 					if err != nil {
 						res.OK = false
 						res.Message = err.Error()
@@ -201,11 +247,7 @@ func main() {
 						ringLog.AppendLine("[worker] restart_singbox succeeded")
 					}
 				case "upgrade_singbox":
-					proxy := strings.TrimSpace(c.ProxyPrefix)
-					if proxy == "" {
-						proxy = *githubProxy
-					}
-					newVer, err := sbSupervisor.UpgradeSingbox(ctx, proxy)
+					newVer, err := sbSupervisor.UpgradeSingbox(ctx, resolveProxy(c))
 					if err != nil {
 						res.OK = false
 						res.Message = err.Error()
@@ -214,6 +256,54 @@ func main() {
 						res.OK = true
 						res.Message = "upgraded sing-box to " + newVer
 					}
+				case "update_geodata":
+					msg, err := supervisor.UpdateGeodata(ctx, resolveProxy(c))
+					if err != nil {
+						res.OK = false
+						res.Message = err.Error()
+						ringLog.AppendLine("[worker] update_geodata failed: " + err.Error())
+					} else {
+						res.OK = true
+						res.Message = msg
+					}
+				case "upgrade_worker":
+					newVer, err := UpgradeWorker(ctx, *repo, resolveProxy(c), base, *token, ringLog)
+					if err != nil {
+						res.OK = false
+						res.Message = err.Error()
+						ringLog.AppendLine("[worker] upgrade_worker failed: " + err.Error())
+					} else {
+						res.OK = true
+						res.Message = fmt.Sprintf("upgraded worker to %s; restarting...", newVer)
+						res.FinishedAt = time.Now().UTC()
+						recordResult(res)
+						if !*dryRun {
+							time.Sleep(1500 * time.Millisecond)
+							muxMgr.Stop()
+							netutil.CleanupPortHopping()
+							supervisor.Stop()
+							sbSupervisor.Stop()
+							os.Exit(0)
+						}
+						continue
+					}
+				case "run_netdiag":
+					ringLog.AppendLine("[netdiag] running 3-carrier latency & return-route diagnostics...")
+					report := netdiag.RunFullDiag(ctx, nil)
+					netDiagMu.Lock()
+					latestNetDiag = report
+					netDiagMu.Unlock()
+					var parts []string
+					for _, item := range report.Results {
+						if item.Error != "" {
+							parts = append(parts, fmt.Sprintf("%s:失败", item.Carrier))
+						} else {
+							parts = append(parts, fmt.Sprintf("%s:%dms(%s)", item.Carrier, item.AvgMs, item.Route))
+						}
+					}
+					res.OK = true
+					res.Message = strings.Join(parts, " | ")
+					ringLog.AppendLine("[netdiag] completed: " + res.Message)
 				case "issue_cert":
 					info, err := certMgr.Issue(ctx, c.Domain, c.Email, ringLog.AppendLine)
 					if err != nil {
@@ -308,6 +398,13 @@ func main() {
 		pendingResults := cmdResults
 		cmdResults = nil
 		cmdMu.Unlock()
+		onlineIPsMu.Lock()
+		userIPsCopy := latestOnlineIPs
+		onlineIPsMu.Unlock()
+		netDiagMu.Lock()
+		pendingDiag := latestNetDiag
+		latestNetDiag = nil
+		netDiagMu.Unlock()
 
 		var resp protocol.WorkerHeartbeatResponse
 		err := protocol.PostJSON(ctx, client, base+"/api/v1/worker/heartbeat", *token, protocol.WorkerHeartbeatRequest{
@@ -322,14 +419,24 @@ func main() {
 			DryRun:           *dryRun,
 			LastError:        lastErr,
 			Traffic:          pendingTraffic,
+			OnlineUsers:      onlineTracker.Snapshot(time.Now()),
+			OnlineUserIPs:    userIPsCopy,
 			Metrics:          metrics,
 			RecentLogs:       ringLog.Lines(),
 			CommandResults:   pendingResults,
 			Certs:            certMgr.ListCerts(),
+			NetDiag:          pendingDiag,
 		}, &resp)
 		if err != nil {
 			if pendingTraffic != nil {
 				deltaBuf.Add(pendingTraffic)
+			}
+			if pendingDiag != nil {
+				netDiagMu.Lock()
+				if latestNetDiag == nil {
+					latestNetDiag = pendingDiag
+				}
+				netDiagMu.Unlock()
 			}
 			if len(pendingResults) > 0 {
 				cmdMu.Lock()
@@ -340,6 +447,9 @@ func main() {
 			return
 		}
 		if resp.NeedsUpdate && resp.ConfigVersion != lastFailedVersion {
+			if !*dryRun {
+				muxMgr.ReleaseRemoved(resp.SniMux)
+			}
 			if resp.XrayConfig != "" {
 				if err := supervisor.ApplyConfig(resp.XrayConfig); err != nil {
 					lastFailedVersion = resp.ConfigVersion
@@ -351,6 +461,14 @@ func main() {
 				lastFailedVersion = resp.ConfigVersion
 				log.Printf("[worker] apply sing-box config v%d failed: %v", resp.ConfigVersion, err)
 				return
+			}
+			if !*dryRun {
+				if err := muxMgr.Apply(resp.SniMux); err != nil {
+					lastFailedVersion = resp.ConfigVersion
+					log.Printf("[worker] apply snimux v%d failed: %v", resp.ConfigVersion, err)
+					return
+				}
+				netutil.SyncPortHopping(resp.PortHopping, ringLog)
 			}
 			lastFailedVersion = 0
 			appliedVersion = resp.ConfigVersion

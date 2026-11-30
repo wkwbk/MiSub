@@ -374,3 +374,35 @@ func TestHTTPUpgradeTransportAndOutboundRoundtrip(t *testing.T) {
 		t.Fatalf("expected outbound network=httpupgrade, got %#v", renderedOb)
 	}
 }
+
+func TestFreedomDomainStrategyAndStatsUserOnline(t *testing.T) {
+	directOb := protocol.OutboundSpec{
+		ID:             "ob-direct",
+		Tag:            "direct",
+		Protocol:       "freedom",
+		IsDefault:      true,
+		DomainStrategy: "prefer_ipv4",
+	}
+	cfgStr, err := RenderXrayConfig(nil, []protocol.OutboundSpec{directOb}, nil)
+	if err != nil {
+		t.Fatalf("RenderXrayConfig failed: %v", err)
+	}
+	if directOb.Settings != nil {
+		t.Fatalf("expected RenderXrayConfig not to mutate OutboundSpec.Settings, got %#v", directOb.Settings)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(cfgStr), &parsed); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	outs := parsed["outbounds"].([]any)
+	first := outs[0].(map[string]any)
+	settings := first["settings"].(map[string]any)
+	if settings["domainStrategy"] != "UseIPv4v6" {
+		t.Fatalf("expected freedom domainStrategy=UseIPv4v6, got %#v", settings["domainStrategy"])
+	}
+	levels := parsed["policy"].(map[string]any)["levels"].(map[string]any)
+	lvl0 := levels["0"].(map[string]any)
+	if lvl0["statsUserOnline"] != true {
+		t.Fatalf("expected statsUserOnline=true in policy level 0, got %#v", lvl0)
+	}
+}

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { ChevronDown, ChevronRight, Layers, Plus, QrCode } from '@lucide/vue';
 import { formatBytes } from '@misub/core/utils/format-utils.js';
 import { request } from '@/lib/http.js';
@@ -25,6 +25,70 @@ const emit = defineEmits<{
 }>();
 
 const togglingInboundId = ref('');
+const selectedIds = ref<string[]>([]);
+const batchBusy = ref(false);
+
+watch(
+  () => props.inbounds,
+  (list) => {
+    const valid = new Set(list.map((ib) => ib.id));
+    selectedIds.value = selectedIds.value.filter((id) => valid.has(id));
+  },
+);
+
+const allSelected = computed(
+  () => props.inbounds.length > 0 && selectedIds.value.length === props.inbounds.length,
+);
+
+function toggleSelectAll() {
+  if (allSelected.value) {
+    selectedIds.value = [];
+  } else {
+    selectedIds.value = props.inbounds.map((ib) => ib.id);
+  }
+}
+
+function toggleSelectId(id: string) {
+  if (selectedIds.value.includes(id)) {
+    selectedIds.value = selectedIds.value.filter((x) => x !== id);
+  } else {
+    selectedIds.value = [...selectedIds.value, id];
+  }
+}
+
+async function runBatchAction(action: 'enable' | 'disable' | 'delete') {
+  if (selectedIds.value.length === 0 || batchBusy.value) return;
+  batchBusy.value = true;
+  try {
+    const res = await request<{
+      success: boolean;
+      updatedInbounds?: InboundSpec[];
+      deletedIds?: string[];
+      errors?: string[];
+      error?: string;
+    }>('/api/agent/inbounds/batch', {
+      method: 'POST',
+      body: JSON.stringify({ action, ids: selectedIds.value }),
+    });
+    if (!res.success) {
+      emit('flash', res.error || '批量操作失败', true);
+      return;
+    }
+    const okCount = action === 'delete' ? (res.deletedIds?.length ?? 0) : (res.updatedInbounds?.length ?? 0);
+    const label = action === 'enable' ? '启用' : action === 'disable' ? '停用' : '删除';
+    if (res.errors && res.errors.length > 0) {
+      emit('flash', `已${label} ${okCount} 条入站；部分跳过：${res.errors.join('；')}`, true);
+    } else {
+      emit('flash', `已批量${label} ${okCount} 条入站，并同步更新 MiSub 节点`);
+    }
+    selectedIds.value = [];
+    emit('refresh');
+  } catch (err) {
+    emit('flash', err instanceof Error ? err.message : String(err), true);
+  } finally {
+    batchBusy.value = false;
+  }
+}
 
 function workerNameById(workerId?: string): string {
   if (!workerId) return '';
@@ -155,6 +219,47 @@ async function copyShareLink(link?: string) {
     </div>
 
     <div v-else class="space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-inset/50 px-3 py-2 text-xs">
+        <label class="inline-flex items-center gap-2 cursor-pointer text-fg-muted select-none">
+          <input
+            type="checkbox"
+            :checked="allSelected"
+            class="h-3.5 w-3.5 rounded border-line bg-inset accent-emerald-500"
+            @change="toggleSelectAll"
+          />
+          <span>
+            全选入站
+            <template v-if="selectedIds.length > 0">（已选 {{ selectedIds.length }} 项）</template>
+          </span>
+        </label>
+        <div v-if="selectedIds.length > 0" class="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            class="inline-flex h-7 px-2.5 items-center justify-center rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+            :disabled="batchBusy"
+            @click="runBatchAction('enable')"
+          >
+            批量启用
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-7 px-2.5 items-center justify-center rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+            :disabled="batchBusy"
+            @click="runBatchAction('disable')"
+          >
+            批量停用
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-7 px-2.5 items-center justify-center rounded-md border border-line bg-transparent text-xs font-medium text-status-danger hover:border-status-danger-border hover:bg-status-danger-bg transition-colors disabled:opacity-50"
+            :disabled="batchBusy"
+            @click="runBatchAction('delete')"
+          >
+            批量删除
+          </button>
+        </div>
+      </div>
+
       <div
         v-for="ib in inbounds"
         :key="ib.id"
@@ -163,6 +268,13 @@ async function copyShareLink(link?: string) {
       >
         <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 text-xs">
           <div class="flex items-center gap-2 flex-wrap">
+            <input
+              type="checkbox"
+              :checked="selectedIds.includes(ib.id)"
+              :aria-label="`选择入站 ${ib.remark}`"
+              class="h-3.5 w-3.5 rounded border-line bg-inset accent-emerald-500 shrink-0"
+              @change="toggleSelectId(ib.id)"
+            />
             <button
               type="button"
               class="inline-flex h-6 w-6 items-center justify-center rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
@@ -194,6 +306,12 @@ async function copyShareLink(link?: string) {
               UDP QUIC · TLS{{ ib.streamSettings?.tlsSettings?.allowInsecure ? ' (自签)' : '' }}
             </span>
             <span
+              v-else-if="ib.protocol === 'anytls'"
+              class="px-2 py-0.5 rounded-md border border-line bg-transparent text-fg-muted uppercase font-mono text-[11px]"
+            >
+              AnyTLS · TCP TLS
+            </span>
+            <span
               v-else-if="ib.protocol !== 'shadowsocks'"
               class="px-2 py-0.5 rounded-md border border-line bg-transparent text-fg-muted uppercase font-mono text-[11px]"
             >
@@ -201,6 +319,20 @@ async function copyShareLink(link?: string) {
             </span>
             <span v-else class="px-2 py-0.5 rounded-md border border-line bg-transparent text-fg-muted font-mono text-[11px]">
               {{ ib.method }}
+            </span>
+            <span
+              v-if="ib.sniMux"
+              class="px-2 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-mono text-[11px]"
+              title="已启用 TCP SNI 多路复用，可共享 443 端口"
+            >
+              SNI 复用
+            </span>
+            <span
+              v-if="ib.protocol === 'hysteria2' && ib.hysteria2Settings?.portHopping"
+              class="px-2 py-0.5 rounded-md border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 font-mono text-[11px]"
+              title="已配置 Hysteria2 UDP 端口跳跃"
+            >
+              跳跃 {{ ib.hysteria2Settings.portHopping }}
             </span>
             <span
               v-if="ib.relayTargetWorkerId"
@@ -217,6 +349,13 @@ async function copyShareLink(link?: string) {
             </span>
             <span class="text-fg-muted">
               · 用户 {{ (ib.clients || []).filter((c) => c.enable && !isClientExpired(c)).length }}/{{ (ib.clients || []).length }}
+            </span>
+            <span
+              v-if="(ib.onlineCount || 0) > 0"
+              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-status-success-border bg-status-success-bg text-status-success font-mono text-[11px]"
+            >
+              <span class="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              在线 {{ ib.onlineCount }}
             </span>
             <span class="px-2 py-0.5 rounded-md border border-line bg-transparent text-fg font-mono text-[11px]">
               ↑ {{ formatBytes(ib.up || 0) }} / ↓ {{ formatBytes(ib.down || 0) }}
@@ -272,7 +411,25 @@ async function copyShareLink(link?: string) {
             </thead>
             <tbody>
               <tr v-for="c in ib.clients || []" :key="c.id || c.email" class="border-b border-line/50 last:border-0 hover:bg-hover/40 transition-colors">
-                <td class="py-2.5 px-3 font-medium text-fg">{{ c.email }}</td>
+                <td class="py-2.5 px-3 font-medium text-fg">
+                  <div class="inline-flex items-center gap-1.5 flex-wrap">
+                    <span>{{ c.email }}</span>
+                    <span
+                      v-if="c.online"
+                      class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-status-success-border bg-status-success-bg text-status-success text-[10px] font-medium"
+                    >
+                      <span class="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                      在线
+                    </span>
+                    <span
+                      v-if="(c.maxOnlineIps || 0) > 0"
+                      class="px-1.5 py-0.5 rounded border border-line bg-hover text-fg-muted font-mono text-[10px]"
+                      :title="`限制同时在线 IP 数 ≤ ${c.maxOnlineIps} 个`"
+                    >
+                      ≤ {{ c.maxOnlineIps }} IP
+                    </span>
+                  </div>
+                </td>
                 <td class="py-2.5 px-3 whitespace-nowrap">
                   <span
                     class="inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium"
@@ -316,6 +473,9 @@ async function copyShareLink(link?: string) {
                       "
                       :style="{ width: `${getUsagePercent(c)}%` }"
                     />
+                  </div>
+                  <div v-if="(c.resetDay || 0) > 0" class="mt-1 text-[10px] text-fg-muted font-mono">
+                    每月 {{ c.resetDay }} 日重置流量
                   </div>
                 </td>
                 <td class="py-2.5 px-3 whitespace-nowrap">

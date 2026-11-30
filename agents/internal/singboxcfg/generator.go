@@ -22,16 +22,49 @@ import (
 	"github.com/misub/agents/internal/xraycfg"
 )
 
-const SelfSignedPrefix = "./certs/selfsigned/"
+const (
+	SelfSignedPrefix    = "./certs/selfsigned/"
+	DefaultClashAPIAddr = "127.0.0.1:10086"
+)
 
 // IsSingboxProtocol reports whether an inbound protocol is handled by sing-box.
 func IsSingboxProtocol(proto string) bool {
 	switch strings.ToLower(strings.TrimSpace(proto)) {
-	case "hysteria2", "tuic":
+	case "hysteria2", "tuic", "anytls":
 		return true
 	default:
 		return false
 	}
+}
+
+// ValidatePortHopping normalizes comma-separated UDP port ranges such as "20000-30000,40000-45000".
+func ValidatePortHopping(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	parts := strings.Split(trimmed, ",")
+	if len(parts) > 8 {
+		return "", fmt.Errorf("端口跳跃最多支持 8 个范围段")
+	}
+	normalized := make([]string, 0, len(parts))
+	for _, part := range parts {
+		item := strings.TrimSpace(part)
+		if item == "" {
+			continue
+		}
+		bounds := strings.Split(item, "-")
+		if len(bounds) != 2 {
+			return "", fmt.Errorf("端口跳跃格式无效 %q（应为 start-end，如 20000-30000）", item)
+		}
+		start, err1 := strconv.Atoi(strings.TrimSpace(bounds[0]))
+		end, err2 := strconv.Atoi(strings.TrimSpace(bounds[1]))
+		if err1 != nil || err2 != nil || start < 1 || end > 65535 || start >= end {
+			return "", fmt.Errorf("端口跳跃范围无效 %q（需满足 1 <= start < end <= 65535）", item)
+		}
+		normalized = append(normalized, fmt.Sprintf("%d-%d", start, end))
+	}
+	return strings.Join(normalized, ","), nil
 }
 
 // InboundActive reports whether an inbound itself is enabled, unexpired, and within quota.
@@ -184,12 +217,32 @@ func ResolveSelfSignedInConfig(configJSON, certsDir string) (string, error) {
 // RenderSingboxConfig builds a sing-box server JSON from active Hysteria2 / TUIC inbounds.
 // Returns "" (empty string) when no active sing-box inbounds exist so Worker can stop sing-box.
 func RenderSingboxConfig(inbounds []protocol.InboundSpec) (string, error) {
-	return RenderSingboxConfigAt(inbounds, time.Now().UnixMilli())
+	return RenderSingboxConfigWithRoutingAt(inbounds, nil, nil, time.Now().UnixMilli())
 }
 
 // RenderSingboxConfigAt builds sing-box server JSON at a specific timestamp for deterministic tests.
 func RenderSingboxConfigAt(inbounds []protocol.InboundSpec, nowMs int64) (string, error) {
+	return RenderSingboxConfigWithRoutingAt(inbounds, nil, nil, nowMs)
+}
+
+// RenderSingboxConfigWithRouting builds sing-box server JSON with full outbounds, routing rules, and Clash API stats.
+func RenderSingboxConfigWithRouting(
+	inbounds []protocol.InboundSpec,
+	outbounds []protocol.OutboundSpec,
+	rules []protocol.RoutingRuleSpec,
+) (string, error) {
+	return RenderSingboxConfigWithRoutingAt(inbounds, outbounds, rules, time.Now().UnixMilli())
+}
+
+// RenderSingboxConfigWithRoutingAt builds sing-box server JSON with outbounds/routing evaluated at nowMs.
+func RenderSingboxConfigWithRoutingAt(
+	inbounds []protocol.InboundSpec,
+	outbounds []protocol.OutboundSpec,
+	rules []protocol.RoutingRuleSpec,
+	nowMs int64,
+) (string, error) {
 	sbInbounds := make([]map[string]any, 0)
+	sbInboundTags := make(map[string]bool)
 	for _, ib := range inbounds {
 		proto := strings.ToLower(strings.TrimSpace(ib.Protocol))
 		if !IsSingboxProtocol(proto) {
@@ -208,7 +261,7 @@ func RenderSingboxConfigAt(inbounds []protocol.InboundSpec, nowMs int64) (string
 			listen = "0.0.0.0"
 		}
 
-		tlsCfg := buildSingboxTLS(ib.StreamSettings.TLSSettings)
+		tlsCfg := buildSingboxTLSForProto(ib.StreamSettings.TLSSettings, proto)
 		switch proto {
 		case "hysteria2":
 			users := make([]map[string]any, 0, len(active))
@@ -244,6 +297,7 @@ func RenderSingboxConfigAt(inbounds []protocol.InboundSpec, nowMs int64) (string
 				}
 			}
 			sbInbounds = append(sbInbounds, entry)
+			sbInboundTags[ib.Tag] = true
 
 		case "tuic":
 			users := make([]map[string]any, 0, len(active))
@@ -272,6 +326,25 @@ func RenderSingboxConfigAt(inbounds []protocol.InboundSpec, nowMs int64) (string
 				"zero_rtt_handshake": zeroRTT,
 				"tls":                tlsCfg,
 			})
+			sbInboundTags[ib.Tag] = true
+
+		case "anytls":
+			users := make([]map[string]any, 0, len(active))
+			for _, c := range active {
+				users = append(users, map[string]any{
+					"name":     c.Email,
+					"password": c.Password,
+				})
+			}
+			sbInbounds = append(sbInbounds, map[string]any{
+				"type":        "anytls",
+				"tag":         ib.Tag,
+				"listen":      listen,
+				"listen_port": ib.Port,
+				"users":       users,
+				"tls":         tlsCfg,
+			})
+			sbInboundTags[ib.Tag] = true
 		}
 	}
 
@@ -279,18 +352,108 @@ func RenderSingboxConfigAt(inbounds []protocol.InboundSpec, nowMs int64) (string
 		return "", nil
 	}
 
+	sbOutbounds := make([]map[string]any, 0, len(outbounds)+1)
+	sbEndpoints := make([]map[string]any, 0)
+	validTargets := make(map[string]bool)
+	blockedTags := map[string]bool{"blocked": true}
+	hasDirect := false
+	needsLocalDNS := false
+	defaultTarget := ""
+	defaultIsBlocked := false
+
+	for _, ob := range outbounds {
+		rendered, isEndpoint, isBlocked := translateSingboxOutbound(ob, &needsLocalDNS)
+		if isBlocked {
+			if ob.Tag != "" {
+				blockedTags[ob.Tag] = true
+				if ob.IsDefault {
+					defaultIsBlocked = true
+				}
+			}
+			continue
+		}
+		if rendered == nil {
+			continue
+		}
+		tag, _ := rendered["tag"].(string)
+		if tag == "direct" {
+			hasDirect = true
+		}
+		validTargets[tag] = true
+		if isEndpoint {
+			sbEndpoints = append(sbEndpoints, rendered)
+		} else {
+			sbOutbounds = append(sbOutbounds, rendered)
+		}
+		if ob.IsDefault {
+			defaultTarget = tag
+			defaultIsBlocked = false
+		}
+	}
+
+	if !hasDirect {
+		sbOutbounds = append([]map[string]any{{
+			"type": "direct",
+			"tag":  "direct",
+		}}, sbOutbounds...)
+		validTargets["direct"] = true
+	}
+
+	finalTag := "direct"
+	if defaultTarget != "" && validTargets[defaultTarget] {
+		finalTag = defaultTarget
+	}
+
+	routeRules := []map[string]any{
+		{"action": "sniff"},
+	}
+	if len(rules) == 0 {
+		routeRules = append(routeRules, map[string]any{
+			"ip_is_private": true,
+			"action":        "reject",
+		})
+	} else {
+		for _, r := range rules {
+			if !r.Enabled {
+				continue
+			}
+			if sbRule, ok := translateSingboxRule(r, sbInboundTags, validTargets, blockedTags); ok {
+				routeRules = append(routeRules, sbRule)
+			}
+		}
+	}
+	if defaultIsBlocked {
+		routeRules = append(routeRules, map[string]any{
+			"action": "reject",
+		})
+	}
+
 	doc := map[string]any{
 		"log": map[string]any{
 			"level":     "info",
 			"timestamp": true,
 		},
-		"inbounds": sbInbounds,
-		"outbounds": []map[string]any{
-			{
-				"type": "direct",
-				"tag":  "direct",
+		"experimental": map[string]any{
+			"clash_api": map[string]any{
+				"external_controller": DefaultClashAPIAddr,
 			},
 		},
+		"inbounds":  sbInbounds,
+		"outbounds": sbOutbounds,
+		"route": map[string]any{
+			"rules": routeRules,
+			"final": finalTag,
+		},
+	}
+	if needsLocalDNS {
+		doc["dns"] = map[string]any{
+			"servers": []map[string]any{
+				{"type": "local", "tag": "local-dns"},
+			},
+		}
+	}
+	if len(sbEndpoints) > 0 {
+		doc["endpoints"] = sbEndpoints
 	}
 
 	b, err := json.MarshalIndent(doc, "", "  ")
@@ -300,9 +463,466 @@ func RenderSingboxConfigAt(inbounds []protocol.InboundSpec, nowMs int64) (string
 	return string(b) + "\n", nil
 }
 
-func buildSingboxTLS(tls *protocol.TLSSettings) map[string]any {
+func translateSingboxOutbound(ob protocol.OutboundSpec, needsLocalDNS *bool) (item map[string]any, isEndpoint bool, isBlocked bool) {
+	tag := strings.TrimSpace(ob.Tag)
+	if tag == "" {
+		return nil, false, false
+	}
+	proto := strings.ToLower(strings.TrimSpace(ob.Protocol))
+	switch proto {
+	case "blackhole":
+		return nil, false, true
+	case "freedom":
+		entry := map[string]any{
+			"type": "direct",
+			"tag":  tag,
+		}
+		if ds, _ := xraycfg.NormalizeOutboundIPStrategy(ob.DomainStrategy); ds != "" {
+			*needsLocalDNS = true
+			entry["domain_resolver"] = map[string]any{
+				"server":   "local-dns",
+				"strategy": ds,
+			}
+		}
+		return entry, false, false
+	case "vless":
+		vnext := firstMapSliceItem(ob.Settings, "vnext")
+		if vnext == nil {
+			return nil, false, false
+		}
+		host := mapString(vnext, "address")
+		port := mapInt(vnext, "port")
+		user := firstMapSliceItem(vnext, "users")
+		uuid := mapString(user, "id")
+		if host == "" || port <= 0 || uuid == "" {
+			return nil, false, false
+		}
+		entry := map[string]any{
+			"type":        "vless",
+			"tag":         tag,
+			"server":      host,
+			"server_port": port,
+			"uuid":        uuid,
+		}
+		if flow := mapString(user, "flow"); flow != "" {
+			entry["flow"] = flow
+		}
+		applySingboxOutboundStream(entry, ob.StreamSettings)
+		return entry, false, false
+	case "vmess":
+		vnext := firstMapSliceItem(ob.Settings, "vnext")
+		if vnext == nil {
+			return nil, false, false
+		}
+		host := mapString(vnext, "address")
+		port := mapInt(vnext, "port")
+		user := firstMapSliceItem(vnext, "users")
+		uuid := mapString(user, "id")
+		if host == "" || port <= 0 || uuid == "" {
+			return nil, false, false
+		}
+		sec := mapString(user, "security")
+		if sec == "" {
+			sec = "auto"
+		}
+		entry := map[string]any{
+			"type":        "vmess",
+			"tag":         tag,
+			"server":      host,
+			"server_port": port,
+			"uuid":        uuid,
+			"security":    sec,
+			"alter_id":    0,
+		}
+		applySingboxOutboundStream(entry, ob.StreamSettings)
+		return entry, false, false
+	case "trojan":
+		srv := firstMapSliceItem(ob.Settings, "servers")
+		if srv == nil {
+			return nil, false, false
+		}
+		host := mapString(srv, "address")
+		port := mapInt(srv, "port")
+		pwd := mapString(srv, "password")
+		if host == "" || port <= 0 || pwd == "" {
+			return nil, false, false
+		}
+		entry := map[string]any{
+			"type":        "trojan",
+			"tag":         tag,
+			"server":      host,
+			"server_port": port,
+			"password":    pwd,
+		}
+		applySingboxOutboundStream(entry, ob.StreamSettings)
+		return entry, false, false
+	case "socks":
+		srv := firstMapSliceItem(ob.Settings, "servers")
+		if srv == nil {
+			return nil, false, false
+		}
+		host := mapString(srv, "address")
+		port := mapInt(srv, "port")
+		if host == "" || port <= 0 {
+			return nil, false, false
+		}
+		entry := map[string]any{
+			"type":        "socks",
+			"tag":         tag,
+			"server":      host,
+			"server_port": port,
+		}
+		if user := firstMapSliceItem(srv, "users"); user != nil {
+			if uname := mapString(user, "user"); uname != "" {
+				entry["username"] = uname
+			}
+			if pwd := mapString(user, "pass"); pwd != "" {
+				entry["password"] = pwd
+			}
+		}
+		return entry, false, false
+	case "wireguard":
+		secretKey := mapString(ob.Settings, "secretKey")
+		addrs := mapStringSlice(ob.Settings, "address")
+		peer := firstMapSliceItem(ob.Settings, "peers")
+		peerPub := mapString(peer, "publicKey")
+		endpoint := mapString(peer, "endpoint")
+		if secretKey == "" || len(addrs) == 0 || peerPub == "" || endpoint == "" {
+			return nil, false, false
+		}
+		peerHost, peerPortStr, err := net.SplitHostPort(endpoint)
+		peerPort, _ := strconv.Atoi(peerPortStr)
+		if err != nil || peerHost == "" || peerPort <= 0 {
+			return nil, false, false
+		}
+		peerObj := map[string]any{
+			"address":     peerHost,
+			"port":        peerPort,
+			"public_key":  peerPub,
+			"allowed_ips": []string{"0.0.0.0/0", "::/0"},
+		}
+		if res := mapIntSlice(ob.Settings, "reserved"); len(res) == 3 {
+			peerObj["reserved"] = res
+		}
+		ep := map[string]any{
+			"type":        "wireguard",
+			"tag":         tag,
+			"address":     addrs,
+			"private_key": secretKey,
+			"peers":       []map[string]any{peerObj},
+		}
+		if mtu := mapInt(ob.Settings, "mtu"); mtu > 0 {
+			ep["mtu"] = mtu
+		}
+		return ep, true, false
+	default:
+		return nil, false, false
+	}
+}
+
+func applySingboxOutboundStream(entry map[string]any, stream *protocol.StreamSettings) {
+	if stream == nil {
+		return
+	}
+	netType := strings.ToLower(strings.TrimSpace(stream.Network))
+	switch netType {
+	case "ws":
+		t := map[string]any{"type": "ws", "path": "/"}
+		if stream.WSSettings != nil {
+			if stream.WSSettings.Path != "" {
+				t["path"] = stream.WSSettings.Path
+			}
+			if stream.WSSettings.Host != "" {
+				t["headers"] = map[string]any{"Host": stream.WSSettings.Host}
+			}
+		}
+		entry["transport"] = t
+	case "grpc":
+		t := map[string]any{"type": "grpc"}
+		if stream.GRPCSettings != nil && stream.GRPCSettings.ServiceName != "" {
+			t["service_name"] = stream.GRPCSettings.ServiceName
+		}
+		entry["transport"] = t
+	case "httpupgrade":
+		t := map[string]any{"type": "httpupgrade", "path": "/"}
+		if stream.HTTPUpgradeSettings != nil {
+			if stream.HTTPUpgradeSettings.Path != "" {
+				t["path"] = stream.HTTPUpgradeSettings.Path
+			}
+			if stream.HTTPUpgradeSettings.Host != "" {
+				t["host"] = stream.HTTPUpgradeSettings.Host
+			}
+		}
+		entry["transport"] = t
+	}
+
+	sec := strings.ToLower(strings.TrimSpace(stream.Security))
+	switch sec {
+	case "tls":
+		tlsObj := map[string]any{"enabled": true}
+		if stream.TLSSettings != nil {
+			if stream.TLSSettings.ServerName != "" {
+				tlsObj["server_name"] = stream.TLSSettings.ServerName
+			}
+			if len(stream.TLSSettings.ALPN) > 0 {
+				tlsObj["alpn"] = stream.TLSSettings.ALPN
+			}
+			if stream.TLSSettings.AllowInsecure {
+				tlsObj["insecure"] = true
+			}
+		}
+		entry["tls"] = tlsObj
+	case "reality":
+		r := stream.RealitySettings
+		tlsObj := map[string]any{"enabled": true}
+		if r != nil {
+			if len(r.ServerNames) > 0 && r.ServerNames[0] != "" {
+				tlsObj["server_name"] = r.ServerNames[0]
+			}
+			fp := r.Fingerprint
+			if fp == "" {
+				fp = "chrome"
+			}
+			tlsObj["utls"] = map[string]any{
+				"enabled":     true,
+				"fingerprint": fp,
+			}
+			realityObj := map[string]any{
+				"enabled":    true,
+				"public_key": r.PublicKey,
+			}
+			if len(r.ShortIds) > 0 && r.ShortIds[0] != "" {
+				realityObj["short_id"] = r.ShortIds[0]
+			}
+			tlsObj["reality"] = realityObj
+		}
+		entry["tls"] = tlsObj
+	}
+}
+
+func translateSingboxRule(
+	r protocol.RoutingRuleSpec,
+	sbInboundTags map[string]bool,
+	validTargets map[string]bool,
+	blockedTags map[string]bool,
+) (map[string]any, bool) {
+	ruleObj := map[string]any{}
+	hadMatchers := len(r.InboundTag) > 0 || len(r.Domain) > 0 || len(r.IP) > 0 || len(r.Protocol) > 0
+	matchedAny := false
+
+	if len(r.InboundTag) > 0 {
+		var inTags []string
+		for _, tag := range r.InboundTag {
+			t := strings.TrimSpace(tag)
+			if sbInboundTags[t] {
+				inTags = append(inTags, t)
+			}
+		}
+		if len(inTags) == 0 {
+			return nil, false // Rule targets Xray-only inbound(s)
+		}
+		ruleObj["inbound"] = inTags
+		matchedAny = true
+	}
+
+	var exactDomains, suffixDomains, keywordDomains []string
+	for _, raw := range r.Domain {
+		d := strings.TrimSpace(raw)
+		if d == "" {
+			continue
+		}
+		lower := strings.ToLower(d)
+		if strings.HasPrefix(lower, "geosite:") || strings.HasPrefix(lower, "ext:") || strings.HasPrefix(lower, "regexp:") {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(lower, "full:"):
+			if v := strings.TrimSpace(d[5:]); v != "" {
+				exactDomains = append(exactDomains, v)
+			}
+		case strings.HasPrefix(lower, "domain:"):
+			if v := strings.TrimSpace(d[7:]); v != "" {
+				suffixDomains = append(suffixDomains, v)
+			}
+		case strings.HasPrefix(lower, "keyword:"):
+			if v := strings.TrimSpace(d[8:]); v != "" {
+				keywordDomains = append(keywordDomains, v)
+			}
+		default:
+			suffixDomains = append(suffixDomains, d)
+		}
+	}
+	if len(exactDomains) > 0 {
+		ruleObj["domain"] = exactDomains
+		matchedAny = true
+	}
+	if len(suffixDomains) > 0 {
+		ruleObj["domain_suffix"] = suffixDomains
+		matchedAny = true
+	}
+	if len(keywordDomains) > 0 {
+		ruleObj["domain_keyword"] = keywordDomains
+		matchedAny = true
+	}
+
+	var cidrs []string
+	for _, raw := range r.IP {
+		ipStr := strings.TrimSpace(raw)
+		if ipStr == "" {
+			continue
+		}
+		lower := strings.ToLower(ipStr)
+		if lower == "geoip:private" {
+			ruleObj["ip_is_private"] = true
+			matchedAny = true
+			continue
+		}
+		if strings.HasPrefix(lower, "geoip:") || strings.HasPrefix(lower, "ext:") {
+			continue
+		}
+		if _, _, err := net.ParseCIDR(ipStr); err == nil {
+			cidrs = append(cidrs, ipStr)
+		} else if parsedIP := net.ParseIP(ipStr); parsedIP != nil {
+			if parsedIP.To4() != nil {
+				cidrs = append(cidrs, ipStr+"/32")
+			} else {
+				cidrs = append(cidrs, ipStr+"/128")
+			}
+		}
+	}
+	if len(cidrs) > 0 {
+		ruleObj["ip_cidr"] = cidrs
+		matchedAny = true
+	}
+
+	var protos []string
+	for _, p := range r.Protocol {
+		if t := strings.TrimSpace(p); t != "" {
+			protos = append(protos, t)
+		}
+	}
+	if len(protos) > 0 {
+		ruleObj["protocol"] = protos
+		matchedAny = true
+	}
+
+	if hadMatchers && !matchedAny {
+		return nil, false
+	}
+
+	outTag := strings.TrimSpace(r.OutboundTag)
+	if blockedTags[outTag] {
+		ruleObj["action"] = "reject"
+	} else if validTargets[outTag] {
+		ruleObj["outbound"] = outTag
+	} else {
+		return nil, false
+	}
+
+	return ruleObj, true
+}
+
+func firstMapSliceItem(m map[string]any, key string) map[string]any {
+	if m == nil {
+		return nil
+	}
+	raw, ok := m[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	switch list := raw.(type) {
+	case []map[string]any:
+		if len(list) > 0 {
+			return list[0]
+		}
+	case []any:
+		if len(list) > 0 {
+			if item, ok := list[0].(map[string]any); ok {
+				return item
+			}
+		}
+	}
+	return nil
+}
+
+func mapString(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	if s, ok := m[key].(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func mapInt(m map[string]any, key string) int {
+	if m == nil {
+		return 0
+	}
+	switch v := m[key].(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(v))
+		return n
+	default:
+		return 0
+	}
+}
+
+func mapStringSlice(m map[string]any, key string) []string {
+	if m == nil {
+		return nil
+	}
+	switch list := m[key].(type) {
+	case []string:
+		return list
+	case []any:
+		out := make([]string, 0, len(list))
+		for _, v := range list {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func mapIntSlice(m map[string]any, key string) []int {
+	if m == nil {
+		return nil
+	}
+	switch list := m[key].(type) {
+	case []int:
+		return list
+	case []any:
+		out := make([]int, 0, len(list))
+		for _, v := range list {
+			switch n := v.(type) {
+			case float64:
+				out = append(out, int(n))
+			case int:
+				out = append(out, n)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func buildSingboxTLSForProto(tls *protocol.TLSSettings, proto string) map[string]any {
 	sni := "bing.com"
 	alpn := []string{"h3"}
+	if strings.EqualFold(proto, "anytls") {
+		alpn = []string{"h2", "http/1.1"}
+	}
 	var certFile, keyFile string
 	if tls != nil {
 		if strings.TrimSpace(tls.ServerName) != "" {
@@ -329,7 +949,7 @@ func buildSingboxTLS(tls *protocol.TLSSettings) map[string]any {
 	return out
 }
 
-// BuildClientShareLink formats a standard hysteria2:// or tuic:// share URI.
+// BuildClientShareLink formats a standard hysteria2://, tuic:// or anytls:// share URI.
 func BuildClientShareLink(ib protocol.InboundSpec, client protocol.ClientSpec, publicHost string) string {
 	host := strings.TrimSpace(ib.ShareHost)
 	if host == "" {
@@ -379,9 +999,14 @@ func BuildClientShareLink(ib protocol.InboundSpec, client protocol.ClientSpec, p
 		} else {
 			q.Set("insecure", "0")
 		}
-		if hy2 := ib.Hysteria2Settings; hy2 != nil && strings.EqualFold(hy2.ObfsType, "salamander") && strings.TrimSpace(hy2.ObfsPassword) != "" {
-			q.Set("obfs", "salamander")
-			q.Set("obfs-password", hy2.ObfsPassword)
+		if hy2 := ib.Hysteria2Settings; hy2 != nil {
+			if strings.EqualFold(hy2.ObfsType, "salamander") && strings.TrimSpace(hy2.ObfsPassword) != "" {
+				q.Set("obfs", "salamander")
+				q.Set("obfs-password", hy2.ObfsPassword)
+			}
+			if mport := strings.TrimSpace(hy2.PortHopping); mport != "" {
+				q.Set("mport", mport)
+			}
 		}
 		u := url.URL{
 			Scheme:   "hysteria2",
@@ -411,6 +1036,25 @@ func BuildClientShareLink(ib protocol.InboundSpec, client protocol.ClientSpec, p
 		u := url.URL{
 			Scheme:   "tuic",
 			User:     url.UserPassword(client.UUID, client.Password),
+			Host:     hostPort,
+			RawQuery: q.Encode(),
+			Fragment: remark,
+		}
+		return u.String()
+
+	case "anytls":
+		q := url.Values{}
+		if sni != "" {
+			q.Set("sni", sni)
+		}
+		if allowInsecure {
+			q.Set("insecure", "1")
+		} else {
+			q.Set("insecure", "0")
+		}
+		u := url.URL{
+			Scheme:   "anytls",
+			User:     url.User(client.Password),
 			Host:     hostPort,
 			RawQuery: q.Encode(),
 			Fragment: remark,

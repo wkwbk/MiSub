@@ -13,7 +13,7 @@ import (
 	"github.com/misub/agents/internal/certmgr"
 )
 
-var masterVersion = "0.3.0-beta.5"
+var masterVersion = "0.3.0-beta.6"
 
 func (s *MasterServer) authMiddleware(expected string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -89,9 +89,10 @@ func main() {
 	listen := flag.String("listen", envOrDefault("MISUB_MASTER_LISTEN", "127.0.0.1:18080"), "HTTP listen address")
 	adminToken := flag.String("token", envOrDefault("MISUB_MASTER_TOKEN", "dev-master-token"), "Bearer token for MiSub Panel")
 	workerToken := flag.String("worker-token", envOrDefault("MISUB_WORKER_TOKEN", ""), "Bearer token for Worker Agents (defaults to --token)")
-	coreBin := flag.String("core-bin", envOrDefault("MISUB_PROBE_CORE_BIN", ""), "Optional path to sing-box or mihomo binary for real multi-protocol probing")
+	probeCoreBin := flag.String("core-bin", envOrDefault("MISUB_PROBE_CORE_BIN", ""), "Optional path to sing-box or mihomo binary for real multi-protocol probing")
 	dataDir := flag.String("data-dir", envOrDefault("MISUB_MASTER_DATA", "./data/master"), "Directory for persisted master state")
 	certsDir := flag.String("certs-dir", envOrDefault("MISUB_MASTER_CERTS_DIR", "./certs"), "Directory for centrally managed ACME DNS-01 certificates")
+	repoSlug := flag.String("repo", envOrDefault("MISUB_REPO", "wkwbk/MiSub"), "GitHub owner/repo allowed in Master proxy relay")
 	flag.Parse()
 
 	wToken := strings.TrimSpace(*workerToken)
@@ -99,9 +100,12 @@ func main() {
 		wToken = *adminToken
 	}
 
-	srv, err := NewMasterServer(*adminToken, wToken, *coreBin, *dataDir)
+	srv, err := NewMasterServer(*adminToken, wToken, *probeCoreBin, *dataDir)
 	if err != nil {
 		log.Fatalf("[master] init failed: %v", err)
+	}
+	if strings.TrimSpace(*repoSlug) != "" {
+		srv.repoSlug = strings.TrimSpace(*repoSlug)
 	}
 	if strings.TrimSpace(*certsDir) != "" {
 		srv.certMgr = certmgr.NewManager(*certsDir, "")
@@ -126,10 +130,13 @@ func main() {
 	mux.HandleFunc("/api/v1/cloudflare/zones/", srv.authMiddleware(srv.adminToken, srv.handleCloudflareZoneSubroutes))
 	mux.HandleFunc("/api/v1/certs", srv.authMiddleware(srv.adminToken, srv.handleMasterCerts))
 	mux.HandleFunc("/api/v1/certs/", srv.authMiddleware(srv.adminToken, srv.handleMasterCertSubroutes))
+	mux.HandleFunc("/api/v1/notify/config", srv.authMiddleware(srv.adminToken, srv.handleNotifyConfig))
+	mux.HandleFunc("/api/v1/notify/test", srv.authMiddleware(srv.adminToken, srv.handleNotifyTest))
 
 	// Worker-facing routes (workers connect outbound to master)
 	mux.HandleFunc("/api/v1/worker/register", srv.authMiddleware(srv.workerToken, srv.handleWorkerRegister))
 	mux.HandleFunc("/api/v1/worker/heartbeat", srv.authMiddleware(srv.workerToken, srv.handleWorkerHeartbeat))
+	mux.HandleFunc("/api/v1/worker/gh-proxy/", srv.authMiddleware(srv.workerToken, srv.handleWorkerGitHubProxy))
 
 	log.Printf("[master] MiSub Master Agent %s listening on http://%s (dataDir=%s)", masterVersion, *listen, *dataDir)
 	if err := http.ListenAndServe(*listen, mux); err != nil {

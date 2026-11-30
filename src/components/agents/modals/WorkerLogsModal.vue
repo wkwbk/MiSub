@@ -5,12 +5,15 @@ import { request } from '@/lib/http.js';
 import { copyTextToClipboard } from '@/utils/clipboard.js';
 import Modal from '@/components/ui/Modal.vue';
 import Select from '@/components/ui/Select.vue';
+import Switch from '@/components/ui/Switch.vue';
 import { formatCoreVersion } from '../constants.js';
-import type { WorkerCommandResult, WorkerInfo, WorkerLogsMeta } from '../types.js';
+import type { WorkerCommandAction, WorkerCommandResult, WorkerInfo, WorkerLogsMeta } from '../types.js';
 
 const UPGRADE_CORE_OPTIONS = [
   { value: 'upgrade_xray', label: 'Xray-core (VLESS / VMess / Trojan / SS)' },
-  { value: 'upgrade_singbox', label: 'sing-box (Hysteria2 / TUIC v5)' },
+  { value: 'upgrade_singbox', label: 'sing-box (Hysteria2 / TUIC v5 / AnyTLS)' },
+  { value: 'upgrade_worker', label: 'Worker Agent 自身 · 校验并重启' },
+  { value: 'update_geodata', label: 'GeoIP / GeoSite 分流数据 · 失败回滚' },
 ];
 
 const props = defineProps<{
@@ -24,7 +27,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:logsShow': [value: boolean];
   'update:upgradeShow': [value: boolean];
-  'confirm-upgrade': [worker: WorkerInfo, action: 'upgrade_xray' | 'upgrade_singbox', proxyPrefix: string];
+  'confirm-upgrade': [worker: WorkerInfo, action: WorkerCommandAction, proxyPrefix: string, useMasterProxy: boolean];
   flash: [message: string, isError?: boolean];
 }>();
 
@@ -32,7 +35,8 @@ const logsLoading = ref(false);
 const logsLines = ref<string[]>([]);
 const logsMeta = ref<WorkerLogsMeta>({});
 const upgradeProxyPrefix = ref('');
-const upgradeTarget = ref<'upgrade_xray' | 'upgrade_singbox'>('upgrade_xray');
+const useMasterProxy = ref(false);
+const upgradeTarget = ref<WorkerCommandAction>('upgrade_xray');
 
 async function refreshWorkerLogs() {
   if (!props.logsWorker) return;
@@ -87,7 +91,7 @@ async function copyWorkerLogs() {
 
 function submitUpgrade() {
   if (!props.upgradeWorker) return;
-  emit('confirm-upgrade', props.upgradeWorker, upgradeTarget.value, upgradeProxyPrefix.value);
+  emit('confirm-upgrade', props.upgradeWorker, upgradeTarget.value, upgradeProxyPrefix.value, useMasterProxy.value);
 }
 </script>
 
@@ -170,20 +174,29 @@ function submitUpgrade() {
   >
     <template #title>
       <h3 class="text-base font-semibold text-fg">
-        升级节点内核 · {{ upgradeWorker?.name }}
+        升级维护 · {{ upgradeWorker?.name }}
       </h3>
     </template>
     <template #body>
       <div class="space-y-3 text-xs">
         <p class="text-fg-muted">
-          将从官方 Release 仓库拉取最新版本匹配当前系统架构并原子替换后重启服务。
+          将从官方 Release 仓库拉取最新版本匹配当前系统架构并校验替换，支持内核升级、Worker 自身热升级与分流规则库更新。
         </p>
         <div class="space-y-1">
-          <span class="block text-fg-muted">选择目标内核</span>
+          <span class="block text-fg-muted">选择目标组件</span>
           <Select v-model="upgradeTarget" :options="UPGRADE_CORE_OPTIONS" size="sm" />
         </div>
-        <label class="block space-y-1">
-          <span class="text-fg-muted">可选 GitHub 下载代理前缀（国内机器推荐填写）</span>
+        <div class="rounded-md border border-line modal-inset-surface p-2.5 space-y-1">
+          <Switch
+            v-model="useMasterProxy"
+            label="经 Master 缓存中转下载（推荐国内机器开启）"
+          />
+          <p class="text-[11px] text-fg-muted pl-1">
+            由 Master 代理拉取并本地缓存 GitHub Release，Worker 通过内网或带鉴权专线直接下载。
+          </p>
+        </div>
+        <label v-if="!useMasterProxy" class="block space-y-1">
+          <span class="text-fg-muted">可选 GitHub 下载代理前缀（未使用 Master 中转时生效）</span>
           <input
             v-model="upgradeProxyPrefix"
             type="text"

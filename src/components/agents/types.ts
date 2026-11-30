@@ -49,6 +49,50 @@ export interface CertInfo {
   updatedAt?: string;
 }
 
+export interface NetDiagItem {
+  name: string;
+  carrier: string;
+  target: string;
+  avgMs: number;
+  lossPct: number;
+  route?: string;
+  hops?: string[];
+  error?: string;
+}
+
+export interface NetDiagReport {
+  testedAt: string;
+  results: NetDiagItem[];
+}
+
+export interface NetDiagHistoryPoint {
+  testedAt: string;
+  latencies: Record<string, number>;
+}
+
+export interface TrafficBucket {
+  hour: string;
+  up: number;
+  down: number;
+}
+
+export interface NotifyEvents {
+  workerOffline: boolean;
+  coreError: boolean;
+  certExpiring: boolean;
+  quotaWarning: boolean;
+  maxIpAlert: boolean;
+}
+
+export interface NotifyConfig {
+  enabled: boolean;
+  hasTelegramToken?: boolean;
+  telegramChatId: string;
+  webhookUrl: string;
+  hasWebhookSecret?: boolean;
+  events: NotifyEvents;
+}
+
 export interface WorkerInfo {
   id: string;
   name: string;
@@ -68,11 +112,13 @@ export interface WorkerInfo {
   appliedVersion: number;
   inboundsCount: number;
   online: boolean;
+  onlineUsersCount?: number;
   lastSeen: string;
   lastError?: string;
   metrics?: WorkerMetrics;
   lastCommandResult?: WorkerCommandResult;
   certs?: CertInfo[];
+  netDiag?: NetDiagReport;
 }
 
 export interface ClientSpec {
@@ -84,6 +130,10 @@ export interface ClientSpec {
   enable: boolean;
   expiryTime: number;
   totalGB: number;
+  resetDay?: number;
+  lastResetAt?: number;
+  maxOnlineIps?: number;
+  online?: boolean;
   up?: number;
   down?: number;
   subSync: boolean;
@@ -115,6 +165,7 @@ export interface Hysteria2Settings {
   obfsType?: '' | 'salamander';
   obfsPassword?: string;
   ignoreClientBandwidth?: boolean;
+  portHopping?: string;
 }
 
 export interface TuicSettings {
@@ -122,7 +173,7 @@ export interface TuicSettings {
   zeroRttHandshake?: boolean;
 }
 
-export type ProtocolName = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'hysteria2' | 'tuic';
+export type ProtocolName = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'hysteria2' | 'tuic' | 'anytls';
 export type InboundModalTab = 'basic' | 'protocol' | 'transport' | 'security' | 'sniffing' | 'advanced';
 
 export interface ProtocolCapability {
@@ -149,6 +200,7 @@ export interface InboundSpec {
   shareHost?: string;
   sharePort?: number;
   enabled: boolean;
+  sniMux?: boolean;
   method?: string;
   password?: string;
   totalGB?: number;
@@ -160,6 +212,7 @@ export interface InboundSpec {
   clients: ClientSpec[];
   up?: number;
   down?: number;
+  onlineCount?: number;
   shareLink?: string;
   relayTargetWorkerId?: string;
   relayLandingInboundId?: string;
@@ -172,6 +225,7 @@ export interface OutboundSpec {
   remark?: string;
   protocol: string;
   isDefault?: boolean;
+  domainStrategy?: string;
   sourceUri?: string;
   settings?: Record<string, unknown>;
   createdAt?: string;
@@ -217,9 +271,20 @@ export interface EditableClient {
   enable: boolean;
   expiryLocal: string;
   totalGBInput: number;
+  resetDay: number;
+  maxOnlineIps: number;
   subSync: boolean;
   shareLink?: string;
 }
+
+export type WorkerCommandAction =
+  | 'restart_xray'
+  | 'upgrade_xray'
+  | 'restart_singbox'
+  | 'upgrade_singbox'
+  | 'upgrade_worker'
+  | 'update_geodata'
+  | 'run_netdiag';
 
 export interface PendingImportSummary {
   filename: string;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { Activity, Download, Globe, RefreshCw, Settings, Upload } from '@lucide/vue';
+import { Activity, Bell, Download, Globe, RefreshCw, Settings, Upload } from '@lucide/vue';
 import { request } from '@/lib/http.js';
 import Modal from '@/components/ui/Modal.vue';
 import MoreActionsMenu from '@/components/shared/MoreActionsMenu.vue';
@@ -16,6 +16,8 @@ import OnboardHostModal from '@/components/agents/modals/OnboardHostModal.vue';
 import WorkerLogsModal from '@/components/agents/modals/WorkerLogsModal.vue';
 import MasterOpsModals from '@/components/agents/modals/MasterOpsModals.vue';
 import CloudflareDnsModal from '@/components/agents/modals/CloudflareDnsModal.vue';
+import NetDiagModal from '@/components/agents/modals/NetDiagModal.vue';
+import NotifySettingsModal from '@/components/agents/modals/NotifySettingsModal.vue';
 import { HIDE_IP_STORAGE_KEY, formatPublicHost } from '@/components/agents/constants.js';
 import { readRawPreference, writeRawPreference } from '@/utils/local-preference.js';
 import { useToastStore } from '@/stores/useToastStore.js';
@@ -26,6 +28,7 @@ import type {
   InboundSpec,
   OutboundSpec,
   RoutingRuleSpec,
+  WorkerCommandAction,
   WorkerInfo,
 } from '@/components/agents/types.js';
 
@@ -67,6 +70,9 @@ const deleteTargetWorker = ref<WorkerInfo | null>(null);
 const deletingWorker = ref(false);
 const cloudflareModalOpen = ref(false);
 const cloudflareModalTab = ref<'dns' | 'certs' | 'credentials'>('dns');
+const netdiagModalOpen = ref(false);
+const netdiagTargetWorker = ref<WorkerInfo | null>(null);
+const notifyModalOpen = ref(false);
 
 function openCloudflareModal(tab: 'dns' | 'certs' | 'credentials' = 'dns') {
   cloudflareModalTab.value = tab;
@@ -97,6 +103,8 @@ const anyModalOpen = computed(
     qrModalOpen.value ||
     deleteWorkerModalOpen.value ||
     cloudflareModalOpen.value ||
+    netdiagModalOpen.value ||
+    notifyModalOpen.value ||
     Boolean(masterOpsRef.value?.importConfirmModalOpen),
 );
 
@@ -284,28 +292,46 @@ function openClientQr(ib: InboundSpec, c: ClientSpec) {
 
 async function sendWorkerCommand(
   wk: WorkerInfo,
-  action: 'restart_xray' | 'upgrade_xray' | 'restart_singbox' | 'upgrade_singbox',
+  action: WorkerCommandAction,
   proxyPrefix = '',
+  useMasterProxy = false,
 ) {
   commandBusyWorker.value = wk.id;
   try {
     const res = await request<{ success: boolean; error?: string }>(
       `/api/agent/workers/${encodeURIComponent(wk.id)}/command`,
-      { method: 'POST', body: JSON.stringify({ action, proxyPrefix: proxyPrefix.trim() || undefined }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          action,
+          proxyPrefix: useMasterProxy ? undefined : proxyPrefix.trim() || undefined,
+          useMasterProxy: useMasterProxy || undefined,
+        }),
+      },
     );
     if (!res.success) {
       setFlash(res.error || '指令下发失败', true);
       return;
     }
-    const labelMap: Record<'restart_xray' | 'upgrade_xray' | 'restart_singbox' | 'upgrade_singbox', string> = {
+    const labelMap: Record<WorkerCommandAction, string> = {
       restart_xray: '重启 Xray',
       upgrade_xray: '升级 Xray 内核',
       restart_singbox: '重启 sing-box',
       upgrade_singbox: '升级 sing-box 内核',
+      upgrade_worker: '升级 Worker Agent',
+      update_geodata: '更新 GeoIP / GeoSite',
+      run_netdiag: '三网延迟与回程检测',
     };
     const label = labelMap[action];
     setFlash(`已向 ${wk.name} 下发「${label}」指令，将在下次心跳（约 5 秒内）执行`);
-    if (action === 'upgrade_xray' || action === 'upgrade_singbox') upgradeModalOpen.value = false;
+    if (
+      action === 'upgrade_xray' ||
+      action === 'upgrade_singbox' ||
+      action === 'upgrade_worker' ||
+      action === 'update_geodata'
+    ) {
+      upgradeModalOpen.value = false;
+    }
     setTimeout(() => {
       void refreshAll();
     }, 2500);
@@ -451,6 +477,18 @@ onUnmounted(() => {
               <Settings class="h-3.5 w-3.5 shrink-0" />
               Master 连接设置
             </button>
+            <button
+              type="button"
+              class="w-full px-3 py-2 rounded text-left text-xs flex items-center gap-2 text-fg-muted hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+              :disabled="!endpoint"
+              @click="
+                close();
+                notifyModalOpen = true;
+              "
+            >
+              <Bell class="h-3.5 w-3.5 shrink-0" />
+              告警通知设置
+            </button>
             <div class="my-1 border-t border-line" />
             <button
               type="button"
@@ -510,6 +548,7 @@ onUnmounted(() => {
             @upgrade="upgradeTargetWorker = selectedWorker; upgradeModalOpen = true"
             @logs="logsModalWorker = selectedWorker; logsModalOpen = true"
             @preview="configPreviewWorker = selectedWorker; configPreviewModalOpen = true"
+            @netdiag="netdiagTargetWorker = selectedWorker; netdiagModalOpen = true"
             @delete="openDeleteWorkerModal(selectedWorker)"
           />
 
@@ -571,7 +610,9 @@ onUnmounted(() => {
     <CloudflareDnsModal v-model:show="cloudflareModalOpen" :workers="workers" :hide-ip="hidePublicIp" :initial-tab="cloudflareModalTab" @refresh-workers="refreshAll" @flash="setFlash" />
     <DiagnosticsModal v-model:show="diagnosticsModalOpen" :inbounds="inbounds" :default-probe-core="health?.probeCore" @flash="setFlash" />
     <OnboardHostModal v-model:show="onboardModalOpen" :endpoint="endpoint" :has-token="hasToken" :temp-token="token" @flash="setFlash" />
-    <WorkerLogsModal v-model:logs-show="logsModalOpen" v-model:upgrade-show="upgradeModalOpen" :logs-worker="logsModalWorker" :upgrade-worker="upgradeTargetWorker" :command-busy="Boolean(commandBusyWorker)" @confirm-upgrade="(wk, action, proxy) => sendWorkerCommand(wk, action, proxy)" @flash="setFlash" />
+    <WorkerLogsModal v-model:logs-show="logsModalOpen" v-model:upgrade-show="upgradeModalOpen" :logs-worker="logsModalWorker" :upgrade-worker="upgradeTargetWorker" :command-busy="Boolean(commandBusyWorker)" @confirm-upgrade="(wk, action, proxy, useMaster) => sendWorkerCommand(wk, action, proxy, useMaster)" @flash="setFlash" />
+    <NetDiagModal v-model:show="netdiagModalOpen" :worker="netdiagTargetWorker" @flash="setFlash" />
+    <NotifySettingsModal v-model:show="notifyModalOpen" @flash="setFlash" />
     <MasterOpsModals
       ref="masterOpsRef"
       v-model:config-show="masterConfigModalOpen"

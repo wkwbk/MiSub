@@ -29,6 +29,20 @@ export const OUTBOUND_PROTOCOL_OPTIONS = [
   { value: 'blackhole', label: 'Blackhole 黑洞' },
 ];
 
+export const OUTBOUND_IP_STRATEGY_OPTIONS = [
+  { value: 'auto', label: '自动 (双栈默认)' },
+  { value: 'prefer_ipv4', label: '优先 IPv4' },
+  { value: 'prefer_ipv6', label: '优先 IPv6' },
+  { value: 'ipv4_only', label: '仅 IPv4' },
+  { value: 'ipv6_only', label: '仅 IPv6' },
+];
+
+export function formatIPStrategyLabel(strategy?: string): string {
+  const key = (strategy || 'auto').trim();
+  const matched = OUTBOUND_IP_STRATEGY_OPTIONS.find((opt) => opt.value === key);
+  return matched ? matched.label : '自动 (双栈默认)';
+}
+
 export const PROTOCOL_CAPABILITIES: Record<ProtocolName, ProtocolCapability> = {
   vless: {
     canTransport: true,
@@ -102,6 +116,18 @@ export const PROTOCOL_CAPABILITIES: Record<ProtocolName, ProtocolCapability> = {
     defaultPort: 9443,
     defaultSecurity: 'tls',
   },
+  anytls: {
+    canTransport: false,
+    canSecurity: true,
+    allowedSecurities: ['tls'],
+    canSniffing: false,
+    usesUUID: false,
+    usesPassword: true,
+    supportsFlow: false,
+    supportsSelfSignedTls: true,
+    defaultPort: 10443,
+    defaultSecurity: 'tls',
+  },
 };
 
 export const INBOUND_PROTOCOL_OPTIONS = [
@@ -111,6 +137,7 @@ export const INBOUND_PROTOCOL_OPTIONS = [
   { value: 'shadowsocks', label: 'Shadowsocks / SS2022 (Xray)' },
   { value: 'hysteria2', label: 'Hysteria2 (sing-box QUIC)' },
   { value: 'tuic', label: 'TUIC v5 (sing-box QUIC)' },
+  { value: 'anytls', label: 'AnyTLS (sing-box Anti-Fingerprint)' },
 ];
 
 export const SS_METHOD_OPTIONS = SS_METHODS.map((m) => ({ value: m, label: m }));

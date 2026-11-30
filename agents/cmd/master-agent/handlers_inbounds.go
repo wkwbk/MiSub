@@ -81,15 +81,69 @@ func (s *MasterServer) findRelayDependentsLocked(ib *protocol.InboundSpec) []str
 	return deps
 }
 
+func protocolUsesTCPUDP(proto string) (tcp bool, udp bool) {
+	switch strings.ToLower(strings.TrimSpace(proto)) {
+	case "hysteria2", "tuic":
+		return false, true
+	case "shadowsocks":
+		return true, true
+	default:
+		return true, false
+	}
+}
+
+func (s *MasterServer) validatePortConflictLocked(workerID, excludeInboundID string, cand protocol.InboundSpec) (int, string) {
+	tcp, udp := protocolUsesTCPUDP(cand.Protocol)
+	if tcp && (cand.Port == 10085 || cand.Port == 10086) {
+		return http.StatusConflict, fmt.Sprintf("端口 %d 为内核本地 API 保留端口（Xray 10085 / sing-box 10086），请改用其他端口", cand.Port)
+	}
+	candMux := cand.SniMux && tcp && supportsSniMux(cand.Protocol, cand.StreamSettings.Security)
+	candSNIs := extractInboundSNIs(cand)
+
+	for _, other := range s.state.Inbounds {
+		if other == nil || other.ID == excludeInboundID || other.WorkerID != workerID || !other.Enabled {
+			continue
+		}
+		if other.Port != cand.Port {
+			continue
+		}
+		otherName := strings.TrimSpace(other.Remark)
+		if otherName == "" {
+			otherName = other.Tag
+		}
+		oTCP, oUDP := protocolUsesTCPUDP(other.Protocol)
+		if tcp && oTCP {
+			otherMux := other.SniMux && supportsSniMux(other.Protocol, other.StreamSettings.Security)
+			if candMux && otherMux {
+				otherSNIs := extractInboundSNIs(*other)
+				if len(candSNIs) == 0 || len(otherSNIs) == 0 {
+					return http.StatusConflict, formatSniMuxConflict(otherName, cand.Port, "开启同端口 SNI 复用时，两侧入站都必须填写非空的 TLS ServerName 或 REALITY serverNames")
+				}
+				if dup := findSNIOverlap(candSNIs, otherSNIs); dup != "" {
+					return http.StatusConflict, formatSniMuxConflict(otherName, cand.Port, "检测到重复 SNI 域名 "+dup)
+				}
+				continue
+			}
+			return http.StatusConflict, fmt.Sprintf("端口冲突：当前主机已存在启用中的入站「%s」占用了端口 %d", otherName, cand.Port)
+		}
+		if udp && oUDP {
+			return http.StatusConflict, fmt.Sprintf("端口冲突：当前主机已存在启用中的 UDP 入站「%s」占用了端口 %d", otherName, cand.Port)
+		}
+	}
+	return 0, ""
+}
+
 func (s *MasterServer) handleInbounds(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		now := time.Now()
 		s.mu.RLock()
 		list := make([]protocol.InboundSpec, 0, len(s.state.Inbounds))
 		for _, ib := range s.state.Inbounds {
 			cp := *ib
 			cp.Clients = append([]protocol.ClientSpec(nil), ib.Clients...)
 			s.hydrateShareLinksLocked(&cp)
+			s.hydrateOnlineStateLocked(&cp, now)
 			list = append(list, cp)
 		}
 		s.mu.RUnlock()
@@ -119,6 +173,13 @@ func (s *MasterServer) handleInbounds(w http.ResponseWriter, r *http.Request) {
 			s.mu.Unlock()
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
+		}
+		if ib.Enabled {
+			if code, msg := s.validatePortConflictLocked(wk.ID, "", *ib); msg != "" {
+				s.mu.Unlock()
+				writeError(w, code, msg)
+				return
+			}
 		}
 		targetRelayID, statusCode, errMsg := s.validateRelayTargetLocked(wk.ID, req.RelayTargetWorkerID)
 		if errMsg != "" {
@@ -168,6 +229,10 @@ func (s *MasterServer) handleInboundSubroutes(w http.ResponseWriter, r *http.Req
 	}
 	inboundID := parts[0]
 
+	if len(parts) == 1 && inboundID == "batch" {
+		s.handleInboundsBatch(w, r)
+		return
+	}
 	if len(parts) == 2 && parts[1] == "reset-traffic" {
 		s.handleResetInboundTraffic(w, r, inboundID)
 		return
@@ -191,6 +256,7 @@ func (s *MasterServer) handleInboundSubroutes(w http.ResponseWriter, r *http.Req
 
 	switch r.Method {
 	case http.MethodGet:
+		now := time.Now()
 		s.mu.RLock()
 		ib, exists := s.state.Inbounds[inboundID]
 		if !exists {
@@ -201,6 +267,7 @@ func (s *MasterServer) handleInboundSubroutes(w http.ResponseWriter, r *http.Req
 		cp := *ib
 		cp.Clients = append([]protocol.ClientSpec(nil), ib.Clients...)
 		s.hydrateShareLinksLocked(&cp)
+		s.hydrateOnlineStateLocked(&cp, now)
 		s.mu.RUnlock()
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "inbound": cp})
 
@@ -237,6 +304,13 @@ func (s *MasterServer) handleInboundSubroutes(w http.ResponseWriter, r *http.Req
 			s.mu.Unlock()
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
+		}
+		if updated.Enabled {
+			if code, msg := s.validatePortConflictLocked(wk.ID, inboundID, *updated); msg != "" {
+				s.mu.Unlock()
+				writeError(w, code, msg)
+				return
+			}
 		}
 		s.hydrateShareLinksLocked(updated)
 		relayInfo, err := s.reconcileInboundRelayLocked(updated, oldWorkerID, targetRelayID)
@@ -371,6 +445,17 @@ func (s *MasterServer) handleInboundClientOp(w http.ResponseWriter, r *http.Requ
 		}
 		nc.Up = ib.Clients[foundIdx].Up
 		nc.Down = ib.Clients[foundIdx].Down
+		if ib.Clients[foundIdx].LastResetAt > 0 {
+			nc.LastResetAt = ib.Clients[foundIdx].LastResetAt
+		}
+		if nc.ResetDay > 0 && nc.LastResetAt == 0 {
+			nc.LastResetAt = time.Now().UnixMilli()
+		}
+		if nc.Enable {
+			nc.QuotaDisabled = false
+		} else {
+			nc.QuotaDisabled = ib.Clients[foundIdx].QuotaDisabled
+		}
 		ib.Clients[foundIdx] = nc
 		ib.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		s.hydrateShareLinksLocked(ib)
@@ -441,9 +526,14 @@ func (s *MasterServer) handleResetInboundTraffic(w http.ResponseWriter, r *http.
 	}
 	ib.Up = 0
 	ib.Down = 0
+	nowMs := time.Now().UnixMilli()
 	for i := range ib.Clients {
 		ib.Clients[i].Up = 0
 		ib.Clients[i].Down = 0
+		ib.Clients[i].QuotaDisabled = false
+		if ib.Clients[i].ResetDay > 0 {
+			ib.Clients[i].LastResetAt = nowMs
+		}
 	}
 	ib.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	s.hydrateShareLinksLocked(ib)
@@ -487,7 +577,11 @@ func (s *MasterServer) handleResetClientTraffic(w http.ResponseWriter, r *http.R
 	c := &ib.Clients[foundIdx]
 	c.Up = 0
 	c.Down = 0
+	c.QuotaDisabled = false
 	nowMs := time.Now().UnixMilli()
+	if c.ResetDay > 0 {
+		c.LastResetAt = nowMs
+	}
 	bumped := false
 	if body.ReEnable && !c.Enable && (c.ExpiryTime == 0 || c.ExpiryTime > nowMs) {
 		c.Enable = true
@@ -597,11 +691,18 @@ func (s *MasterServer) handleToggleInbound(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, "inbound not found")
 		return
 	}
+	nextEnabled := !ib.Enabled
 	if req.Enabled != nil {
-		ib.Enabled = *req.Enabled
-	} else {
-		ib.Enabled = !ib.Enabled
+		nextEnabled = *req.Enabled
 	}
+	if nextEnabled {
+		if code, msg := s.validatePortConflictLocked(ib.WorkerID, ib.ID, *ib); msg != "" {
+			s.mu.Unlock()
+			writeError(w, code, msg)
+			return
+		}
+	}
+	ib.Enabled = nextEnabled
 	ib.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	s.hydrateShareLinksLocked(ib)
 	s.state.Versions[ib.WorkerID]++
@@ -611,6 +712,7 @@ func (s *MasterServer) handleToggleInbound(w http.ResponseWriter, r *http.Reques
 
 	cp := *ib
 	cp.Clients = append([]protocol.ClientSpec(nil), ib.Clients...)
+	s.hydrateOnlineStateLocked(&cp, time.Now())
 	s.mu.Unlock()
 
 	log.Printf("[master] toggled inbound %s enabled=%v on worker %s (v%d)", inboundID, cp.Enabled, cp.WorkerID, ver)
@@ -618,5 +720,119 @@ func (s *MasterServer) handleToggleInbound(w http.ResponseWriter, r *http.Reques
 		"success":       true,
 		"inbound":       cp,
 		"configVersion": ver,
+	})
+}
+
+func (s *MasterServer) handleInboundsBatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Action string   `json:"action"` // enable | disable | delete
+		IDs    []string `json:"ids"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	switch action {
+	case "enable", "disable", "delete":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid batch action (use enable, disable, delete)")
+		return
+	}
+
+	seen := make(map[string]bool)
+	ids := make([]string, 0, len(req.IDs))
+	for _, raw := range req.IDs {
+		id := strings.TrimSpace(raw)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		writeError(w, http.StatusBadRequest, "ids cannot be empty")
+		return
+	}
+
+	s.mu.Lock()
+	now := time.Now()
+	nowMs := now.UnixMilli()
+	affectedWorkers := make(map[string]bool)
+	updatedInbounds := make([]protocol.InboundSpec, 0)
+	deletedIDs := make([]string, 0)
+	errs := make([]string, 0)
+
+	for _, id := range ids {
+		ib, exists := s.state.Inbounds[id]
+		if !exists {
+			continue
+		}
+		switch action {
+		case "enable":
+			if !ib.Enabled {
+				if _, msg := s.validatePortConflictLocked(ib.WorkerID, ib.ID, *ib); msg != "" {
+					errs = append(errs, msg)
+					continue
+				}
+				ib.Enabled = true
+				ib.UpdatedAt = now.UTC().Format(time.RFC3339)
+				affectedWorkers[ib.WorkerID] = true
+			}
+			s.hydrateShareLinksLocked(ib)
+			cp := *ib
+			cp.Clients = append([]protocol.ClientSpec(nil), ib.Clients...)
+			s.hydrateOnlineStateLocked(&cp, now)
+			updatedInbounds = append(updatedInbounds, cp)
+
+		case "disable":
+			if ib.Enabled {
+				ib.Enabled = false
+				ib.UpdatedAt = now.UTC().Format(time.RFC3339)
+				affectedWorkers[ib.WorkerID] = true
+			}
+			s.hydrateShareLinksLocked(ib)
+			cp := *ib
+			cp.Clients = append([]protocol.ClientSpec(nil), ib.Clients...)
+			s.hydrateOnlineStateLocked(&cp, now)
+			updatedInbounds = append(updatedInbounds, cp)
+
+		case "delete":
+			if deps := s.findRelayDependentsLocked(ib); len(deps) > 0 {
+				errs = append(errs, fmt.Sprintf("入站「%s」正被中转入口 [%s] 引用", ib.Remark, strings.Join(deps, ", ")))
+				continue
+			}
+			delete(s.state.Inbounds, id)
+			s.removeRelayRuleLocked(ib.WorkerID, id)
+			affectedWorkers[ib.WorkerID] = true
+			deletedIDs = append(deletedIDs, id)
+		}
+	}
+
+	if len(affectedWorkers) == 0 && len(updatedInbounds) == 0 && len(deletedIDs) == 0 && len(errs) > 0 {
+		s.mu.Unlock()
+		writeError(w, http.StatusConflict, strings.Join(errs, "；"))
+		return
+	}
+
+	for workerID := range affectedWorkers {
+		s.state.Versions[workerID]++
+		s.activeSnapshot[workerID] = s.workerActiveSignatureLocked(workerID, nowMs)
+	}
+	if len(affectedWorkers) > 0 {
+		s.saveStateLocked()
+	}
+	s.mu.Unlock()
+
+	log.Printf("[master] batch inbound action=%s workers=%d updated=%d deleted=%d errors=%d",
+		action, len(affectedWorkers), len(updatedInbounds), len(deletedIDs), len(errs))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":         true,
+		"action":          action,
+		"updatedInbounds": updatedInbounds,
+		"deletedIds":      deletedIDs,
+		"errors":          errs,
 	})
 }

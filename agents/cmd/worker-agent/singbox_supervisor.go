@@ -28,6 +28,8 @@ type SingboxSupervisor struct {
 	bin          string
 	configPath   string
 	certsDir     string
+	masterBase   string
+	workerToken  string
 	dryRun       bool
 	logs         *sysmon.RingLog
 	cmd          *exec.Cmd
@@ -332,12 +334,11 @@ func (s *SingboxSupervisor) UpgradeSingbox(ctx context.Context, proxyPrefix stri
 
 	downloadClient := &http.Client{Timeout: 90 * time.Second}
 	releaseURL := "https://api.github.com/repos/SagerNet/sing-box/releases/latest"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, releaseURL, nil)
+	req, err := newDownloadRequest(ctx, releaseURL, proxyPrefix, s.masterBase, s.workerToken)
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "misub-worker-agent")
 	resp, err := downloadClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("fetch sing-box release metadata failed: %w", err)
@@ -390,20 +391,18 @@ func (s *SingboxSupervisor) UpgradeSingbox(ctx context.Context, proxyPrefix stri
 		return "", fmt.Errorf("no matching sing-box release asset for %s (tag=%s)", suffix, tagName)
 	}
 
-	finalURL := applyGitHubProxyPrefix(downloadURL, proxyPrefix)
 	s.logs.AppendLine(fmt.Sprintf("[worker] downloading %s (%s)...", assetName, tagName))
-	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, finalURL, nil)
+	dlReq, err := newDownloadRequest(ctx, downloadURL, proxyPrefix, s.masterBase, s.workerToken)
 	if err != nil {
 		return "", err
 	}
-	dlReq.Header.Set("User-Agent", "misub-worker-agent")
 	dlResp, err := downloadClient.Do(dlReq)
 	if err != nil {
 		return "", fmt.Errorf("download sing-box archive failed: %w", err)
 	}
 	defer dlResp.Body.Close()
 	if dlResp.StatusCode < 200 || dlResp.StatusCode >= 300 {
-		return "", fmt.Errorf("download sing-box archive HTTP %d from %s", dlResp.StatusCode, finalURL)
+		return "", fmt.Errorf("download sing-box archive HTTP %d from %s", dlResp.StatusCode, dlReq.URL.String())
 	}
 
 	tmpArch, err := os.CreateTemp("", "misub-singbox-*")

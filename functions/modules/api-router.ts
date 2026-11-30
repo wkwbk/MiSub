@@ -69,11 +69,14 @@ import {
   handleAgentInboundClientOp,
   handleAgentInboundCreate,
   handleAgentInboundDelete,
+  handleAgentInboundsBatch,
   handleAgentInboundsList,
   handleAgentInboundToggle,
   handleAgentInboundUpdate,
   handleAgentMasterCertPush,
   handleAgentMasterCerts,
+  handleAgentNotifyConfig,
+  handleAgentNotifyTest,
   handleAgentProbe,
   handleAgentRealityKeyPair,
   handleAgentResetTraffic,
@@ -85,6 +88,7 @@ import {
   handleAgentWorkerConfigPreview,
   handleAgentWorkerDelete,
   handleAgentWorkerLogs,
+  handleAgentWorkerNetDiag,
   handleAgentWorkerOutbounds,
   handleAgentWorkerRouting,
   handleAgentWorkers,
@@ -481,6 +485,9 @@ function createApiRouter() {
   apiApp.get('/agent/workers/:workerId/config-preview', (c) =>
     handleAgentWorkerConfigPreview(c.env, c.req.param('workerId')),
   );
+  apiApp.get('/agent/workers/:workerId/netdiag', (c) =>
+    handleAgentWorkerNetDiag(c.env, c.req.param('workerId')),
+  );
   apiApp.post('/agent/workers/:workerId/certs/issue', (c) =>
     handleAgentWorkerCertIssue(c.req.raw, c.env, c.req.param('workerId')),
   );
@@ -511,6 +518,9 @@ function createApiRouter() {
   apiApp.get('/agent/inbounds', (c) => handleAgentInboundsList(c.env));
   apiApp.post('/agent/inbounds', (c) =>
     handleAgentInboundCreate(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.post('/agent/inbounds/batch', (c) =>
+    handleAgentInboundsBatch(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)),
   );
   apiApp.put('/agent/inbounds/:id', (c) =>
     handleAgentInboundUpdate(c.req.raw, c.env, c.req.param('id'), getBoundContext(c.req.raw, c.env)),
@@ -579,6 +589,9 @@ function createApiRouter() {
   apiApp.post('/agent/certs/:domain/push', (c) =>
     handleAgentMasterCertPush(c.req.raw, c.env, c.req.param('domain')),
   );
+  apiApp.get('/agent/notify/config', (c) => handleAgentNotifyConfig(c.req.raw, c.env));
+  apiApp.post('/agent/notify/config', (c) => handleAgentNotifyConfig(c.req.raw, c.env));
+  apiApp.post('/agent/notify/test', (c) => handleAgentNotifyTest(c.env));
 
   apiApp.get('/logs', async (c) => {
     const { LogService } = await import('../services/log-service.js');

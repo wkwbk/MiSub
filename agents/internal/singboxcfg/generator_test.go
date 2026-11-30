@@ -187,3 +187,180 @@ func TestSingboxBuildClientShareLinkUsesShareHostAndPortOverrides(t *testing.T) 
 		t.Fatalf("expected shareHost/sharePort override in hysteria2 link, got %s", link)
 	}
 }
+
+func TestRenderSingboxConfigWithRoutingOutboundsAndClashAPI(t *testing.T) {
+	inbounds := []protocol.InboundSpec{
+		{
+			ID:       "ib-hy2",
+			Tag:      "hysteria2-8443",
+			Protocol: "hysteria2",
+			Port:     8443,
+			Enabled:  true,
+			Clients:  []protocol.ClientSpec{{ID: "c1", Email: "alice", Password: "pw", Enable: true}},
+		},
+	}
+	outbounds := []protocol.OutboundSpec{
+		{ID: "ob-direct", Tag: "direct", Protocol: "freedom", DomainStrategy: "prefer_ipv4"},
+		{ID: "ob-blocked", Tag: "blocked", Protocol: "blackhole"},
+		{
+			ID:        "ob-relay",
+			Tag:       "relay-to-jp",
+			Protocol:  "vless",
+			IsDefault: true,
+			Settings: map[string]any{
+				"vnext": []map[string]any{
+					{
+						"address": "198.51.100.20",
+						"port":    443,
+						"users":   []map[string]any{{"id": "11111111-1111-1111-1111-111111111111", "flow": "xtls-rprx-vision"}},
+					},
+				},
+			},
+			StreamSettings: &protocol.StreamSettings{
+				Network:  "tcp",
+				Security: "reality",
+				RealitySettings: &protocol.RealitySettings{
+					ServerNames: []string{"www.microsoft.com"},
+					PublicKey:   "PUBKEY",
+					ShortIds:    []string{"abcd"},
+					Fingerprint: "chrome",
+				},
+			},
+		},
+		{
+			ID:       "ob-wg",
+			Tag:      "warp",
+			Protocol: "wireguard",
+			Settings: map[string]any{
+				"secretKey": "privkey",
+				"address":   []string{"172.16.0.2/32"},
+				"mtu":       1280,
+				"reserved":  []int{1, 2, 3},
+				"peers": []map[string]any{
+					{"publicKey": "peerpub", "endpoint": "engage.cloudflareclient.com:2408"},
+				},
+			},
+		},
+	}
+	rules := []protocol.RoutingRuleSpec{
+		{ID: "r-bt", Enabled: true, Protocol: []string{"bittorrent"}, OutboundTag: "blocked"},
+		{ID: "r-priv", Enabled: true, IP: []string{"geoip:private", "10.0.0.0/8"}, OutboundTag: "blocked"},
+		{ID: "r-xray-only", Enabled: true, InboundTag: []string{"vless-443"}, OutboundTag: "warp"},
+		{ID: "r-geosite-only", Enabled: true, Domain: []string{"geosite:openai"}, OutboundTag: "warp"},
+		{ID: "r-relay", Enabled: true, InboundTag: []string{"hysteria2-8443"}, OutboundTag: "relay-to-jp"},
+	}
+
+	rendered, err := RenderSingboxConfigWithRouting(inbounds, outbounds, rules)
+	if err != nil {
+		t.Fatalf("RenderSingboxConfigWithRouting failed: %v", err)
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(rendered), &parsed); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+
+	exp := parsed["experimental"].(map[string]any)
+	clash := exp["clash_api"].(map[string]any)
+	if clash["external_controller"] != DefaultClashAPIAddr {
+		t.Fatalf("expected clash_api external_controller=%s, got %#v", DefaultClashAPIAddr, clash)
+	}
+
+	if _, ok := parsed["dns"]; !ok {
+		t.Fatal("expected local dns server when direct outbound uses domain_strategy")
+	}
+
+	eps := parsed["endpoints"].([]any)
+	if len(eps) != 1 || eps[0].(map[string]any)["type"] != "wireguard" {
+		t.Fatalf("expected wireguard endpoint in top-level endpoints, got %#v", eps)
+	}
+
+	outs := parsed["outbounds"].([]any)
+	if len(outs) != 2 {
+		t.Fatalf("expected 2 outbounds (direct + vless relay, skipping deprecated block and wg endpoint), got %d: %#v", len(outs), outs)
+	}
+
+	route := parsed["route"].(map[string]any)
+	if route["final"] != "relay-to-jp" {
+		t.Fatalf("expected route.final=relay-to-jp, got %v", route["final"])
+	}
+	rList := route["rules"].([]any)
+	// sniff + r-bt + r-priv + r-relay = 4 (r-xray-only and r-geosite-only skipped)
+	if len(rList) != 4 {
+		t.Fatalf("expected 4 sing-box rules, got %d: %s", len(rList), rendered)
+	}
+	if rList[0].(map[string]any)["action"] != "sniff" {
+		t.Fatalf("expected leading sniff rule, got %#v", rList[0])
+	}
+	if rList[1].(map[string]any)["action"] != "reject" {
+		t.Fatalf("expected BT rule mapped to action=reject, got %#v", rList[1])
+	}
+	if rList[2].(map[string]any)["ip_is_private"] != true || rList[2].(map[string]any)["action"] != "reject" {
+		t.Fatalf("expected geoip:private mapped to ip_is_private+reject, got %#v", rList[2])
+	}
+}
+
+func TestAnyTLSRenderingAndHysteria2PortHopping(t *testing.T) {
+	hop, err := ValidatePortHopping(" 20000 - 30000 , 40000-41000 ")
+	if err != nil || hop != "20000-30000,40000-41000" {
+		t.Fatalf("ValidatePortHopping got (%q, %v)", hop, err)
+	}
+	if _, err := ValidatePortHopping("30000-20000"); err == nil {
+		t.Fatal("expected error for inverted port range")
+	}
+
+	hy2 := protocol.InboundSpec{
+		ID:       "ib-hy2-hop",
+		Tag:      "hysteria2-8443",
+		Remark:   "HY2-Hop",
+		Protocol: "hysteria2",
+		Port:     8443,
+		Enabled:  true,
+		Hysteria2Settings: &protocol.Hysteria2Settings{
+			PortHopping: hop,
+		},
+		Clients: []protocol.ClientSpec{{ID: "c1", Email: "u1", Password: "pw1", Enable: true}},
+	}
+	hy2Link := BuildClientShareLink(hy2, hy2.Clients[0], "edge.example.com")
+	if !strings.Contains(hy2Link, "mport=20000-30000%2C40000-41000") {
+		t.Fatalf("expected mport parameter in hy2 link, got %s", hy2Link)
+	}
+
+	anytlsIb := protocol.InboundSpec{
+		ID:       "ib-anytls",
+		Tag:      "anytls-443",
+		Remark:   "AnyTLS-Edge",
+		Protocol: "anytls",
+		Port:     443,
+		Enabled:  true,
+		StreamSettings: protocol.StreamSettings{
+			Network:  "tcp",
+			Security: "tls",
+			TLSSettings: &protocol.TLSSettings{
+				ServerName:    "any.example.com",
+				AllowInsecure: true,
+			},
+		},
+		Clients: []protocol.ClientSpec{{ID: "c2", Email: "u2", Password: "any-secret", Enable: true}},
+	}
+	anyLink := BuildClientShareLink(anytlsIb, anytlsIb.Clients[0], "edge.example.com")
+	if !strings.HasPrefix(anyLink, "anytls://any-secret@edge.example.com:443?") || !strings.Contains(anyLink, "sni=any.example.com") {
+		t.Fatalf("unexpected anytls link: %s", anyLink)
+	}
+
+	rendered, err := RenderSingboxConfig([]protocol.InboundSpec{anytlsIb})
+	if err != nil {
+		t.Fatalf("RenderSingboxConfig anytls failed: %v", err)
+	}
+	var parsed map[string]any
+	_ = json.Unmarshal([]byte(rendered), &parsed)
+	ibs := parsed["inbounds"].([]any)
+	first := ibs[0].(map[string]any)
+	if first["type"] != "anytls" {
+		t.Fatalf("expected anytls inbound type, got %#v", first)
+	}
+	tlsObj := first["tls"].(map[string]any)
+	if !strings.Contains(rendered, `"http/1.1"`) || tlsObj["server_name"] != "any.example.com" {
+		t.Fatalf("unexpected anytls TLS defaults: %#v", tlsObj)
+	}
+}

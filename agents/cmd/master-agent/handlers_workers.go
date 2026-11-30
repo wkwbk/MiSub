@@ -61,6 +61,15 @@ func (s *MasterServer) handleWorkers(w http.ResponseWriter, r *http.Request) {
 		cp.Online = now.Sub(wk.LastSeen) <= 30*time.Second
 		cp.ConfigVersion = s.state.Versions[wk.ID]
 		cp.InboundsCount = counts[wk.ID]
+		if cp.Online {
+			onlineCount := 0
+			for _, cnt := range s.workerOnlineUsers[wk.ID] {
+				if cnt > 0 {
+					onlineCount++
+				}
+			}
+			cp.OnlineUsersCount = onlineCount
+		}
 		list = append(list, cp)
 	}
 	s.mu.RUnlock()
@@ -101,6 +110,10 @@ func (s *MasterServer) handleWorkerDelete(w http.ResponseWriter, _ *http.Request
 	delete(s.activeSnapshot, workerID)
 	delete(s.workerLogs, workerID)
 	delete(s.pendingCommands, workerID)
+	delete(s.workerOnlineUsers, workerID)
+	delete(s.workerWasOnline, workerID)
+	delete(s.state.TrafficHistory, workerID)
+	delete(s.state.NetDiagHistory, workerID)
 
 	s.saveStateLocked()
 	workerName := wk.Name
@@ -149,6 +162,8 @@ func (s *MasterServer) handleWorkerSubroutes(w http.ResponseWriter, r *http.Requ
 		s.handleWorkerLogs(w, r, workerID)
 	case "config-preview":
 		s.handleWorkerConfigPreview(w, r, workerID)
+	case "netdiag":
+		s.handleWorkerNetDiag(w, r, workerID)
 	case "certs":
 		if itemID == "issue" {
 			s.handleWorkerCertIssue(w, r, workerID)
@@ -212,25 +227,27 @@ func (s *MasterServer) handleWorkerCommand(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var req struct {
-		Action      string `json:"action"`
-		ProxyPrefix string `json:"proxyPrefix,omitempty"`
+		Action         string `json:"action"`
+		ProxyPrefix    string `json:"proxyPrefix,omitempty"`
+		UseMasterProxy bool   `json:"useMasterProxy,omitempty"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
 	action := strings.TrimSpace(req.Action)
 	switch action {
-	case "restart_xray", "upgrade_xray", "restart_singbox", "upgrade_singbox":
+	case "restart_xray", "upgrade_xray", "restart_singbox", "upgrade_singbox", "upgrade_worker", "update_geodata", "run_netdiag":
 	default:
 		writeError(w, http.StatusBadRequest, "unsupported command action")
 		return
 	}
 
 	s.enqueueWorkerCommand(w, workerID, protocol.WorkerCommand{
-		ID:          fmt.Sprintf("cmd-%d", time.Now().UnixNano()),
-		Action:      action,
-		ProxyPrefix: strings.TrimSpace(req.ProxyPrefix),
-		CreatedAt:   time.Now().UTC(),
+		ID:             fmt.Sprintf("cmd-%d", time.Now().UnixNano()),
+		Action:         action,
+		ProxyPrefix:    strings.TrimSpace(req.ProxyPrefix),
+		UseMasterProxy: req.UseMasterProxy,
+		CreatedAt:      time.Now().UTC(),
 	})
 }
 
@@ -299,12 +316,13 @@ func (s *MasterServer) handleWorkerConfigPreview(w http.ResponseWriter, r *http.
 	workerName := wk.Name
 	s.mu.Unlock()
 
-	xrayCfg, err := xraycfg.RenderXrayConfig(inbounds, outbounds, rules)
+	effectiveInbounds, _ := planWorkerSniMux(inbounds)
+	xrayCfg, err := xraycfg.RenderXrayConfig(effectiveInbounds, outbounds, rules)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	sbCfg, err := singboxcfg.RenderSingboxConfig(inbounds)
+	sbCfg, err := singboxcfg.RenderSingboxConfigWithRouting(effectiveInbounds, outbounds, rules)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -341,6 +359,7 @@ func (s *MasterServer) handleWorkerOutbounds(w http.ResponseWriter, r *http.Requ
 			Remark         string                   `json:"remark"`
 			Protocol       string                   `json:"protocol"`
 			IsDefault      bool                     `json:"isDefault"`
+			DomainStrategy string                   `json:"domainStrategy"`
 			SourceURI      string                   `json:"sourceUri"`
 			Settings       map[string]any           `json:"settings"`
 			StreamSettings *protocol.StreamSettings `json:"streamSettings"`
@@ -355,6 +374,13 @@ func (s *MasterServer) handleWorkerOutbounds(w http.ResponseWriter, r *http.Requ
 			return
 		}
 
+		domainStrategy, err := xraycfg.NormalizeOutboundIPStrategy(req.DomainStrategy)
+		if err != nil {
+			s.mu.Unlock()
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
 		var ob protocol.OutboundSpec
 		if strings.TrimSpace(req.SourceURI) != "" {
 			imported, err := xraycfg.ImportOutboundFromURI(req.SourceURI, req.Tag, req.Remark)
@@ -365,6 +391,7 @@ func (s *MasterServer) handleWorkerOutbounds(w http.ResponseWriter, r *http.Requ
 			}
 			ob = *imported
 			ob.IsDefault = req.IsDefault
+			ob.DomainStrategy = domainStrategy
 		} else {
 			proto := strings.ToLower(strings.TrimSpace(req.Protocol))
 			if proto == "" {
@@ -376,6 +403,7 @@ func (s *MasterServer) handleWorkerOutbounds(w http.ResponseWriter, r *http.Requ
 			if proto == "wireguard" && len(req.Settings) == 0 {
 				ob = xraycfg.BuildWireGuardOutbound(tag, req.Remark, req.SecretKey, req.LocalAddress, req.PeerPublicKey, req.Endpoint, req.Reserved, req.MTU)
 				ob.IsDefault = req.IsDefault
+				ob.DomainStrategy = domainStrategy
 			} else {
 				rawID, _ := xraycfg.GenerateUUIDv4()
 				if tag == "" {
@@ -387,6 +415,7 @@ func (s *MasterServer) handleWorkerOutbounds(w http.ResponseWriter, r *http.Requ
 					Remark:         strings.TrimSpace(req.Remark),
 					Protocol:       proto,
 					IsDefault:      req.IsDefault,
+					DomainStrategy: domainStrategy,
 					Settings:       req.Settings,
 					StreamSettings: req.StreamSettings,
 					CreatedAt:      time.Now().UTC().Format(time.RFC3339),
@@ -423,7 +452,15 @@ func (s *MasterServer) handleWorkerOutbounds(w http.ResponseWriter, r *http.Requ
 			writeError(w, http.StatusBadRequest, "missing outbound id")
 			return
 		}
-		var req protocol.OutboundSpec
+		var req struct {
+			Tag            string                   `json:"tag"`
+			Remark         string                   `json:"remark"`
+			Protocol       string                   `json:"protocol"`
+			IsDefault      *bool                    `json:"isDefault"`
+			DomainStrategy *string                  `json:"domainStrategy"`
+			Settings       map[string]any           `json:"settings"`
+			StreamSettings *protocol.StreamSettings `json:"streamSettings"`
+		}
 		if !decodeJSONLocked(w, r, &req, &s.mu) {
 			return
 		}
@@ -439,13 +476,24 @@ func (s *MasterServer) handleWorkerOutbounds(w http.ResponseWriter, r *http.Requ
 			writeError(w, http.StatusNotFound, "outbound not found")
 			return
 		}
-		if req.IsDefault {
-			for i := range list {
-				list[i].IsDefault = false
+		if req.DomainStrategy != nil {
+			ds, err := xraycfg.NormalizeOutboundIPStrategy(*req.DomainStrategy)
+			if err != nil {
+				s.mu.Unlock()
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
 			}
-			list[idx].IsDefault = true
-		} else if req.Tag == "" && req.Remark == "" && req.Protocol == "" && req.Settings == nil {
-			list[idx].IsDefault = req.IsDefault
+			list[idx].DomainStrategy = ds
+		}
+		if req.IsDefault != nil {
+			if *req.IsDefault {
+				for i := range list {
+					list[i].IsDefault = false
+				}
+				list[idx].IsDefault = true
+			} else {
+				list[idx].IsDefault = false
+			}
 		}
 		if strings.TrimSpace(req.Tag) != "" {
 			list[idx].Tag = strings.TrimSpace(req.Tag)
@@ -753,8 +801,10 @@ func (s *MasterServer) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "worker not registered"})
 		return
 	}
+	prevLastError := wk.LastError
 	wk.LastSeen = time.Now()
 	wk.Online = true
+	s.workerWasOnline[req.ID] = true
 	wk.AppliedVersion = req.AppliedVersion
 	wk.XrayInstalled = req.XrayInstalled
 	wk.XrayRunning = req.XrayRunning
@@ -764,6 +814,19 @@ func (s *MasterServer) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 	wk.SingboxVersion = req.SingboxVersion
 	wk.DryRun = req.DryRun
 	wk.LastError = req.LastError
+
+	type pendingAlert struct {
+		key, eventType, title, body string
+	}
+	var pendingAlerts []pendingAlert
+	if strings.TrimSpace(req.LastError) != "" && req.LastError != prevLastError {
+		pendingAlerts = append(pendingAlerts, pendingAlert{
+			key:       "coreerr:" + req.ID,
+			eventType: "core_error",
+			title:     fmt.Sprintf("内核运行异常 · %s", wk.Name),
+			body:      req.LastError,
+		})
+	}
 	if req.Metrics != nil {
 		mc := *req.Metrics
 		wk.Metrics = &mc
@@ -787,11 +850,54 @@ func (s *MasterServer) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 	if req.Certs != nil {
 		wk.Certs = append([]protocol.CertInfo(nil), req.Certs...)
 	}
+	if len(req.OnlineUsers) > 0 {
+		cloned := make(map[string]int, len(req.OnlineUsers))
+		for email, cnt := range req.OnlineUsers {
+			clean := strings.TrimSpace(email)
+			if clean != "" && cnt > 0 {
+				cloned[clean] = cnt
+			}
+		}
+		if len(cloned) > 0 {
+			s.workerOnlineUsers[req.ID] = cloned
+		} else {
+			delete(s.workerOnlineUsers, req.ID)
+		}
+	} else {
+		delete(s.workerOnlineUsers, req.ID)
+	}
 
-	nowMs := time.Now().UnixMilli()
+	now := time.Now()
+	nowMs := now.UnixMilli()
 	stateDirty := false
+	if req.NetDiag != nil {
+		diagCopy := *req.NetDiag
+		diagCopy.Results = append([]protocol.NetDiagItem(nil), req.NetDiag.Results...)
+		wk.NetDiag = &diagCopy
+
+		latMap := make(map[string]int64, len(diagCopy.Results))
+		for _, item := range diagCopy.Results {
+			if item.Error == "" && item.AvgMs > 0 {
+				latMap[item.Carrier] = item.AvgMs
+			}
+		}
+		if s.state.NetDiagHistory == nil {
+			s.state.NetDiagHistory = make(map[string][]protocol.NetDiagHistoryPoint)
+		}
+		hist := append(s.state.NetDiagHistory[req.ID], protocol.NetDiagHistoryPoint{
+			TestedAt:  diagCopy.TestedAt,
+			Latencies: latMap,
+		})
+		if len(hist) > 24 {
+			hist = hist[len(hist)-24:]
+		}
+		s.state.NetDiagHistory[req.ID] = hist
+		stateDirty = true
+	}
+
 	if req.Traffic != nil {
 		hasInboundMap := len(req.Traffic.Inbounds) > 0
+		var workerDeltaUp, workerDeltaDown int64
 		for _, ib := range s.state.Inbounds {
 			if ib.WorkerID != req.ID {
 				continue
@@ -800,6 +906,8 @@ func (s *MasterServer) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 				if ibDelta, ok := req.Traffic.Inbounds[ib.Tag]; ok && (ibDelta.Up > 0 || ibDelta.Down > 0) {
 					ib.Up += ibDelta.Up
 					ib.Down += ibDelta.Down
+					workerDeltaUp += ibDelta.Up
+					workerDeltaDown += ibDelta.Down
 					stateDirty = true
 				}
 			}
@@ -811,13 +919,35 @@ func (s *MasterServer) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 					if !hasInboundMap {
 						ib.Up += uDelta.Up
 						ib.Down += uDelta.Down
+						workerDeltaUp += uDelta.Up
+						workerDeltaDown += uDelta.Down
 					}
 					stateDirty = true
+				}
+				if c.TotalGB > 0 && c.Enable {
+					used := c.Up + c.Down
+					if used*10 >= c.TotalGB*9 && used < c.TotalGB {
+						pendingAlerts = append(pendingAlerts, pendingAlert{
+							key:       fmt.Sprintf("quota90:%s:%s", req.ID, c.ID),
+							eventType: "quota_warning",
+							title:     fmt.Sprintf("用户流量达 90%% · %s", c.Email),
+							body:      fmt.Sprintf("主机 %s 入站「%s」用户 %s 已用 %.2f GB / %.2f GB。", wk.Name, ib.Remark, c.Email, float64(used)/(1024*1024*1024), float64(c.TotalGB)/(1024*1024*1024)),
+						})
+					}
 				}
 				quotaExceeded := c.TotalGB > 0 && (c.Up+c.Down) >= c.TotalGB
 				expired := c.ExpiryTime > 0 && c.ExpiryTime <= nowMs
 				if c.Enable && (quotaExceeded || expired) {
 					c.Enable = false
+					if quotaExceeded && !expired {
+						c.QuotaDisabled = true
+						pendingAlerts = append(pendingAlerts, pendingAlert{
+							key:       fmt.Sprintf("quota100:%s:%s", req.ID, c.ID),
+							eventType: "quota_warning",
+							title:     fmt.Sprintf("用户流量耗尽已停用 · %s", c.Email),
+							body:      fmt.Sprintf("主机 %s 入站「%s」用户 %s 已触发配额上限并自动停用。", wk.Name, ib.Remark, c.Email),
+						})
+					}
 					s.state.Versions[req.ID]++
 					stateDirty = true
 					log.Printf("[master] auto-disabled client %s on worker %s (quotaExceeded=%v expired=%v, used=%d/%d)",
@@ -825,16 +955,70 @@ func (s *MasterServer) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 				}
 			}
 		}
-		if stateDirty {
-			s.activeSnapshot[req.ID] = s.workerActiveSignatureLocked(req.ID, nowMs)
-			s.saveStateLocked()
+		if workerDeltaUp > 0 || workerDeltaDown > 0 {
+			hourKey := now.Format("2006-01-02 15:00")
+			if s.state.TrafficHistory == nil {
+				s.state.TrafficHistory = make(map[string][]protocol.TrafficBucket)
+			}
+			buckets := s.state.TrafficHistory[req.ID]
+			if len(buckets) > 0 && buckets[len(buckets)-1].Hour == hourKey {
+				buckets[len(buckets)-1].Up += workerDeltaUp
+				buckets[len(buckets)-1].Down += workerDeltaDown
+			} else {
+				buckets = append(buckets, protocol.TrafficBucket{
+					Hour: hourKey,
+					Up:   workerDeltaUp,
+					Down: workerDeltaDown,
+				})
+				if len(buckets) > 24 {
+					buckets = buckets[len(buckets)-24:]
+				}
+			}
+			s.state.TrafficHistory[req.ID] = buckets
+			stateDirty = true
 		}
+	}
+
+	// Evaluate per-client concurrent online IP limit (2 consecutive over-limit strikes -> alert)
+	if len(req.OnlineUserIPs) > 0 {
+		for _, ib := range s.state.Inbounds {
+			if ib.WorkerID != req.ID || !ib.Enabled {
+				continue
+			}
+			for _, c := range ib.Clients {
+				if !c.Enable || c.MaxOnlineIPs <= 0 {
+					continue
+				}
+				ips := req.OnlineUserIPs[c.Email]
+				strikeKey := req.ID + ":" + c.ID
+				if len(ips) > c.MaxOnlineIPs {
+					s.ipLimitStrikes[strikeKey]++
+					if s.ipLimitStrikes[strikeKey] >= 2 {
+						pendingAlerts = append(pendingAlerts, pendingAlert{
+							key:       "maxip:" + strikeKey,
+							eventType: "max_ip_alert",
+							title:     fmt.Sprintf("并发 IP 超限告警 · %s", c.Email),
+							body:      fmt.Sprintf("主机 %s 用户 %s 当前活跃 IP 数 %d（上限 %d）：%s", wk.Name, c.Email, len(ips), c.MaxOnlineIPs, strings.Join(ips, ", ")),
+						})
+					}
+				} else {
+					delete(s.ipLimitStrikes, strikeKey)
+				}
+			}
+		}
+	}
+
+	if stateDirty {
+		s.activeSnapshot[req.ID] = s.workerActiveSignatureLocked(req.ID, nowMs)
+		s.saveStateLocked()
 	}
 
 	desiredVer := s.state.Versions[req.ID]
 	needsUpdate := req.AppliedVersion < desiredVer
 	var renderedConfig string
 	var renderedSingboxConfig string
+	var portHoppingRules []protocol.PortHopRule
+	var sniMuxConfigs []protocol.SniMuxConfig
 	if needsUpdate {
 		inbounds := make([]protocol.InboundSpec, 0)
 		for _, ib := range s.state.Inbounds {
@@ -842,8 +1026,11 @@ func (s *MasterServer) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 				inbounds = append(inbounds, *ib)
 			}
 		}
+		effectiveInbounds, muxConfigs := planWorkerSniMux(inbounds)
+		sniMuxConfigs = muxConfigs
 		outbounds := s.ensureDefaultOutboundsLocked(req.ID)
-		cfg, err := xraycfg.RenderXrayConfig(inbounds, outbounds, s.state.Rules[req.ID])
+		rules := s.state.Rules[req.ID]
+		cfg, err := xraycfg.RenderXrayConfig(effectiveInbounds, outbounds, rules)
 		if err != nil {
 			s.mu.Unlock()
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
@@ -851,13 +1038,22 @@ func (s *MasterServer) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 		}
 		renderedConfig = cfg
 
-		sbCfg, err := singboxcfg.RenderSingboxConfig(inbounds)
+		sbCfg, err := singboxcfg.RenderSingboxConfigWithRouting(effectiveInbounds, outbounds, rules)
 		if err != nil {
 			s.mu.Unlock()
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		renderedSingboxConfig = sbCfg
+
+		for _, ib := range inbounds {
+			if ib.Enabled && strings.EqualFold(ib.Protocol, "hysteria2") && ib.Hysteria2Settings != nil && strings.TrimSpace(ib.Hysteria2Settings.PortHopping) != "" {
+				portHoppingRules = append(portHoppingRules, protocol.PortHopRule{
+					Port:   ib.Port,
+					Ranges: strings.TrimSpace(ib.Hysteria2Settings.PortHopping),
+				})
+			}
+		}
 	}
 	cmds := s.pendingCommands[req.ID]
 	if len(cmds) > 0 {
@@ -865,12 +1061,18 @@ func (s *MasterServer) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 	}
 	s.mu.Unlock()
 
+	for _, al := range pendingAlerts {
+		s.dispatchAlertAsync(al.key, al.eventType, al.title, al.body)
+	}
+
 	writeJSON(w, http.StatusOK, protocol.WorkerHeartbeatResponse{
 		OK:            true,
 		ConfigVersion: desiredVer,
 		NeedsUpdate:   needsUpdate,
 		XrayConfig:    renderedConfig,
 		SingboxConfig: renderedSingboxConfig,
+		PortHopping:   portHoppingRules,
+		SniMux:        sniMuxConfigs,
 		Commands:      cmds,
 	})
 }

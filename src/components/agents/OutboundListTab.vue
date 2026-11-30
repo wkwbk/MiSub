@@ -3,7 +3,12 @@ import { reactive, ref } from 'vue';
 import { request } from '@/lib/http.js';
 import Select from '@/components/ui/Select.vue';
 import Switch from '@/components/ui/Switch.vue';
-import { OUTBOUND_PROTOCOL_OPTIONS, splitCommaList } from './constants.js';
+import {
+  OUTBOUND_IP_STRATEGY_OPTIONS,
+  OUTBOUND_PROTOCOL_OPTIONS,
+  formatIPStrategyLabel,
+  splitCommaList,
+} from './constants.js';
 import type { OutboundSpec, WorkerInfo } from './types.js';
 
 const props = defineProps<{
@@ -28,6 +33,7 @@ const manualOutbound = reactive({
   tag: '',
   remark: '',
   isDefault: false,
+  domainStrategy: 'auto',
   socksHost: '',
   socksPort: 1080,
   socksUser: '',
@@ -87,6 +93,7 @@ async function addManualOutbound() {
       tag: manualOutbound.tag.trim(),
       remark: manualOutbound.remark.trim(),
       isDefault: manualOutbound.isDefault,
+      ...(manualOutbound.protocol === 'freedom' ? { domainStrategy: manualOutbound.domainStrategy } : {}),
     };
     if (manualOutbound.protocol === 'socks') {
       body.settings = {
@@ -237,6 +244,16 @@ async function deleteOutbound(ob: OutboundSpec) {
           </div>
         </div>
 
+        <div v-if="manualOutbound.protocol === 'freedom'" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+          <div class="space-y-1">
+            <span class="block text-fg-muted">直连 IP 优先级策略</span>
+            <Select v-model="manualOutbound.domainStrategy" :options="OUTBOUND_IP_STRATEGY_OPTIONS" size="sm" />
+          </div>
+          <p class="text-[11px] text-fg-muted pt-4">
+            双栈主机解锁流媒体或 AI 服务时可限定优先或仅使用 IPv4 / IPv6 出口。
+          </p>
+        </div>
+
         <div v-if="manualOutbound.protocol === 'socks'" class="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
           <input v-model="manualOutbound.socksHost" type="text" placeholder="SOCKS 服务器 IP/域名" class="h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
           <input v-model.number="manualOutbound.socksPort" type="number" placeholder="端口" class="h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
@@ -280,7 +297,15 @@ async function deleteOutbound(ob: OutboundSpec) {
             <tr v-for="ob in outbounds" :key="ob.id || ob.tag" class="border-b border-line/50 last:border-0 hover:bg-hover/40 transition-colors">
               <td class="py-2.5 px-3 font-mono font-semibold text-fg">{{ ob.tag }}</td>
               <td class="py-2.5 px-3 uppercase font-mono text-fg">{{ ob.protocol }}</td>
-              <td class="py-2.5 px-3 text-fg-muted">{{ ob.remark || '-' }}</td>
+              <td class="py-2.5 px-3 text-fg-muted">
+                <span>{{ ob.remark || '-' }}</span>
+                <span
+                  v-if="ob.protocol === 'freedom' && ob.domainStrategy && ob.domainStrategy !== 'auto'"
+                  class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded border border-line bg-inset text-[10px] font-mono text-fg-muted"
+                >
+                  {{ formatIPStrategyLabel(ob.domainStrategy) }}
+                </span>
+              </td>
               <td class="py-2.5 px-3">
                 <span
                   v-if="ob.isDefault"

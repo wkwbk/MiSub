@@ -532,6 +532,44 @@ export function handleAgentInboundDelete(
   });
 }
 
+export async function handleAgentInboundsBatch(
+  request: Request,
+  env: Env,
+  context: BoundRequestContext | null,
+): Promise<Response> {
+  const rawBody = await readJsonObject(request).catch(() => null);
+  if (!rawBody || typeof rawBody.action !== 'string' || !Array.isArray(rawBody.ids)) {
+    return createErrorResponse('Invalid batch payload', 400);
+  }
+  return proxyToMasterAgent(env, '/api/v1/inbounds/batch', {
+    method: 'POST',
+    body: {
+      action: rawBody.action,
+      ids: rawBody.ids,
+    },
+    timeoutMs: 25000,
+    onSuccess: async (result) => {
+      let syncedCount = 0;
+      let removedCount = 0;
+      const updatedInbounds = Array.isArray(result.data.updatedInbounds)
+        ? (result.data.updatedInbounds as unknown as UpstreamInbound[])
+        : [];
+      for (const ib of updatedInbounds) {
+        const stats = await syncInboundClientsToMiSub(env, context, ib);
+        syncedCount += stats.syncedCount;
+        removedCount += stats.removedCount;
+      }
+      const deletedIds = Array.isArray(result.data.deletedIds)
+        ? result.data.deletedIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : [];
+      for (const id of deletedIds) {
+        removedCount += await removeInboundNodesFromMiSub(env, context, id);
+      }
+      return { syncedCount, removedCount };
+    },
+  });
+}
+
 export async function handleAgentInboundClientOp(
   request: Request,
   env: Env,
@@ -662,7 +700,38 @@ export async function handleAgentWorkerCommand(
     body: {
       action: rawBody.action,
       proxyPrefix: typeof rawBody.proxyPrefix === 'string' ? rawBody.proxyPrefix : undefined,
+      useMasterProxy: Boolean(rawBody.useMasterProxy),
     },
+  });
+}
+
+export function handleAgentWorkerNetDiag(env: Env, workerId: string): Promise<Response> {
+  return proxyToMasterAgent(env, `/api/v1/workers/${encodeURIComponent(workerId.trim())}/netdiag`, {
+    method: 'GET',
+    timeoutMs: 12000,
+  });
+}
+
+export async function handleAgentNotifyConfig(request: Request, env: Env): Promise<Response> {
+  if (request.method === 'GET') {
+    return proxyToMasterAgent(env, '/api/v1/notify/config', { method: 'GET', timeoutMs: 12000 });
+  }
+  const rawBody = await readJsonObject(request).catch(() => null);
+  if (!rawBody) {
+    return createErrorResponse('Invalid JSON payload', 400);
+  }
+  return proxyToMasterAgent(env, '/api/v1/notify/config', {
+    method: 'POST',
+    body: rawBody,
+    timeoutMs: 12000,
+  });
+}
+
+export function handleAgentNotifyTest(env: Env): Promise<Response> {
+  return proxyToMasterAgent(env, '/api/v1/notify/test', {
+    method: 'POST',
+    body: {},
+    timeoutMs: 20000,
   });
 }
 

@@ -26,6 +26,9 @@ type XraySupervisor struct {
 	mu           sync.Mutex
 	xrayBin      string
 	configPath   string
+	xrayAPI      string
+	masterBase   string
+	workerToken  string
 	dryRun       bool
 	logs         *sysmon.RingLog
 	cmd          *exec.Cmd
@@ -35,6 +38,7 @@ type XraySupervisor struct {
 	startupGrace time.Duration
 	validateFn   func(binPath, cfgPath string) error
 	commandFn    func(ctx context.Context, binPath string, args ...string) *exec.Cmd
+	hotDiffFn    func(binPath, apiAddr string, ops []XrayClientDiffOp) error
 }
 
 func copyFileAtomic(src, dst string, perm os.FileMode) error {
@@ -146,6 +150,47 @@ func (s *XraySupervisor) ApplyConfig(configJSON string) error {
 		s.lastError = err.Error()
 		return err
 	}
+
+	// Zero-downtime hot diff path: when Xray is already running and only inbound clients changed,
+	// apply incremental mutations via Xray HandlerService without restarting the core process.
+	if s.running && !s.dryRun {
+		if oldBytes, readErr := os.ReadFile(s.configPath); readErr == nil {
+			if ops, canHot := ComputeXrayClientDiff(string(oldBytes), configJSON); canHot {
+				if binPath, binErr := s.resolveBinaryLocked(); binErr == nil {
+					if len(ops) == 0 {
+						tmpSame := candidateTempPath(s.configPath)
+						if wErr := os.WriteFile(tmpSame, []byte(configJSON), 0o600); wErr == nil {
+							_ = os.Rename(tmpSame, s.configPath)
+							_ = copyFileAtomic(s.configPath, s.lastGoodPath(), 0o600)
+						}
+						s.lastError = ""
+						return nil
+					}
+					if diffErr := s.applyHotDiffLocked(binPath, ops); diffErr == nil {
+						tmpHot := candidateTempPath(s.configPath)
+						if wErr := os.WriteFile(tmpHot, []byte(configJSON), 0o600); wErr != nil {
+							s.lastError = wErr.Error()
+							return wErr
+						}
+						if rErr := os.Rename(tmpHot, s.configPath); rErr != nil {
+							_ = os.Remove(tmpHot)
+							s.lastError = rErr.Error()
+							return rErr
+						}
+						_ = copyFileAtomic(s.configPath, s.lastGoodPath(), 0o600)
+						s.lastError = ""
+						msg := fmt.Sprintf("hot-updated %d client change(s) without restarting xray-core", len(ops))
+						log.Printf("[worker] %s", msg)
+						s.logs.AppendLine("[worker] " + msg)
+						return nil
+					} else {
+						s.logs.AppendLine(fmt.Sprintf("[worker] xray hot-diff fallback to full reload: %v", diffErr))
+					}
+				}
+			}
+		}
+	}
+
 	tmp := candidateTempPath(s.configPath)
 	if err := os.WriteFile(tmp, []byte(configJSON), 0o600); err != nil {
 		s.lastError = err.Error()
@@ -368,6 +413,20 @@ func applyGitHubProxyPrefix(rawURL, proxyPrefix string) string {
 	return prefix + rawURL
 }
 
+func newDownloadRequest(ctx context.Context, rawURL, proxyPrefix, masterBase, workerToken string) (*http.Request, error) {
+	finalURL := applyGitHubProxyPrefix(rawURL, proxyPrefix)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, finalURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "misub-worker-agent")
+	cleanMaster := strings.TrimRight(strings.TrimSpace(masterBase), "/")
+	if cleanMaster != "" && strings.HasPrefix(finalURL, cleanMaster+"/") && strings.TrimSpace(workerToken) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(workerToken))
+	}
+	return req, nil
+}
+
 func (s *XraySupervisor) UpgradeXray(ctx context.Context, proxyPrefix string) (string, error) {
 	assetName, err := xrayZipAssetName(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
@@ -379,9 +438,8 @@ func (s *XraySupervisor) UpgradeXray(ctx context.Context, proxyPrefix string) (s
 	downloadURL := "https://github.com/XTLS/Xray-core/releases/latest/download/" + assetName
 	tagName := "latest"
 
-	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, releaseURL, nil); err == nil {
+	if req, err := newDownloadRequest(ctx, releaseURL, proxyPrefix, s.masterBase, s.workerToken); err == nil {
 		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("User-Agent", "misub-worker-agent")
 		if resp, err := downloadClient.Do(req); err == nil {
 			defer resp.Body.Close()
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
@@ -407,20 +465,18 @@ func (s *XraySupervisor) UpgradeXray(ctx context.Context, proxyPrefix string) (s
 		}
 	}
 
-	finalURL := applyGitHubProxyPrefix(downloadURL, proxyPrefix)
 	s.logs.AppendLine(fmt.Sprintf("[worker] downloading %s (%s)...", assetName, tagName))
-	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, finalURL, nil)
+	dlReq, err := newDownloadRequest(ctx, downloadURL, proxyPrefix, s.masterBase, s.workerToken)
 	if err != nil {
 		return "", err
 	}
-	dlReq.Header.Set("User-Agent", "misub-worker-agent")
 	dlResp, err := downloadClient.Do(dlReq)
 	if err != nil {
 		return "", fmt.Errorf("download xray archive failed: %w", err)
 	}
 	defer dlResp.Body.Close()
 	if dlResp.StatusCode < 200 || dlResp.StatusCode >= 300 {
-		return "", fmt.Errorf("download xray archive HTTP %d from %s", dlResp.StatusCode, finalURL)
+		return "", fmt.Errorf("download xray archive HTTP %d from %s", dlResp.StatusCode, dlReq.URL.String())
 	}
 
 	tmpZip, err := os.CreateTemp("", "misub-xray-*.zip")
@@ -536,4 +592,118 @@ func (s *XraySupervisor) UpgradeXray(ctx context.Context, proxyPrefix string) (s
 	}
 	s.logs.AppendLine(fmt.Sprintf("[worker] upgraded xray-core to %s (%s)", ver, targetPath))
 	return ver, nil
+}
+
+// UpdateGeodata downloads fresh geoip.dat and geosite.dat files, backs up existing files,
+// atomically swaps them in place, and rolls back if Xray fails to restart.
+func (s *XraySupervisor) UpdateGeodata(ctx context.Context, proxyPrefix string) (string, error) {
+	assetDir := strings.TrimSpace(os.Getenv("XRAY_LOCATION_ASSET"))
+	if assetDir == "" {
+		if resolved, err := exec.LookPath(s.xrayBin); err == nil {
+			assetDir = filepath.Dir(resolved)
+		} else if filepath.IsAbs(s.xrayBin) {
+			assetDir = filepath.Dir(s.xrayBin)
+		} else if runtime.GOOS == "linux" {
+			assetDir = "/usr/local/share/xray"
+		} else {
+			assetDir = filepath.Join(".", "data", "worker", "bin")
+		}
+	}
+	if err := os.MkdirAll(assetDir, 0o755); err != nil {
+		return "", err
+	}
+
+	downloadClient := &http.Client{Timeout: 90 * time.Second}
+	files := []string{"geoip.dat", "geosite.dat"}
+	staged := make(map[string]string, len(files))
+	backups := make(map[string]bool, len(files))
+
+	cleanupStaged := func() {
+		for _, p := range staged {
+			_ = os.Remove(p)
+		}
+	}
+
+	for _, name := range files {
+		rawURL := "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/" + name
+		s.logs.AppendLine(fmt.Sprintf("[worker] downloading %s...", name))
+		req, err := newDownloadRequest(ctx, rawURL, proxyPrefix, s.masterBase, s.workerToken)
+		if err != nil {
+			cleanupStaged()
+			return "", err
+		}
+		resp, err := downloadClient.Do(req)
+		if err != nil {
+			cleanupStaged()
+			return "", fmt.Errorf("download %s failed: %w", name, err)
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			_ = resp.Body.Close()
+			cleanupStaged()
+			return "", fmt.Errorf("download %s HTTP %d", name, resp.StatusCode)
+		}
+
+		dst := filepath.Join(assetDir, name)
+		tmp := dst + ".new"
+		fOut, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			_ = resp.Body.Close()
+			cleanupStaged()
+			return "", err
+		}
+		written, copyErr := io.Copy(fOut, resp.Body)
+		_ = resp.Body.Close()
+		closeErr := fOut.Close()
+		if copyErr != nil || closeErr != nil || written == 0 {
+			_ = os.Remove(tmp)
+			cleanupStaged()
+			return "", fmt.Errorf("save %s failed (bytes=%d): %v / %v", name, written, copyErr, closeErr)
+		}
+		staged[name] = tmp
+	}
+
+	for _, name := range files {
+		dst := filepath.Join(assetDir, name)
+		bak := dst + ".bak"
+		if _, err := os.Stat(dst); err == nil {
+			if err := copyFileAtomic(dst, bak, 0o644); err == nil {
+				backups[name] = true
+			}
+		}
+		if err := os.Rename(staged[name], dst); err != nil {
+			_ = os.Remove(staged[name])
+			for prevName, hadBak := range backups {
+				if hadBak {
+					_ = copyFileAtomic(filepath.Join(assetDir, prevName+".bak"), filepath.Join(assetDir, prevName), 0o644)
+				}
+			}
+			return "", fmt.Errorf("install %s failed: %w", name, err)
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := os.Stat(s.configPath); err == nil && !s.dryRun {
+		if _, err := s.resolveBinaryLocked(); err == nil {
+			if err := s.startLocked(true); err != nil {
+				s.logs.AppendLine("[worker] xray restart failed after geodata update; rolling back geodata")
+				for name, hadBak := range backups {
+					if hadBak {
+						_ = copyFileAtomic(filepath.Join(assetDir, name+".bak"), filepath.Join(assetDir, name), 0o644)
+					}
+				}
+				_ = s.startLocked(true)
+				return "", fmt.Errorf("geodata update broke xray startup (rolled back): %w", err)
+			}
+		}
+	}
+
+	for name, hadBak := range backups {
+		if hadBak {
+			_ = os.Remove(filepath.Join(assetDir, name+".bak"))
+		}
+	}
+	msg := fmt.Sprintf("updated geoip.dat & geosite.dat in %s", assetDir)
+	s.logs.AppendLine("[worker] " + msg)
+	return msg, nil
 }

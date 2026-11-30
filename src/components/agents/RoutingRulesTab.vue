@@ -4,7 +4,7 @@ import { Code2 } from '@lucide/vue';
 import { request } from '@/lib/http.js';
 import Select from '@/components/ui/Select.vue';
 import Switch from '@/components/ui/Switch.vue';
-import { ROUTING_QUICK_DOMAINS, ROUTING_QUICK_IPS, splitCommaList } from './constants.js';
+import { OUTBOUND_IP_STRATEGY_OPTIONS, ROUTING_QUICK_DOMAINS, ROUTING_QUICK_IPS, splitCommaList } from './constants.js';
 import type { InboundSpec, OutboundSpec, RoutingRuleSpec, WorkerInfo } from './types.js';
 
 const props = defineProps<{
@@ -59,6 +59,40 @@ const customOutboundTagOptions = computed(() =>
 const defaultOutboundTag = computed(
   () => props.outbounds.find((o) => o.isDefault)?.tag || props.outbounds[0]?.tag || 'direct',
 );
+
+const directFreedomOutbound = computed(
+  () =>
+    props.outbounds.find((o) => o.tag === 'direct') ||
+    props.outbounds.find((o) => o.protocol === 'freedom') ||
+    null,
+);
+
+const directIPStrategy = computed(() => directFreedomOutbound.value?.domainStrategy || 'auto');
+
+async function handleDirectIPStrategySelect(strategy: string) {
+  const wk = props.worker;
+  const ob = directFreedomOutbound.value;
+  if (!wk || !ob) return;
+  const normalized = strategy === 'auto' ? '' : strategy;
+  if ((ob.domainStrategy || '') === normalized) return;
+  savingRouting.value = true;
+  try {
+    const res = await request<{ success: boolean; outbounds?: OutboundSpec[]; error?: string }>(
+      `/api/agent/workers/${encodeURIComponent(wk.id)}/outbounds/${encodeURIComponent(ob.id)}`,
+      { method: 'PUT', body: JSON.stringify({ domainStrategy: strategy }) },
+    );
+    if (res.success && Array.isArray(res.outbounds)) {
+      emit('update:outbounds', res.outbounds);
+      emit('flash', `已更新直连出站「${ob.tag}」IP 策略并下发双内核配置`);
+    } else {
+      emit('flash', res.error || '更新出站 IP 策略失败', true);
+    }
+  } catch (err) {
+    emit('flash', err instanceof Error ? err.message : String(err), true);
+  } finally {
+    savingRouting.value = false;
+  }
+}
 
 const isBlockBTEnabled = computed(() =>
   props.rules.some(
@@ -303,7 +337,7 @@ async function toggleBasicRoutingRule(kind: 'bt' | 'private', nextEnabled: boole
             预览原始 JSON 配置
           </button>
         </div>
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-center">
           <div class="space-y-1">
             <span class="block text-fg-muted">默认全局出站</span>
             <Select
@@ -311,6 +345,16 @@ async function toggleBasicRoutingRule(kind: 'bt' | 'private', nextEnabled: boole
               :options="outboundTagOptions"
               size="sm"
               @update:model-value="(val) => handleDefaultOutboundSelect(String(val))"
+            />
+          </div>
+          <div class="space-y-1">
+            <span class="block text-fg-muted">直连出站 IP 策略</span>
+            <Select
+              :model-value="directIPStrategy"
+              :options="OUTBOUND_IP_STRATEGY_OPTIONS"
+              :disabled="!directFreedomOutbound || savingRouting"
+              size="sm"
+              @update:model-value="(val) => handleDirectIPStrategySelect(String(val))"
             />
           </div>
           <div class="pt-3 sm:pt-4">

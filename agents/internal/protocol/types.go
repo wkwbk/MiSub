@@ -22,11 +22,13 @@ type WorkerInfo struct {
 	AppliedVersion int64     `json:"appliedVersion"`
 	InboundsCount  int       `json:"inboundsCount"`
 	Online            bool           `json:"online"`
+	OnlineUsersCount  int            `json:"onlineUsersCount,omitempty"`
 	LastSeen          time.Time      `json:"lastSeen"`
 	LastError         string         `json:"lastError,omitempty"`
 	Metrics           *HostMetrics   `json:"metrics,omitempty"`
 	LastCommandResult *CommandResult `json:"lastCommandResult,omitempty"`
 	Certs             []CertInfo     `json:"certs,omitempty"`
+	NetDiag           *NetDiagReport `json:"netDiag,omitempty"`
 }
 
 // CertInfo describes a TLS certificate managed locally on a Worker node.
@@ -70,10 +72,11 @@ type HostMetrics struct {
 
 // WorkerCommand represents a queued control action sent from Master to Worker.
 type WorkerCommand struct {
-	ID          string    `json:"id"`
-	Action      string    `json:"action"` // restart_xray | upgrade_xray | issue_cert | sync_cert
-	ProxyPrefix string    `json:"proxyPrefix,omitempty"`
-	Domain      string    `json:"domain,omitempty"`
+	ID             string    `json:"id"`
+	Action         string    `json:"action"` // restart_xray | upgrade_xray | restart_singbox | upgrade_singbox | upgrade_worker | update_geodata | issue_cert | sync_cert | run_netdiag
+	ProxyPrefix    string    `json:"proxyPrefix,omitempty"`
+	UseMasterProxy bool      `json:"useMasterProxy,omitempty"`
+	Domain         string    `json:"domain,omitempty"`
 	Email       string    `json:"email,omitempty"`
 	CertPEM     string    `json:"certPem,omitempty"`
 	KeyPEM      string    `json:"keyPem,omitempty"`
@@ -96,11 +99,16 @@ type ClientSpec struct {
 	UUID       string `json:"uuid,omitempty"`
 	Password   string `json:"password,omitempty"`
 	Flow       string `json:"flow,omitempty"`
-	Enable     bool   `json:"enable"`
-	ExpiryTime int64  `json:"expiryTime"` // Unix milliseconds, 0 = never expires
-	TotalGB    int64  `json:"totalGB"`    // Traffic limit in bytes, 0 = unlimited
-	Up         int64  `json:"up"`         // Accumulated uplink bytes
-	Down       int64  `json:"down"`       // Accumulated downlink bytes
+	Enable        bool   `json:"enable"`
+	ExpiryTime    int64  `json:"expiryTime"` // Unix milliseconds, 0 = never expires
+	TotalGB       int64  `json:"totalGB"`    // Traffic limit in bytes, 0 = unlimited
+	ResetDay      int    `json:"resetDay,omitempty"`
+	LastResetAt   int64  `json:"lastResetAt,omitempty"`
+	QuotaDisabled bool   `json:"quotaDisabled,omitempty"`
+	MaxOnlineIPs  int    `json:"maxOnlineIps,omitempty"`
+	Online        bool   `json:"online,omitempty"`
+	Up            int64  `json:"up"`         // Accumulated uplink bytes
+	Down          int64  `json:"down"`       // Accumulated downlink bytes
 	SubSync    bool   `json:"subSync"`    // Sync this client's shareLink to MiSub
 	ShareLink  string `json:"shareLink,omitempty"`
 }
@@ -146,6 +154,7 @@ type Hysteria2Settings struct {
 	ObfsType              string `json:"obfsType,omitempty"` // "" | "salamander"
 	ObfsPassword          string `json:"obfsPassword,omitempty"`
 	IgnoreClientBandwidth bool   `json:"ignoreClientBandwidth,omitempty"`
+	PortHopping           string `json:"portHopping,omitempty"` // e.g. "20000-30000"
 }
 
 // TuicSettings configures sing-box TUIC v5 protocol options.
@@ -189,12 +198,13 @@ type InboundSpec struct {
 	WorkerID          string             `json:"workerId"`
 	Tag               string             `json:"tag"`
 	Remark            string             `json:"remark"`
-	Protocol          string             `json:"protocol"` // vless | vmess | trojan | shadowsocks | hysteria2 | tuic
+	Protocol              string             `json:"protocol"` // vless | vmess | trojan | shadowsocks | hysteria2 | tuic | anytls
 	Listen                string             `json:"listen"`
 	Port                  int                `json:"port"`
 	ShareHost             string             `json:"shareHost,omitempty"`
 	SharePort             int                `json:"sharePort,omitempty"`
 	Enabled               bool               `json:"enabled"`
+	SniMux                bool               `json:"sniMux,omitempty"`
 	Method                string             `json:"method,omitempty"`   // Shadowsocks cipher method
 	Password              string             `json:"password,omitempty"` // Shadowsocks server password (required for SS2022 multi-user)
 	TotalGB               int64              `json:"totalGB,omitempty"`  // Inbound-level quota in bytes (0 = unlimited)
@@ -206,6 +216,7 @@ type InboundSpec struct {
 	Clients               []ClientSpec       `json:"clients"`
 	Up                    int64              `json:"up"`   // Accumulated inbound uplink bytes
 	Down                  int64              `json:"down"` // Accumulated inbound downlink bytes
+	OnlineCount           int                `json:"onlineCount,omitempty"`
 	ShareLink             string             `json:"shareLink,omitempty"`             // Primary (first enabled) client's shareLink for quick display
 	RelayTargetWorkerID   string             `json:"relayTargetWorkerId,omitempty"`   // Optional multi-machine relay landing worker
 	RelayLandingInboundID string             `json:"relayLandingInboundId,omitempty"` // Referenced landing inbound ID on target worker
@@ -220,6 +231,7 @@ type OutboundSpec struct {
 	Remark         string          `json:"remark,omitempty"`
 	Protocol       string          `json:"protocol"` // freedom | blackhole | vless | vmess | trojan | socks | wireguard
 	IsDefault      bool            `json:"isDefault,omitempty"`
+	DomainStrategy string          `json:"domainStrategy,omitempty"` // "" | auto | ipv4_only | ipv6_only | prefer_ipv4 | prefer_ipv6
 	SourceURI      string          `json:"sourceUri,omitempty"`
 	Settings       map[string]any  `json:"settings,omitempty"`
 	StreamSettings *StreamSettings `json:"streamSettings,omitempty"`
@@ -243,12 +255,13 @@ type RoutingRuleSpec struct {
 type UpsertInboundRequest struct {
 	WorkerID            string             `json:"workerId"`
 	Remark              string             `json:"remark"`
-	Protocol            string             `json:"protocol"` // vless | vmess | trojan | shadowsocks | hysteria2 | tuic
+	Protocol            string             `json:"protocol"` // vless | vmess | trojan | shadowsocks | hysteria2 | tuic | anytls
 	Port                int                `json:"port"`
 	Listen              string             `json:"listen,omitempty"`
 	ShareHost           string             `json:"shareHost,omitempty"`
 	SharePort           int                `json:"sharePort,omitempty"`
 	Enabled             *bool              `json:"enabled,omitempty"`
+	SniMux              bool               `json:"sniMux,omitempty"`
 	Method              string             `json:"method,omitempty"`
 	Password            string             `json:"password,omitempty"`
 	TotalGB             int64              `json:"totalGB,omitempty"`
@@ -302,10 +315,13 @@ type WorkerHeartbeatRequest struct {
 	DryRun           bool            `json:"dryRun"`
 	LastError      string          `json:"lastError,omitempty"`
 	Traffic        *TrafficReport  `json:"traffic,omitempty"`
+	OnlineUsers    map[string]int  `json:"onlineUsers,omitempty"`
+	OnlineUserIPs  map[string][]string `json:"onlineUserIps,omitempty"`
 	Metrics        *HostMetrics    `json:"metrics,omitempty"`
 	RecentLogs     []string        `json:"recentLogs,omitempty"`
 	CommandResults []CommandResult `json:"commandResults,omitempty"`
 	Certs          []CertInfo      `json:"certs,omitempty"`
+	NetDiag        *NetDiagReport  `json:"netDiag,omitempty"`
 }
 
 // WorkerHeartbeatResponse tells the Worker Agent whether a new Xray config must be applied.
@@ -315,7 +331,60 @@ type WorkerHeartbeatResponse struct {
 	NeedsUpdate   bool            `json:"needsUpdate"`
 	XrayConfig    string          `json:"xrayConfig,omitempty"`
 	SingboxConfig string          `json:"singboxConfig,omitempty"`
+	PortHopping   []PortHopRule   `json:"portHopping,omitempty"`
+	SniMux        []SniMuxConfig  `json:"sniMux,omitempty"`
 	Commands      []WorkerCommand `json:"commands,omitempty"`
+}
+
+// PortHopRule maps a UDP range expression (e.g. "20000-30000") to a Hysteria2 listen port.
+type PortHopRule struct {
+	Port   int    `json:"port"`
+	Ranges string `json:"ranges"`
+}
+
+// SniMuxRoute maps a lowercased TLS/REALITY ServerName to a loopback inbound target address.
+type SniMuxRoute struct {
+	ServerName string `json:"serverName"`
+	TargetAddr string `json:"targetAddr"`
+}
+
+// SniMuxConfig configures an Agent-native TCP SNI multiplexer listening on ListenAddr:ListenPort.
+type SniMuxConfig struct {
+	ListenAddr   string        `json:"listenAddr"`
+	ListenPort   int           `json:"listenPort"`
+	Routes       []SniMuxRoute `json:"routes"`
+	FallbackAddr string        `json:"fallbackAddr,omitempty"`
+}
+
+// NetDiagItem records latency, packet loss, and detected backbone route to one carrier test point.
+type NetDiagItem struct {
+	Name    string   `json:"name"`
+	Carrier string   `json:"carrier"`
+	Target  string   `json:"target"`
+	AvgMs   int64    `json:"avgMs"`
+	LossPct float64  `json:"lossPct"`
+	Route   string   `json:"route,omitempty"`
+	Hops    []string `json:"hops,omitempty"`
+	Error   string   `json:"error,omitempty"`
+}
+
+// NetDiagReport captures one round of carrier latency & return-route diagnostics on a Worker.
+type NetDiagReport struct {
+	TestedAt string        `json:"testedAt"`
+	Results  []NetDiagItem `json:"results"`
+}
+
+// NetDiagHistoryPoint captures lightweight latency time-series points for sparkline charts.
+type NetDiagHistoryPoint struct {
+	TestedAt  string           `json:"testedAt"`
+	Latencies map[string]int64 `json:"latencies"`
+}
+
+// TrafficBucket stores hourly aggregate uplink/downlink bytes for a Worker node.
+type TrafficBucket struct {
+	Hour string `json:"hour"`
+	Up   int64  `json:"up"`
+	Down int64  `json:"down"`
 }
 
 // ProbeTarget describes a single node or endpoint to probe from Master Agent.

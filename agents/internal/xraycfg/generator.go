@@ -69,6 +69,35 @@ func IsSS2022Method(method string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(method)), "2022-blake3-")
 }
 
+// NormalizeOutboundIPStrategy validates and canonicalizes an outbound IP preference string.
+// Returns "" for automatic / dual-stack default, or one of ipv4_only, ipv6_only, prefer_ipv4, prefer_ipv6.
+func NormalizeOutboundIPStrategy(raw string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "", "auto":
+		return "", nil
+	case "ipv4_only", "ipv6_only", "prefer_ipv4", "prefer_ipv6":
+		return s, nil
+	default:
+		return "", fmt.Errorf("unsupported domainStrategy %q (use auto, ipv4_only, ipv6_only, prefer_ipv4, prefer_ipv6)", raw)
+	}
+}
+
+func xrayFreedomDomainStrategy(strategy string) string {
+	switch strings.ToLower(strings.TrimSpace(strategy)) {
+	case "ipv4_only":
+		return "UseIPv4"
+	case "ipv6_only":
+		return "UseIPv6"
+	case "prefer_ipv4":
+		return "UseIPv4v6"
+	case "prefer_ipv6":
+		return "UseIPv6v4"
+	default:
+		return ""
+	}
+}
+
 // IsClientActive checks whether a client is enabled and not expired at nowMs.
 func IsClientActive(c protocol.ClientSpec, nowMs int64) bool {
 	if !c.Enable {
@@ -342,6 +371,12 @@ func RenderXrayConfigAt(
 		if !ib.Enabled {
 			continue
 		}
+		if ib.ExpiryTime > 0 && ib.ExpiryTime <= nowMs {
+			continue
+		}
+		if ib.TotalGB > 0 && (ib.Up+ib.Down) >= ib.TotalGB {
+			continue
+		}
 		active := ActiveClients(ib, nowMs)
 		if len(active) == 0 {
 			continue
@@ -445,8 +480,23 @@ func RenderXrayConfigAt(
 			"tag":      ob.Tag,
 			"protocol": ob.Protocol,
 		}
+		var settingsCopy map[string]any
 		if len(ob.Settings) > 0 {
-			entry["settings"] = ob.Settings
+			settingsCopy = make(map[string]any, len(ob.Settings)+1)
+			for k, v := range ob.Settings {
+				settingsCopy[k] = v
+			}
+		}
+		if strings.EqualFold(ob.Protocol, "freedom") {
+			if ds := xrayFreedomDomainStrategy(ob.DomainStrategy); ds != "" {
+				if settingsCopy == nil {
+					settingsCopy = make(map[string]any, 1)
+				}
+				settingsCopy["domainStrategy"] = ds
+			}
+		}
+		if len(settingsCopy) > 0 {
+			entry["settings"] = settingsCopy
 		}
 		if ob.StreamSettings != nil {
 			entry["streamSettings"] = BuildOutboundStreamSettings(ob.StreamSettings)
@@ -510,6 +560,7 @@ func RenderXrayConfigAt(
 				"0": map[string]any{
 					"statsUserUplink":   true,
 					"statsUserDownlink": true,
+					"statsUserOnline":   true,
 				},
 			},
 			"system": map[string]any{

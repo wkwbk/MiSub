@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Code2, Download, RotateCcw, Terminal, Trash2 } from '@lucide/vue';
+import { Activity, Code2, Download, RotateCcw, Terminal, Trash2 } from '@lucide/vue';
 import { formatBytes, formatDuration } from '@misub/core/utils/format-utils.js';
 import {
   formatCoreVersion,
@@ -22,6 +22,7 @@ const emit = defineEmits<{
   upgrade: [];
   logs: [];
   preview: [];
+  netdiag: [];
   delete: [];
 }>();
 </script>
@@ -46,6 +47,19 @@ const emit = defineEmits<{
           </span>
           <span class="px-2 py-0.5 rounded-md border border-line bg-inset text-[11px] font-mono text-fg-muted">
             配置 v{{ worker.appliedVersion }} / v{{ worker.configVersion }}
+          </span>
+          <span
+            v-if="worker.version"
+            class="px-2 py-0.5 rounded-md border border-line bg-inset text-[11px] font-mono text-fg-muted"
+          >
+            Agent v{{ worker.version.replace(/^v/i, '') }}
+          </span>
+          <span
+            v-if="worker.online && (worker.onlineUsersCount || 0) > 0"
+            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-status-success-border bg-status-success-bg text-[11px] font-mono text-status-success"
+          >
+            <span class="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            在线用户 {{ worker.onlineUsersCount }}
           </span>
           <span
             v-if="worker.certs && worker.certs.length > 0"
@@ -86,6 +100,22 @@ const emit = defineEmits<{
             </strong>
           </span>
         </div>
+        <div
+          v-if="worker.netDiag?.results && worker.netDiag.results.length > 0"
+          class="flex flex-wrap items-center gap-1.5 pt-0.5"
+        >
+          <span
+            v-for="item in worker.netDiag.results"
+            :key="item.carrier + item.name"
+            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-line bg-inset text-[11px] font-mono text-fg-muted"
+            :title="`${item.name} (${item.target}) · 丢包 ${item.lossPct}%${item.error ? ` · ${item.error}` : ''}`"
+          >
+            <span class="font-semibold text-fg uppercase">{{ item.carrier }}</span>
+            <span v-if="!item.error && item.avgMs > 0">{{ Math.round(item.avgMs) }}ms</span>
+            <span v-else class="text-status-danger">超时</span>
+            <span v-if="item.route" class="text-emerald-600 dark:text-emerald-400">· {{ item.route }}</span>
+          </span>
+        </div>
       </div>
 
       <div class="flex flex-wrap items-center gap-2 shrink-0">
@@ -115,7 +145,7 @@ const emit = defineEmits<{
           @click="emit('upgrade')"
         >
           <Download class="h-3.5 w-3.5" />
-          升级内核
+          升级维护
         </button>
         <button
           type="button"
@@ -132,6 +162,14 @@ const emit = defineEmits<{
         >
           <Code2 class="h-3.5 w-3.5" />
           预览配置
+        </button>
+        <button
+          type="button"
+          class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+          @click="emit('netdiag')"
+        >
+          <Activity class="h-3.5 w-3.5" />
+          线路 / 流量
         </button>
         <button
           v-if="!worker.online"

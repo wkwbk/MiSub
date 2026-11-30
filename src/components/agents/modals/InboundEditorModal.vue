@@ -66,6 +66,7 @@ const form = reactive({
   shareHost: '',
   sharePort: 0,
   enabled: true,
+  sniMux: false,
   totalGBInput: 0,
   expiryLocal: '',
   method: '2022-blake3-aes-128-gcm',
@@ -99,6 +100,7 @@ const form = reactive({
   hy2ObfsType: '' as '' | 'salamander',
   hy2ObfsPassword: '',
   hy2IgnoreClientBandwidth: false,
+  hy2PortHopping: '',
   tuicCongestionControl: 'bbr' as 'bbr' | 'cubic' | 'new_reno',
   tuicZeroRttHandshake: false,
   relayTargetWorkerId: '',
@@ -155,6 +157,15 @@ watch(
       if (!form.tlsCertFile.trim() && !form.tlsKeyFile.trim()) {
         form.tlsAllowInsecure = true;
       }
+    } else if (proto === 'anytls') {
+      form.network = 'tcp';
+      form.security = 'tls';
+      if (!form.tlsAlpn.trim() || form.tlsAlpn === 'h3') {
+        form.tlsAlpn = 'h2,http/1.1';
+      }
+      if (!form.tlsCertFile.trim() && !form.tlsKeyFile.trim()) {
+        form.tlsAllowInsecure = true;
+      }
     } else if (form.network === 'udp') {
       form.network = 'tcp';
     }
@@ -194,6 +205,8 @@ function createEmptyClient(index = 1): EditableClient {
     enable: true,
     expiryLocal: '',
     totalGBInput: 0,
+    resetDay: 0,
+    maxOnlineIps: 0,
     subSync: true,
   };
 }
@@ -209,6 +222,7 @@ function populateFormFromInbound(ib: InboundSpec, isClone: boolean) {
   form.shareHost = ib.shareHost || '';
   form.sharePort = ib.sharePort || 0;
   form.enabled = ib.enabled !== false;
+  form.sniMux = Boolean(ib.sniMux);
   form.totalGBInput = ib.totalGB ? Number((ib.totalGB / BYTES_PER_GB).toFixed(2)) : 0;
   form.expiryLocal = toDatetimeLocal(ib.expiryTime || 0);
   form.method = ib.method || '2022-blake3-aes-128-gcm';
@@ -254,6 +268,7 @@ function populateFormFromInbound(ib: InboundSpec, isClone: boolean) {
   form.hy2ObfsType = ib.hysteria2Settings?.obfsType || '';
   form.hy2ObfsPassword = ib.hysteria2Settings?.obfsPassword || '';
   form.hy2IgnoreClientBandwidth = Boolean(ib.hysteria2Settings?.ignoreClientBandwidth);
+  form.hy2PortHopping = ib.hysteria2Settings?.portHopping || '';
 
   form.tuicCongestionControl = ib.tuicSettings?.congestionControl || 'bbr';
   form.tuicZeroRttHandshake = Boolean(ib.tuicSettings?.zeroRttHandshake);
@@ -268,6 +283,8 @@ function populateFormFromInbound(ib: InboundSpec, isClone: boolean) {
     enable: c.enable !== false,
     expiryLocal: toDatetimeLocal(c.expiryTime),
     totalGBInput: c.totalGB ? Number((c.totalGB / BYTES_PER_GB).toFixed(2)) : 0,
+    resetDay: c.resetDay || 0,
+    maxOnlineIps: c.maxOnlineIps || 0,
     subSync: c.subSync !== false,
     shareLink: isClone ? undefined : c.shareLink,
   }));
@@ -296,6 +313,8 @@ function initForm() {
   form.shareHost = '';
   form.sharePort = 0;
   form.enabled = true;
+  form.sniMux = false;
+  form.hy2PortHopping = '';
   form.totalGBInput = 0;
   form.expiryLocal = '';
   form.method = '2022-blake3-aes-128-gcm';
@@ -465,7 +484,7 @@ async function generateClientCredential(idx: number, field?: 'uuid' | 'password'
 }
 
 async function applyInboundPreset(
-  preset: 'reality-vision' | 'xhttp-reality' | 'ws-tls-cf' | 'httpupgrade-tls-cf' | 'hysteria2' | 'tuic',
+  preset: 'reality-vision' | 'xhttp-reality' | 'ws-tls-cf' | 'httpupgrade-tls-cf' | 'hysteria2' | 'tuic' | 'anytls',
 ) {
   const isEdit = Boolean(props.editingInbound);
   if (preset === 'reality-vision') {
@@ -530,6 +549,16 @@ async function applyInboundPreset(
     form.hy2ObfsPassword = '';
     for (const c of form.clients) c.flow = '';
     emit('flash', '已套用预设：Hysteria2 (sing-box UDP QUIC，留空证书将由 Worker 自动签发自签证书)');
+  } else if (preset === 'anytls') {
+    form.protocol = 'anytls';
+    form.network = 'tcp';
+    form.security = 'tls';
+    if (!isEdit) form.port = 10443;
+    form.tlsServerName = form.tlsServerName || 'bing.com';
+    form.tlsAlpn = 'h2,http/1.1';
+    form.tlsAllowInsecure = !form.tlsCertFile.trim();
+    for (const c of form.clients) c.flow = '';
+    emit('flash', '已套用预设：AnyTLS (sing-box 抗 TLS-in-TLS 指纹特征，支持与 VLESS 共用 443 SNI 复用)');
   } else {
     form.protocol = 'tuic';
     form.network = 'udp';
@@ -552,9 +581,9 @@ async function submitInbound() {
   }
   savingInbound.value = true;
   try {
-    const isSingbox = form.protocol === 'hysteria2' || form.protocol === 'tuic';
+    const isQuic = form.protocol === 'hysteria2' || form.protocol === 'tuic';
     const streamSettings: StreamSettings = {
-      network: isSingbox ? 'udp' : currentCap.value.canTransport ? form.network : 'tcp',
+      network: isQuic ? 'udp' : form.protocol === 'anytls' ? 'tcp' : currentCap.value.canTransport ? form.network : 'tcp',
       security: currentCap.value.canSecurity ? form.security : 'none',
     };
     if (currentCap.value.canTransport) {
@@ -609,6 +638,8 @@ async function submitInbound() {
       enable: c.enable,
       expiryTime: fromDatetimeLocal(c.expiryLocal),
       totalGB: c.totalGBInput > 0 ? Math.round(c.totalGBInput * BYTES_PER_GB) : 0,
+      resetDay: Math.max(0, Math.min(28, Math.trunc(Number(c.resetDay) || 0))),
+      maxOnlineIps: Math.max(0, Math.trunc(Number(c.maxOnlineIps) || 0)),
       subSync: c.subSync,
     }));
 
@@ -621,6 +652,7 @@ async function submitInbound() {
       shareHost: form.shareHost.trim(),
       sharePort: Number(form.sharePort) > 0 ? Number(form.sharePort) : 0,
       enabled: form.enabled,
+      sniMux: Boolean(form.sniMux),
       totalGB: form.totalGBInput > 0 ? Math.round(form.totalGBInput * BYTES_PER_GB) : 0,
       expiryTime: fromDatetimeLocal(form.expiryLocal),
       method: form.protocol === 'shadowsocks' ? form.method : undefined,
@@ -640,6 +672,7 @@ async function submitInbound() {
         obfsType: form.hy2ObfsType || '',
         obfsPassword: form.hy2ObfsType === 'salamander' ? form.hy2ObfsPassword.trim() : '',
         ignoreClientBandwidth: form.hy2IgnoreClientBandwidth,
+        portHopping: form.hy2PortHopping.trim(),
       };
     } else if (form.protocol === 'tuic') {
       payload.tuicSettings = {
@@ -749,6 +782,13 @@ async function submitInbound() {
             @click="applyInboundPreset('tuic')"
           >
             TUIC v5 (sing-box)
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-7 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-inset text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+            @click="applyInboundPreset('anytls')"
+          >
+            AnyTLS (sing-box)
           </button>
         </div>
       </div>
@@ -945,16 +985,24 @@ async function submitInbound() {
                   <input v-model="c.expiryLocal" type="datetime-local" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
                 </label>
 
-                <div class="grid grid-cols-2 gap-2">
-                  <label class="space-y-1">
-                    <span class="block text-fg-muted">流量上限 (GB, 0=不限)</span>
-                    <input v-model.number="c.totalGBInput" type="number" min="0" step="1" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
-                  </label>
-                  <div v-if="currentCap.supportsFlow && form.network === 'tcp'" class="space-y-1">
-                    <span class="block text-fg-muted">Flow</span>
-                    <Select v-model="c.flow" :options="FLOW_OPTIONS" size="sm" />
-                  </div>
-                </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <label class="space-y-1">
+                <span class="block text-fg-muted">流量上限 (GB, 0=不限)</span>
+                <input v-model.number="c.totalGBInput" type="number" min="0" step="1" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
+              </label>
+              <label class="space-y-1">
+                <span class="block text-fg-muted">每月重置日 (0=关闭)</span>
+                <input v-model.number="c.resetDay" type="number" min="0" max="28" step="1" placeholder="1-28" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
+              </label>
+              <label class="space-y-1">
+                <span class="block text-fg-muted">并发 IP 上限 (0=不限)</span>
+                <input v-model.number="c.maxOnlineIps" type="number" min="0" step="1" placeholder="0" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
+              </label>
+              <div v-if="currentCap.supportsFlow && form.network === 'tcp'" class="space-y-1">
+                <span class="block text-fg-muted">Flow</span>
+                <Select v-model="c.flow" :options="FLOW_OPTIONS" size="sm" />
+              </div>
+            </div>
               </div>
             </div>
           </div>
@@ -1008,6 +1056,15 @@ async function submitInbound() {
                   v-model="form.hy2ObfsPassword"
                   type="text"
                   placeholder="填写客户端一致的混淆密钥"
+                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
+                />
+              </label>
+              <label class="space-y-1 sm:col-span-2">
+                <span class="block text-fg-muted">UDP 端口跳跃范围 (Port Hopping，Linux nftables，可选)</span>
+                <input
+                  v-model="form.hy2PortHopping"
+                  type="text"
+                  placeholder="如 20000-30000（抗运营商单端口 UDP 限速，自动写入分享链接 mport=）"
                   class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
                 />
               </label>
@@ -1089,9 +1146,14 @@ async function submitInbound() {
 
         <!-- TAB: security -->
         <div v-else-if="activeModalTab === 'security' && currentCap.canSecurity" class="space-y-4">
-          <div class="space-y-1 max-w-sm">
-            <span class="block text-fg-muted">安全层 (Security)</span>
-            <Select v-model="form.security" :options="allowedSecurityOptions" size="sm" />
+          <div class="flex flex-wrap items-end justify-between gap-3">
+            <div class="space-y-1 w-full max-w-sm">
+              <span class="block text-fg-muted">安全层 (Security)</span>
+              <Select v-model="form.security" :options="allowedSecurityOptions" size="sm" />
+            </div>
+            <div v-if="(form.security === 'tls' || form.security === 'reality') && form.network === 'tcp'" class="pb-1">
+              <Switch v-model="form.sniMux" label="开启同端口 TCP SNI 复用（多节点共用 443）" />
+            </div>
           </div>
 
           <div v-if="form.security === 'tls'" class="space-y-3 border-t border-line pt-3">

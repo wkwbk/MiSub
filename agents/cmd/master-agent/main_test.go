@@ -920,3 +920,345 @@ func TestSingboxRemoteCommandsAndLogsMetadata(t *testing.T) {
 		t.Fatalf("expected sing-box metadata in logs endpoint, got (%d): %s", logsRec.Code, logsRec.Body.String())
 	}
 }
+
+func TestPortConflictMonthlyResetBatchOpsOnlineUsersAndIPStrategy(t *testing.T) {
+	srv, err := NewMasterServer("admin-tok", "worker-tok", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMasterServer: %v", err)
+	}
+
+	regBody, _ := json.Marshal(protocol.WorkerRegisterRequest{
+		ID:         "ops-1",
+		Name:       "Ops-Host",
+		PublicHost: "198.51.100.50",
+	})
+	regRec := httptest.NewRecorder()
+	srv.handleWorkerRegister(regRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/register", bytes.NewReader(regBody)))
+	if regRec.Code != http.StatusOK {
+		t.Fatalf("register failed: %d", regRec.Code)
+	}
+
+	// 1. Port conflict checks: TCP 443 + UDP 443 OK; TCP 443 + TCP 443 -> 409; SS 443 + UDP 443 -> 409
+	tcpRec := httptest.NewRecorder()
+	srv.handleInbounds(tcpRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", strings.NewReader(`{
+		"workerId":"ops-1","remark":"VLESS-443","protocol":"vless","port":443
+	}`)))
+	if tcpRec.Code != http.StatusCreated {
+		t.Fatalf("create TCP 443 failed: %d %s", tcpRec.Code, tcpRec.Body.String())
+	}
+	var tcpCreated struct {
+		Inbound protocol.InboundSpec `json:"inbound"`
+	}
+	_ = json.Unmarshal(tcpRec.Body.Bytes(), &tcpCreated)
+
+	hy2Rec := httptest.NewRecorder()
+	srv.handleInbounds(hy2Rec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", strings.NewReader(`{
+		"workerId":"ops-1","remark":"HY2-443","protocol":"hysteria2","port":443
+	}`)))
+	if hy2Rec.Code != http.StatusCreated {
+		t.Fatalf("UDP 443 should coexist with TCP 443, got %d: %s", hy2Rec.Code, hy2Rec.Body.String())
+	}
+	var hy2Created struct {
+		Inbound protocol.InboundSpec `json:"inbound"`
+	}
+	_ = json.Unmarshal(hy2Rec.Body.Bytes(), &hy2Created)
+
+	dupTCPRec := httptest.NewRecorder()
+	srv.handleInbounds(dupTCPRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", strings.NewReader(`{
+		"workerId":"ops-1","remark":"Trojan-443","protocol":"trojan","port":443
+	}`)))
+	if dupTCPRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on duplicate TCP 443, got %d (%s)", dupTCPRec.Code, dupTCPRec.Body.String())
+	}
+
+	ssConflictRec := httptest.NewRecorder()
+	srv.handleInbounds(ssConflictRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", strings.NewReader(`{
+		"workerId":"ops-1","remark":"SS-443","protocol":"shadowsocks","port":443
+	}`)))
+	if ssConflictRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for SS on port 443, got %d (%s)", ssConflictRec.Code, ssConflictRec.Body.String())
+	}
+
+	// Create disabled TCP 443, then toggle ON must fail with 409
+	disabledRec := httptest.NewRecorder()
+	srv.handleInbounds(disabledRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", strings.NewReader(`{
+		"workerId":"ops-1","remark":"Disabled-443","protocol":"vmess","port":443,"enabled":false
+	}`)))
+	if disabledRec.Code != http.StatusCreated {
+		t.Fatalf("creating disabled inbound on used port should succeed, got %d: %s", disabledRec.Code, disabledRec.Body.String())
+	}
+	var disCreated struct {
+		Inbound protocol.InboundSpec `json:"inbound"`
+	}
+	_ = json.Unmarshal(disabledRec.Body.Bytes(), &disCreated)
+
+	toggleConflictRec := httptest.NewRecorder()
+	srv.handleInboundSubroutes(toggleConflictRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds/"+disCreated.Inbound.ID+"/toggle", strings.NewReader(`{"enabled":true}`)))
+	if toggleConflictRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 toggling ON conflicting inbound, got %d", toggleConflictRec.Code)
+	}
+
+	// 2. Online user tracking & hydration
+	hbBody, _ := json.Marshal(protocol.WorkerHeartbeatRequest{
+		ID:          "ops-1",
+		OnlineUsers: map[string]int{tcpCreated.Inbound.Clients[0].Email: 2},
+	})
+	hbRec := httptest.NewRecorder()
+	srv.handleWorkerHeartbeat(hbRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/heartbeat", bytes.NewReader(hbBody)))
+	if hbRec.Code != http.StatusOK {
+		t.Fatalf("heartbeat failed: %d", hbRec.Code)
+	}
+
+	wksRec := httptest.NewRecorder()
+	srv.handleWorkers(wksRec, httptest.NewRequest(http.MethodGet, "/api/v1/workers", nil))
+	var wksResp struct {
+		Workers []protocol.WorkerInfo `json:"workers"`
+	}
+	_ = json.Unmarshal(wksRec.Body.Bytes(), &wksResp)
+	if wksResp.Workers[0].OnlineUsersCount != 1 {
+		t.Fatalf("expected OnlineUsersCount=1, got %d", wksResp.Workers[0].OnlineUsersCount)
+	}
+
+	inbListRec := httptest.NewRecorder()
+	srv.handleInbounds(inbListRec, httptest.NewRequest(http.MethodGet, "/api/v1/inbounds", nil))
+	var inbListResp struct {
+		Inbounds []protocol.InboundSpec `json:"inbounds"`
+	}
+	_ = json.Unmarshal(inbListRec.Body.Bytes(), &inbListResp)
+	foundOnline := false
+	for _, ib := range inbListResp.Inbounds {
+		if ib.ID == tcpCreated.Inbound.ID && ib.OnlineCount == 1 && ib.Clients[0].Online {
+			foundOnline = true
+		}
+	}
+	if !foundOnline {
+		t.Fatalf("expected inbound OnlineCount=1 and client Online=true in GET /api/v1/inbounds")
+	}
+
+	// 3. Outbound DomainStrategy PUT + Config Preview
+	obPutRec := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(obPutRec, httptest.NewRequest(http.MethodPut, "/api/v1/workers/ops-1/outbounds/ob-direct", strings.NewReader(`{"domainStrategy":"prefer_ipv4"}`)))
+	if obPutRec.Code != http.StatusOK {
+		t.Fatalf("outbound PUT domainStrategy failed: %d %s", obPutRec.Code, obPutRec.Body.String())
+	}
+	prevRec := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(prevRec, httptest.NewRequest(http.MethodGet, "/api/v1/workers/ops-1/config-preview", nil))
+	var prevPayload struct {
+		XrayConfig    string `json:"xrayConfig"`
+		SingboxConfig string `json:"singboxConfig"`
+	}
+	if err := json.Unmarshal(prevRec.Body.Bytes(), &prevPayload); err != nil {
+		t.Fatalf("decode config preview: %v", err)
+	}
+	if !strings.Contains(prevPayload.XrayConfig, `"domainStrategy": "UseIPv4v6"`) ||
+		!strings.Contains(prevPayload.SingboxConfig, `"strategy": "prefer_ipv4"`) {
+		t.Fatalf("expected IP strategy in Xray and sing-box preview, xray=%s\nsingbox=%s", prevPayload.XrayConfig, prevPayload.SingboxConfig)
+	}
+
+	// 4. Batch disable + delete with single version bump
+	verBefore := srv.state.Versions["ops-1"]
+	batchDisBody, _ := json.Marshal(map[string]any{
+		"action": "disable",
+		"ids":    []string{tcpCreated.Inbound.ID, hy2Created.Inbound.ID},
+	})
+	batchRec := httptest.NewRecorder()
+	srv.handleInboundSubroutes(batchRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds/batch", bytes.NewReader(batchDisBody)))
+	if batchRec.Code != http.StatusOK {
+		t.Fatalf("batch disable failed: %d %s", batchRec.Code, batchRec.Body.String())
+	}
+	if srv.state.Versions["ops-1"] != verBefore+1 {
+		t.Fatalf("expected single version bump from %d to %d, got %d", verBefore, verBefore+1, srv.state.Versions["ops-1"])
+	}
+
+	// 5. Monthly auto-reset & QuotaDisabled re-enable vs manually disabled preservation
+	lastMonth := time.Date(2026, 10, 5, 1, 0, 0, 0, time.UTC).UnixMilli()
+	resetTime := time.Date(2026, 11, 10, 0, 5, 0, 0, time.UTC)
+	srv.mu.Lock()
+	targetIb := srv.state.Inbounds[tcpCreated.Inbound.ID]
+	targetIb.Clients = []protocol.ClientSpec{
+		{ID: "q-client", Email: "quota-user", Enable: false, QuotaDisabled: true, Up: 500, Down: 700, ResetDay: 10, LastResetAt: lastMonth},
+		{ID: "m-client", Email: "manual-off", Enable: false, QuotaDisabled: false, Up: 300, Down: 400, ResetDay: 10, LastResetAt: lastMonth},
+	}
+	srv.runLifecycleTickLocked(resetTime)
+	qClient := targetIb.Clients[0]
+	mClient := targetIb.Clients[1]
+	srv.mu.Unlock()
+
+	if qClient.Up != 0 || qClient.Down != 0 || !qClient.Enable || qClient.QuotaDisabled {
+		t.Fatalf("expected quota-disabled client reset & re-enabled, got %+v", qClient)
+	}
+	if mClient.Up != 0 || mClient.Down != 0 || mClient.Enable {
+		t.Fatalf("expected manually disabled client traffic reset while staying disabled, got %+v", mClient)
+	}
+
+	// Second tick in same month should not reset again
+	srv.mu.Lock()
+	targetIb.Clients[0].Up = 123
+	srv.runLifecycleTickLocked(resetTime.Add(2 * time.Hour))
+	upAfterSecondTick := targetIb.Clients[0].Up
+	srv.mu.Unlock()
+	if upAfterSecondTick != 123 {
+		t.Fatalf("expected no double-reset in same month, got Up=%d", upAfterSecondTick)
+	}
+
+	// 6. upgrade_worker and update_geodata commands accepted
+	for _, action := range []string{"upgrade_worker", "update_geodata"} {
+		rec := httptest.NewRecorder()
+		srv.handleWorkerSubroutes(rec, httptest.NewRequest(http.MethodPost, "/api/v1/workers/ops-1/command", strings.NewReader(`{"action":"`+action+`"}`)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for command %s, got %d: %s", action, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestSniMuxAnyTLSPortHoppingGHProxyNotifyAndNetDiag(t *testing.T) {
+	srv, err := NewMasterServer("admin-tok", "worker-tok", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMasterServer: %v", err)
+	}
+
+	regBody, _ := json.Marshal(protocol.WorkerRegisterRequest{
+		ID:               "adv-1",
+		Name:             "Adv-Node",
+		PublicHost:       "203.0.113.88",
+		SingboxInstalled: true,
+	})
+	regRec := httptest.NewRecorder()
+	srv.handleWorkerRegister(regRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/register", bytes.NewReader(regBody)))
+	if regRec.Code != http.StatusOK {
+		t.Fatalf("register failed: %d", regRec.Code)
+	}
+
+	// 1. Two SniMux inbounds on TCP 443 with disjoint SNIs (VLESS REALITY + AnyTLS) -> OK
+	vlessMuxRec := httptest.NewRecorder()
+	srv.handleInbounds(vlessMuxRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", strings.NewReader(`{
+		"workerId":"adv-1","remark":"VLESS-Mux","protocol":"vless","port":443,"sniMux":true,
+		"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverNames":["a.example.com"]}}
+	}`)))
+	if vlessMuxRec.Code != http.StatusCreated {
+		t.Fatalf("create VLESS SniMux failed: %d %s", vlessMuxRec.Code, vlessMuxRec.Body.String())
+	}
+
+	anyMuxRec := httptest.NewRecorder()
+	srv.handleInbounds(anyMuxRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", strings.NewReader(`{
+		"workerId":"adv-1","remark":"AnyTLS-Mux","protocol":"anytls","port":443,"sniMux":true,
+		"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"b.example.com"}}
+	}`)))
+	if anyMuxRec.Code != http.StatusCreated {
+		t.Fatalf("create AnyTLS SniMux failed: %d %s", anyMuxRec.Code, anyMuxRec.Body.String())
+	}
+	if !strings.Contains(anyMuxRec.Body.String(), "anytls://") {
+		t.Fatalf("expected anytls:// shareLink, got %s", anyMuxRec.Body.String())
+	}
+
+	// Duplicate SNI on same port must return 409 Conflict
+	dupSNIRec := httptest.NewRecorder()
+	srv.handleInbounds(dupSNIRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", strings.NewReader(`{
+		"workerId":"adv-1","remark":"Dup-SNI","protocol":"trojan","port":443,"sniMux":true,
+		"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"a.example.com"}}
+	}`)))
+	if dupSNIRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate SNI on SniMux port, got %d (%s)", dupSNIRec.Code, dupSNIRec.Body.String())
+	}
+
+	// Hysteria2 with portHopping on UDP 443 alongside TCP 443 SniMux
+	hy2HopRec := httptest.NewRecorder()
+	srv.handleInbounds(hy2HopRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", strings.NewReader(`{
+		"workerId":"adv-1","remark":"HY2-MuxPort","protocol":"hysteria2","port":443,
+		"hysteria2Settings":{"portHopping":"20000-30000"}
+	}`)))
+	if hy2HopRec.Code != http.StatusCreated {
+		t.Fatalf("create HY2 portHopping failed: %d %s", hy2HopRec.Code, hy2HopRec.Body.String())
+	}
+	if !strings.Contains(hy2HopRec.Body.String(), "mport=20000-30000") {
+		t.Fatalf("expected mport=20000-30000 in HY2 shareLink: %s", hy2HopRec.Body.String())
+	}
+
+	// 2. Heartbeat receives SniMux + PortHopping + loopback rewrites and saves NetDiag & TrafficHistory
+	hbBody, _ := json.Marshal(protocol.WorkerHeartbeatRequest{
+		ID:             "adv-1",
+		AppliedVersion: 0,
+		Traffic: &protocol.TrafficReport{
+			Inbounds: map[string]protocol.TrafficCounter{
+				"vless-443": {Up: 1024, Down: 2048},
+			},
+		},
+		NetDiag: &protocol.NetDiagReport{
+			TestedAt: "2026-11-30T14:00:00Z",
+			Results: []protocol.NetDiagItem{
+				{Name: "广东电信", Carrier: "CT", Target: "gd.189.cn:443", AvgMs: 38, Route: "电信 CN2 GIA"},
+			},
+		},
+	})
+	hbRec := httptest.NewRecorder()
+	srv.handleWorkerHeartbeat(hbRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/heartbeat", bytes.NewReader(hbBody)))
+	if hbRec.Code != http.StatusOK {
+		t.Fatalf("heartbeat failed: %d", hbRec.Code)
+	}
+	var hbResp protocol.WorkerHeartbeatResponse
+	_ = json.Unmarshal(hbRec.Body.Bytes(), &hbResp)
+	if len(hbResp.SniMux) != 1 || len(hbResp.SniMux[0].Routes) != 2 {
+		t.Fatalf("expected 1 SniMux config with 2 SNI routes, got %+v", hbResp.SniMux)
+	}
+	if !strings.Contains(hbResp.XrayConfig, `"listen": "127.0.0.1"`) || !strings.Contains(hbResp.SingboxConfig, `"type": "anytls"`) {
+		t.Fatalf("expected loopback mux target in xray/singbox config, xray=%s\nsingbox=%s", hbResp.XrayConfig, hbResp.SingboxConfig)
+	}
+	if len(hbResp.PortHopping) != 1 || hbResp.PortHopping[0].Port != 443 || hbResp.PortHopping[0].Ranges != "20000-30000" {
+		t.Fatalf("expected PortHopping rule in heartbeat, got %+v", hbResp.PortHopping)
+	}
+
+	// Check GET /api/v1/workers/adv-1/netdiag
+	ndRec := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(ndRec, httptest.NewRequest(http.MethodGet, "/api/v1/workers/adv-1/netdiag", nil))
+	if ndRec.Code != http.StatusOK || !strings.Contains(ndRec.Body.String(), "CN2 GIA") || !strings.Contains(ndRec.Body.String(), `"down":2048`) {
+		t.Fatalf("unexpected netdiag response (%d): %s", ndRec.Code, ndRec.Body.String())
+	}
+
+	// 3. GitHub proxy allowlist check
+	if !IsAllowedGitHubProxyURL("https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip", "wkwbk/MiSub") {
+		t.Fatal("expected Xray-core download URL allowed")
+	}
+	if !IsAllowedGitHubProxyURL("https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat", "wkwbk/MiSub") {
+		t.Fatal("expected v2ray-rules-dat URL allowed")
+	}
+	if IsAllowedGitHubProxyURL("https://github.com/evil/repo/releases/download/v1/malware.sh", "wkwbk/MiSub") {
+		t.Fatal("expected arbitrary third-party repo rejected")
+	}
+	if IsAllowedGitHubProxyURL("http://169.254.169.254/latest/meta-data", "wkwbk/MiSub") {
+		t.Fatal("expected SSRF metadata URL rejected")
+	}
+	forbidRec := httptest.NewRecorder()
+	srv.handleWorkerGitHubProxy(forbidRec, httptest.NewRequest(http.MethodGet, "/api/v1/worker/gh-proxy/https://example.com/evil", nil))
+	if forbidRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for disallowed gh-proxy target, got %d", forbidRec.Code)
+	}
+
+	// 4. Notify config secret masking & export redaction
+	whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer whSrv.Close()
+
+	nPost := httptest.NewRecorder()
+	srv.handleNotifyConfig(nPost, httptest.NewRequest(http.MethodPost, "/api/v1/notify/config", strings.NewReader(`{
+		"enabled":true,"telegramBotToken":"tg-secret-token","telegramChatId":"1001","webhookUrl":"`+whSrv.URL+`","webhookSecret":"wh-secret"
+	}`)))
+	if nPost.Code != http.StatusOK || strings.Contains(nPost.Body.String(), "tg-secret-token") || strings.Contains(nPost.Body.String(), "wh-secret") {
+		t.Fatalf("notify POST leaked secret or failed (%d): %s", nPost.Code, nPost.Body.String())
+	}
+	nTest := httptest.NewRecorder()
+	srv.handleNotifyTest(nTest, httptest.NewRequest(http.MethodPost, "/api/v1/notify/test", nil))
+	// Telegram call will fail since api.telegram.org isn't mocked here, OR webhook succeeds and telegram errors — test webhook-only first!
+	srv.handleNotifyConfig(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/notify/config", strings.NewReader(`{"clearTelegramToken":true}`)))
+	nTest2 := httptest.NewRecorder()
+	srv.handleNotifyTest(nTest2, httptest.NewRequest(http.MethodPost, "/api/v1/notify/test", nil))
+	if nTest2.Code != http.StatusOK {
+		t.Fatalf("expected webhook-only notify test 200, got %d: %s", nTest2.Code, nTest2.Body.String())
+	}
+
+	expRec := httptest.NewRecorder()
+	srv.handleStateExport(expRec, httptest.NewRequest(http.MethodGet, "/api/v1/state/export", nil))
+	if strings.Contains(expRec.Body.String(), "wh-secret") {
+		t.Fatal("state export leaked webhookSecret!")
+	}
+}
