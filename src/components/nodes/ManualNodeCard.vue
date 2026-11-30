@@ -104,6 +104,25 @@ const resolvedIpText = computed(() => {
 const pingTooltip = computed(() => {
   const r = props.pingResult;
   if (!r) return '';
+  if (r.mode === 'agent') {
+    const engineLabel =
+      r.probeMode === 'tcp-fallback'
+        ? '真连接 (TCP降级)'
+        : r.coreEngine
+          ? `真连接 (${r.coreEngine})`
+          : '真连接测速';
+    if (r.status === 'ok') {
+      return [
+        `${engineLabel}: ${r.latency}ms`,
+        r.country ? `落地 ${r.country}` : '',
+        r.exitIp || '',
+        r.speedMbps ? `${r.speedMbps} Mbps` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+    }
+    return `${engineLabel}: ${r.message || t('manualNodes.connectivityFailed')}`;
+  }
   if (r.message) return r.message;
   const modeLabel = r.mode === 'tcping' ? t('manualNodes.pingModeTcping') : t('manualNodes.pingModeLocal');
   if (r.status === 'ok') return `${modeLabel}: ${r.latency}ms`;
@@ -272,7 +291,11 @@ const {
           class="h-1.5 w-1.5 rounded-full shrink-0"
         ></span>
         <span v-if="pingResult.status === 'loading'">{{ t('manualNodes.pinging') }}</span>
-        <span v-else-if="pingResult.status === 'ok'">{{ pingResult.latency }}ms</span>
+        <template v-else-if="pingResult.status === 'ok'">
+          <span v-if="pingResult.country" class="text-fg-subtle">{{ pingResult.country }}</span>
+          <span>{{ pingResult.latency }}ms</span>
+          <span v-if="pingResult.speedMbps" class="text-sky-500">{{ pingResult.speedMbps }}M</span>
+        </template>
         <span v-else-if="pingResult.status === 'unsupported'">UDP</span>
         <span v-else>{{ t('manualNodes.unreachable') }}</span>
       </div>

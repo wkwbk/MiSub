@@ -267,7 +267,7 @@ defineExpose({
     <template #title>
       <div>
         <h3 class="text-base font-semibold text-fg">Master Agent 连接设置</h3>
-        <p class="text-[11px] text-fg-muted mt-0.5">配置控制面 Endpoint 与 Bearer Token（保存在 MiSub 服务端设置中）</p>
+        <p class="text-xs text-fg-muted mt-0.5">配置控制面 Endpoint 与 Bearer Token（保存在 MiSub 服务端设置中）</p>
       </div>
     </template>
     <template #body>
@@ -278,7 +278,7 @@ defineExpose({
             v-model="endpointModel"
             type="text"
             placeholder="如 http://127.0.0.1:18080 或 Tunnel 域名"
-            class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+            class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
           />
         </label>
         <label class="block space-y-1">
@@ -287,7 +287,7 @@ defineExpose({
             v-model="tokenModel"
             type="password"
             :placeholder="hasToken ? '已保存 Token（留空保持不变）' : 'Master Token（如 dev-master-token）'"
-            class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+            class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
           />
         </label>
         <div class="flex items-center justify-between gap-2 pt-1">
@@ -297,7 +297,7 @@ defineExpose({
           <span v-else class="text-fg-muted">可先点击「测试连接」验证连通性</span>
           <button
             type="button"
-            class="h-8 px-3 rounded-md border border-line bg-transparent text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+            class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
             :disabled="testingHealth"
             @click="testHealth"
           >
@@ -322,24 +322,28 @@ defineExpose({
           <h3 class="text-base font-semibold text-fg">
             生成配置 JSON 预览 · {{ configPreviewData?.workerName || previewWorker?.name }}
           </h3>
-          <p class="text-[11px] text-fg-muted mt-0.5 font-mono">
+          <p class="text-xs text-fg-muted mt-0.5 font-mono">
             当前目标配置版本 v{{ configPreviewData?.configVersion ?? previewWorker?.configVersion ?? 0 }}
           </p>
         </div>
         <div class="flex items-center gap-2">
-          <div class="inline-flex rounded-md border border-line bg-inset p-0.5 text-xs gap-0.5">
+          <div class="modal-inset-surface inline-flex items-center gap-0.5 rounded-md p-1" role="tablist">
             <button
               type="button"
-              class="px-2.5 py-1 rounded-md border transition-colors"
-              :class="configPreviewTab === 'xray' ? 'bg-active text-fg border-line-strong font-semibold' : 'border-transparent text-fg-muted hover:text-fg'"
+              role="tab"
+              :aria-selected="configPreviewTab === 'xray'"
+              class="shrink-0 whitespace-nowrap rounded-sm px-2.5 py-1 text-xs font-medium transition-all"
+              :class="configPreviewTab === 'xray' ? 'modal-tab-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'"
               @click="configPreviewTab = 'xray'"
             >
               Xray Config
             </button>
             <button
               type="button"
-              class="px-2.5 py-1 rounded-md border transition-colors"
-              :class="configPreviewTab === 'singbox' ? 'bg-active text-fg border-line-strong font-semibold' : 'border-transparent text-fg-muted hover:text-fg'"
+              role="tab"
+              :aria-selected="configPreviewTab === 'singbox'"
+              class="shrink-0 whitespace-nowrap rounded-sm px-2.5 py-1 text-xs font-medium transition-all"
+              :class="configPreviewTab === 'singbox' ? 'modal-tab-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'"
               @click="configPreviewTab = 'singbox'"
             >
               sing-box Config
@@ -347,7 +351,7 @@ defineExpose({
           </div>
           <button
             type="button"
-            class="h-7 px-2.5 rounded-md border border-line text-xs text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+            class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
             @click="copyPreviewConfig"
           >
             复制 JSON
@@ -357,7 +361,7 @@ defineExpose({
     </template>
     <template #body>
       <pre
-        class="max-h-[60vh] overflow-auto rounded-md modal-inset-surface text-fg p-3 font-mono text-[11px] leading-relaxed"
+        class="max-h-[60vh] overflow-auto rounded-md modal-inset-surface text-fg p-3.5 font-mono text-xs leading-relaxed whitespace-pre"
       >{{
         configPreviewLoading
           ? '正在渲染最新配置 JSON...'
@@ -383,7 +387,7 @@ defineExpose({
     </template>
     <template #body>
       <div class="space-y-3 text-xs">
-        <div class="modal-section-card rounded-md p-3 space-y-1.5 font-mono">
+        <div class="modal-section-card rounded-md p-3.5 space-y-1.5 font-mono">
           <div class="text-fg">文件名: {{ pendingImportSummary?.filename }}</div>
           <div class="text-fg-muted">
             包含主机: {{ pendingImportSummary?.workersCount ?? 0 }} 台 · 入站配置: {{ pendingImportSummary?.inboundsCount ?? 0 }} 条
@@ -392,9 +396,9 @@ defineExpose({
             导出时间: {{ pendingImportSummary.exportedAt }}
           </div>
         </div>
-        <p class="text-rose-500">
+        <div class="callout-danger">
           警告：确认导入将整体覆盖当前 Master Agent 中的主机、入站、出站与路由配置，并在下次心跳推送新配置版本给所有在线主机。
-        </p>
+        </div>
       </div>
     </template>
   </Modal>

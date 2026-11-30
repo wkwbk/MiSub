@@ -95,7 +95,7 @@ async function runProbe() {
           </div>
           <button
             type="button"
-            class="inline-flex h-8 px-2.5 items-center justify-center text-xs rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+            class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
             @click="loadAgentInboundsToProbe"
           >
             载入已建用户节点
@@ -110,12 +110,12 @@ async function runProbe() {
           v-model="probeInput"
           rows="4"
           placeholder="每行一个目标：支持 vless:// / vmess:// / trojan:// / ss:// / hysteria2:// / tuic:// / anytls:// / host:port / https://..."
-          class="w-full px-3 py-2 text-xs font-mono rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+          class="w-full px-3 py-2 text-xs font-mono whitespace-pre overflow-x-auto rounded-md border border-line bg-inset text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
         />
         <div class="flex justify-end">
           <button
             type="button"
-            class="inline-flex h-8 px-4 items-center justify-center text-xs font-semibold rounded-md border border-line-strong bg-active text-fg hover:bg-hover transition-colors disabled:opacity-50"
+            class="inline-flex h-8 px-4 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50"
             :disabled="probing"
             @click="runProbe"
           >
@@ -126,7 +126,7 @@ async function runProbe() {
           <div
             v-for="(item, idx) in probeResults"
             :key="idx"
-            class="flex flex-wrap items-center justify-between gap-3 px-3 py-2 rounded-md border border-line bg-elevated-card"
+            class="modal-section-card rounded-md px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3"
           >
             <div class="min-w-0 truncate">
               <span class="font-medium text-fg">{{ item.name || item.host || item.url }}</span>
@@ -146,7 +146,7 @@ async function runProbe() {
                 {{ item.speedMbps }} Mbps
               </span>
               <span
-                :class="item.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500'"
+                :class="item.ok ? 'text-status-success' : 'text-status-danger'"
                 class="font-mono font-semibold"
               >
                 {{ item.ok ? `${item.latencyMs} ms` : item.error || 'FAIL' }}

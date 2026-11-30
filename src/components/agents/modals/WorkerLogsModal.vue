@@ -5,6 +5,7 @@ import { request } from '@/lib/http.js';
 import { copyTextToClipboard } from '@/utils/clipboard.js';
 import Modal from '@/components/ui/Modal.vue';
 import Select from '@/components/ui/Select.vue';
+import { formatCoreVersion } from '../constants.js';
 import type { WorkerCommandResult, WorkerInfo, WorkerLogsMeta } from '../types.js';
 
 const UPGRADE_CORE_OPTIONS = [
@@ -94,7 +95,7 @@ function submitUpgrade() {
   <!-- Worker Core Logs Modal -->
   <Modal
     :show="logsShow"
-    size="2xl"
+    size="4xl"
     :show-confirm="false"
     cancel-text="关闭"
     @update:show="(val) => emit('update:logsShow', val)"
@@ -102,28 +103,36 @@ function submitUpgrade() {
     <template #title>
       <div class="flex items-center justify-between gap-3">
         <div class="min-w-0">
-          <h3 class="text-sm font-semibold text-fg truncate">
+          <h3 class="text-base font-semibold text-fg truncate">
             内核运行日志 · {{ logsWorker?.name || logsWorker?.id }}
           </h3>
-          <p class="text-[11px] text-fg-muted mt-0.5 font-mono">
-            Xray: {{ logsMeta.xrayRunning ? '运行中' : '未运行' }}
-            <span v-if="logsMeta.xrayVersion"> ({{ logsMeta.xrayVersion }})</span>
-            <span> · sing-box: {{ logsMeta.singboxRunning ? '运行中' : '待命' }}</span>
-            <span v-if="logsMeta.singboxVersion"> ({{ logsMeta.singboxVersion }})</span>
-            <span v-if="logsMeta.lastError" class="text-rose-500"> · {{ logsMeta.lastError }}</span>
+          <p class="text-xs text-fg-muted mt-0.5 font-mono">
+            <span :title="logsMeta.xrayVersion || ''">
+              Xray: {{ logsMeta.xrayRunning ? '运行中' : '未运行'
+              }}<span v-if="formatCoreVersion(logsMeta.xrayVersion)">
+                ({{ formatCoreVersion(logsMeta.xrayVersion) }})
+              </span>
+            </span>
+            <span :title="logsMeta.singboxVersion || ''">
+              · sing-box: {{ logsMeta.singboxRunning ? '运行中' : '待命'
+              }}<span v-if="formatCoreVersion(logsMeta.singboxVersion)">
+                ({{ formatCoreVersion(logsMeta.singboxVersion) }})
+              </span>
+            </span>
+            <span v-if="logsMeta.lastError" class="text-status-danger"> · {{ logsMeta.lastError }}</span>
           </p>
         </div>
         <div class="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            class="inline-flex h-7 px-2.5 items-center gap-1 rounded-md border border-line text-xs text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+            class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
             @click="copyWorkerLogs"
           >
             复制日志
           </button>
           <button
             type="button"
-            class="inline-flex h-7 px-2.5 items-center gap-1 rounded-md border border-line text-xs text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+            class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
             :disabled="logsLoading"
             @click="refreshWorkerLogs"
           >
@@ -134,20 +143,15 @@ function submitUpgrade() {
       </div>
     </template>
     <template #body>
-      <div class="space-y-2 text-xs">
+      <div class="space-y-2.5 text-xs">
         <div
           v-if="logsMeta.lastCommandResult"
-          class="px-3 py-1.5 rounded-md border font-mono text-[11px]"
-          :class="
-            logsMeta.lastCommandResult.ok
-              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-              : 'border-rose-500/30 bg-rose-500/10 text-rose-500'
-          "
+          :class="logsMeta.lastCommandResult.ok ? 'callout-success font-mono' : 'callout-danger font-mono'"
         >
           最近远控结果 [{{ logsMeta.lastCommandResult.action }}]: {{ logsMeta.lastCommandResult.message || (logsMeta.lastCommandResult.ok ? '成功' : '失败') }}
         </div>
         <pre
-          class="max-h-96 overflow-y-auto rounded-md modal-inset-surface text-fg p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all"
+          class="max-h-[60vh] overflow-auto rounded-md modal-inset-surface text-fg p-3.5 font-mono text-xs leading-relaxed whitespace-pre"
         >{{ logsLoading && logsLines.length === 0 ? '正在拉取最新日志...' : logsLines.length > 0 ? logsLines.join('\n') : '暂无内核输出日志（若开启了 --dry-run 则不会启动子进程）' }}</pre>
       </div>
     </template>
@@ -182,7 +186,7 @@ function submitUpgrade() {
             v-model="upgradeProxyPrefix"
             type="text"
             placeholder="如 https://gh-proxy.com/"
-            class="w-full h-8 px-2.5 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none font-mono"
+            class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
           />
         </label>
       </div>

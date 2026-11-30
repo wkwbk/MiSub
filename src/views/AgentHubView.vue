@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { Activity, Download, Globe, RefreshCw, Settings, Upload } from '@lucide/vue';
 import { request } from '@/lib/http.js';
 import Modal from '@/components/ui/Modal.vue';
-import Switch from '@/components/ui/Switch.vue';
+import MoreActionsMenu from '@/components/shared/MoreActionsMenu.vue';
 import QRCodeModal from '@/components/modals/QRCodeModal.vue';
 import HostSidebar from '@/components/agents/HostSidebar.vue';
 import HostTelemetryBar from '@/components/agents/HostTelemetryBar.vue';
@@ -17,6 +17,8 @@ import WorkerLogsModal from '@/components/agents/modals/WorkerLogsModal.vue';
 import MasterOpsModals from '@/components/agents/modals/MasterOpsModals.vue';
 import CloudflareDnsModal from '@/components/agents/modals/CloudflareDnsModal.vue';
 import { HIDE_IP_STORAGE_KEY, formatPublicHost } from '@/components/agents/constants.js';
+import { readRawPreference, writeRawPreference } from '@/utils/local-preference.js';
+import { useToastStore } from '@/stores/useToastStore.js';
 import type {
   AgentConfig,
   ClientSpec,
@@ -27,12 +29,11 @@ import type {
   WorkerInfo,
 } from '@/components/agents/types.js';
 
+const toastStore = useToastStore();
 const endpoint = ref('http://127.0.0.1:18080');
 const token = ref('');
 const hasToken = ref(false);
 const loadingData = ref(false);
-const statusMessage = ref('');
-const errorMessage = ref('');
 
 const health = ref<HealthInfo | null>(null);
 const workers = ref<WorkerInfo[]>([]);
@@ -72,23 +73,11 @@ function openCloudflareModal(tab: 'dns' | 'certs' | 'credentials' = 'dns') {
   cloudflareModalOpen.value = true;
 }
 
-function readHideIp(): boolean {
-  try {
-    return typeof localStorage !== 'undefined' && localStorage.getItem(HIDE_IP_STORAGE_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-const hidePublicIp = ref(readHideIp());
+const hidePublicIp = ref(readRawPreference(HIDE_IP_STORAGE_KEY) === '1');
 
 function toggleHidePublicIp() {
   hidePublicIp.value = !hidePublicIp.value;
-  try {
-    localStorage.setItem(HIDE_IP_STORAGE_KEY, hidePublicIp.value ? '1' : '0');
-  } catch {
-    // Ignore storage quota/security errors
-  }
+  writeRawPreference(HIDE_IP_STORAGE_KEY, hidePublicIp.value ? '1' : '0');
 }
 
 const autoRefreshEnabled = ref(true);
@@ -123,13 +112,8 @@ const workerInbounds = computed(() => {
 });
 
 function setFlash(msg: string, isError = false) {
-  if (isError) {
-    errorMessage.value = msg;
-    statusMessage.value = '';
-  } else {
-    statusMessage.value = msg;
-    errorMessage.value = '';
-  }
+  if (!msg) return;
+  toastStore.showToast(msg, isError ? 'error' : 'success');
 }
 
 async function loadConfig() {
@@ -384,12 +368,12 @@ onUnmounted(() => {
 
 <template>
   <div class="w-full space-y-4">
-    <!-- Compact Top Action Header -->
-    <div class="rounded-md border border-line bg-surface px-4 py-3 shadow-none flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+    <!-- Clean Top Action Header -->
+    <div class="rounded-md border border-line bg-surface p-4 shadow-none flex flex-wrap items-center justify-between gap-3">
       <div class="flex flex-wrap items-center gap-2.5 min-w-0">
-        <h1 class="text-base font-semibold text-fg">Agent 主机管理</h1>
+        <h1 class="text-lg font-semibold text-fg shrink-0">Agent 主机管理</h1>
         <span
-          class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px]"
+          class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px]"
           :class="health?.success ? 'bg-status-success-bg text-status-success border-status-success-border' : 'bg-hover text-fg-muted border-line'"
         >
           <span class="h-1.5 w-1.5 rounded-full shrink-0" :class="health?.success ? 'bg-emerald-500' : 'bg-fg-subtle'" />
@@ -408,47 +392,105 @@ onUnmounted(() => {
       </div>
 
       <div class="flex flex-wrap items-center gap-2 shrink-0">
-        <button type="button" class="inline-flex h-8 px-2.5 items-center gap-1.5 rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors" @click="masterConfigModalOpen = true">
-          <Settings class="h-3.5 w-3.5" /> 连接设置
-        </button>
-        <button type="button" class="inline-flex h-8 px-2.5 items-center gap-1.5 rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50" :disabled="masterOpsRef?.exportingState || !endpoint" @click="masterOpsRef?.exportMasterState()">
-          <Download class="h-3.5 w-3.5" /> {{ masterOpsRef?.exportingState ? '导出中...' : '导出备份' }}
-        </button>
-        <button type="button" class="inline-flex h-8 px-2.5 items-center gap-1.5 rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50" :disabled="masterOpsRef?.importingState || !endpoint" @click="masterOpsRef?.triggerImport()">
-          <Upload class="h-3.5 w-3.5" /> 导入恢复
-        </button>
-        <button type="button" class="inline-flex h-8 px-2.5 items-center gap-1.5 rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50" :disabled="!endpoint" @click="openCloudflareModal('dns')">
+        <button
+          type="button"
+          class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+          :disabled="!endpoint"
+          @click="openCloudflareModal('dns')"
+        >
           <Globe class="h-3.5 w-3.5" /> 域名与证书
         </button>
-        <button type="button" class="inline-flex h-8 px-2.5 items-center gap-1.5 rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors" @click="diagnosticsModalOpen = true">
+        <button
+          type="button"
+          class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+          @click="diagnosticsModalOpen = true"
+        >
           <Activity class="h-3.5 w-3.5" /> 高级诊断
         </button>
-        <button type="button" class="inline-flex h-8 px-2.5 items-center gap-1.5 rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50" :disabled="loadingData" @click="refreshAll">
-          <RefreshCw class="h-3.5 w-3.5" :class="loadingData ? 'animate-spin' : ''" /> {{ loadingData ? '刷新中...' : '刷新' }}
-        </button>
+
+        <!-- Combined Live Polling + Refresh Pill -->
         <div
-          class="inline-flex h-8 px-2.5 items-center gap-2 rounded-md border border-line bg-inset/50"
-          :title="autoRefreshEnabled ? (shouldPoll ? '每 5 秒自动拉取主机与入站状态' : '当前已自动暂停轮询（后台或弹窗开启中）') : '实时轮询已暂停'"
+          class="inline-flex h-8 items-center rounded-md border border-line bg-inset p-0.5 gap-0.5"
+          :title="autoRefreshEnabled ? (shouldPoll ? '每 5 秒自动拉取主机与入站状态（点击可暂停）' : '后台或弹窗开启中，自动暂停轮询') : '实时轮询已暂停（点击可恢复）'"
         >
-          <span
-            class="h-1.5 w-1.5 rounded-full shrink-0"
-            :class="shouldPoll ? 'bg-emerald-500 animate-pulse' : 'bg-fg-subtle'"
-          />
-          <Switch v-model="autoRefreshEnabled" label="实时刷新 (5s)" />
+          <button
+            type="button"
+            class="inline-flex h-full items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium transition-colors hover:bg-hover"
+            :class="shouldPoll ? 'text-fg' : 'text-fg-muted'"
+            @click="autoRefreshEnabled = !autoRefreshEnabled"
+          >
+            <span
+              class="h-1.5 w-1.5 rounded-full shrink-0"
+              :class="shouldPoll ? 'bg-emerald-500 animate-pulse' : 'bg-fg-subtle'"
+            />
+            <span>{{ autoRefreshEnabled ? '5s 刷新' : '已暂停' }}</span>
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-full items-center justify-center rounded-sm px-2 text-fg-muted hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+            :disabled="loadingData"
+            title="立即刷新"
+            aria-label="立即刷新"
+            @click="refreshAll"
+          >
+            <RefreshCw class="h-3.5 w-3.5" :class="loadingData ? 'animate-spin' : ''" />
+          </button>
         </div>
-        <button type="button" class="inline-flex h-8 px-3 items-center justify-center rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50" :disabled="workers.length === 0" @click="openCreateInbound">
-          + 新建入站
-        </button>
+
+        <!-- Secondary Ops Dropdown (Native MiSub MoreActionsMenu) -->
+        <MoreActionsMenu menu-width-class="w-44" aria-label="更多操作">
+          <template #menu="{ close }">
+            <button
+              type="button"
+              class="w-full px-3 py-2 rounded text-left text-xs flex items-center gap-2 text-fg-muted hover:bg-hover hover:text-fg transition-colors"
+              @click="
+                close();
+                masterConfigModalOpen = true;
+              "
+            >
+              <Settings class="h-3.5 w-3.5 shrink-0" />
+              Master 连接设置
+            </button>
+            <div class="my-1 border-t border-line" />
+            <button
+              type="button"
+              class="w-full px-3 py-2 rounded text-left text-xs flex items-center gap-2 text-fg-muted hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+              :disabled="masterOpsRef?.exportingState || !endpoint"
+              @click="
+                close();
+                masterOpsRef?.exportMasterState();
+              "
+            >
+              <Download class="h-3.5 w-3.5 shrink-0" />
+              {{ masterOpsRef?.exportingState ? '导出中...' : '导出状态备份' }}
+            </button>
+            <button
+              type="button"
+              class="w-full px-3 py-2 rounded text-left text-xs flex items-center gap-2 text-fg-muted hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+              :disabled="masterOpsRef?.importingState || !endpoint"
+              @click="
+                close();
+                masterOpsRef?.triggerImport();
+              "
+            >
+              <Upload class="h-3.5 w-3.5 shrink-0" />
+              导入备份恢复
+            </button>
+          </template>
+        </MoreActionsMenu>
       </div>
     </div>
 
-    <div v-if="!endpoint" class="rounded-md border border-line bg-surface px-4 py-3 text-xs text-fg-muted flex flex-wrap items-center justify-between gap-2">
+    <div v-if="!endpoint" class="callout-warning flex flex-wrap items-center justify-between gap-2">
       <span>尚未配置 Master Agent 连接地址与认证 Token，请先完成连接配置。</span>
-      <button type="button" class="px-3 py-1 rounded-md border border-line-strong bg-active text-fg font-semibold hover:bg-hover transition-colors" @click="masterConfigModalOpen = true">立即配置连接</button>
+      <button
+        type="button"
+        class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors"
+        @click="masterConfigModalOpen = true"
+      >
+        立即配置连接
+      </button>
     </div>
-
-    <div v-if="statusMessage" class="callout-success">{{ statusMessage }}</div>
-    <div v-if="errorMessage" class="callout-danger">{{ errorMessage }}</div>
 
     <!-- Master-Detail Multi-Host Workspace -->
     <div class="flex flex-col lg:flex-row gap-4 items-start">
@@ -473,18 +515,18 @@ onUnmounted(() => {
 
           <section class="rounded-md border border-line bg-surface p-4 space-y-4 shadow-none">
             <div class="flex flex-wrap items-center justify-between gap-3">
-              <div class="inline-flex rounded-md border border-line bg-inset p-0.5 text-xs gap-0.5">
-                <button type="button" class="px-3 py-1 rounded-md border transition-colors" :class="activeWorkerTab === 'inbounds' ? 'bg-active text-fg border-line-strong font-semibold' : 'border-transparent text-fg-muted hover:text-fg hover:bg-hover'" @click="activeWorkerTab = 'inbounds'">
+              <div class="inline-flex rounded-md border border-line bg-inset p-0.5 gap-0.5">
+                <button type="button" class="rounded-sm px-3 py-1 text-xs font-medium transition-colors" :class="activeWorkerTab === 'inbounds' ? 'bg-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'" @click="activeWorkerTab = 'inbounds'">
                   入站列表 ({{ workerInbounds.length }})
                 </button>
-                <button type="button" class="px-3 py-1 rounded-md border transition-colors" :class="activeWorkerTab === 'outbounds' ? 'bg-active text-fg border-line-strong font-semibold' : 'border-transparent text-fg-muted hover:text-fg hover:bg-hover'" @click="activeWorkerTab = 'outbounds'">
+                <button type="button" class="rounded-sm px-3 py-1 text-xs font-medium transition-colors" :class="activeWorkerTab === 'outbounds' ? 'bg-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'" @click="activeWorkerTab = 'outbounds'">
                   出站列表 ({{ outbounds.length }})
                 </button>
-                <button type="button" class="px-3 py-1 rounded-md border transition-colors" :class="activeWorkerTab === 'routing' ? 'bg-active text-fg border-line-strong font-semibold' : 'border-transparent text-fg-muted hover:text-fg hover:bg-hover'" @click="activeWorkerTab = 'routing'">
+                <button type="button" class="rounded-sm px-3 py-1 text-xs font-medium transition-colors" :class="activeWorkerTab === 'routing' ? 'bg-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'" @click="activeWorkerTab = 'routing'">
                   路由规则 ({{ routingRules.length }})
                 </button>
               </div>
-              <button v-if="activeWorkerTab === 'inbounds'" type="button" class="inline-flex h-8 px-3 items-center justify-center text-xs font-semibold rounded-md border border-line-strong bg-active text-fg hover:bg-hover transition-colors disabled:opacity-50" :disabled="workers.length === 0" @click="openCreateInbound">
+              <button v-if="activeWorkerTab === 'inbounds'" type="button" class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50" :disabled="workers.length === 0" @click="openCreateInbound">
                 + 新建入站
               </button>
             </div>
@@ -495,6 +537,7 @@ onUnmounted(() => {
               :workers="workers"
               :expanded-ids="expandedInboundIds"
               @toggle-expand="(id) => { expandedInboundIds[id] = !expandedInboundIds[id]; }"
+              @create="openCreateInbound"
               @edit="openEditInbound"
               @clone="openCloneInbound"
               @client-qr="openClientQr"
@@ -564,9 +607,9 @@ onUnmounted(() => {
             </span>
             吗？
           </p>
-          <p class="text-rose-500">
+          <div class="callout-danger">
             此操作将同时清理 Master Agent 中该主机的 {{ deleteTargetWorker?.inboundsCount ?? 0 }} 条入站、出站/路由规则，以及 D1 中同步的 <code class="px-1 py-0.5 rounded bg-hover">agent:*</code> 节点，且不可撤销。
-          </p>
+          </div>
         </div>
       </template>
     </Modal>

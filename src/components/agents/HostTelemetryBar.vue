@@ -27,11 +27,11 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <section class="rounded-md border border-line bg-surface p-4 space-y-3 shadow-none">
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div class="space-y-1 min-w-0">
+  <section class="rounded-md border border-line bg-surface p-4 space-y-4 shadow-none">
+    <div class="flex flex-wrap items-start justify-between gap-4">
+      <div class="space-y-1.5 min-w-0">
         <div class="flex flex-wrap items-center gap-2">
-          <h2 class="text-sm font-semibold text-fg">
+          <h2 class="text-base font-semibold text-fg">
             {{ worker.name }} ({{ worker.region || 'AUTO' }})
           </h2>
           <span
@@ -40,7 +40,7 @@ const emit = defineEmits<{
                 ? 'bg-status-success-bg text-status-success border border-status-success-border'
                 : 'bg-hover text-fg-muted border border-line'
             "
-            class="px-2 py-0.5 rounded-full text-[11px]"
+            class="px-2 py-0.5 rounded-md text-[11px]"
           >
             {{ worker.online ? '在线' : '离线' }}
           </span>
@@ -49,13 +49,13 @@ const emit = defineEmits<{
           </span>
           <span
             v-if="worker.certs && worker.certs.length > 0"
-            class="px-2 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-[11px] font-mono text-emerald-600 dark:text-emerald-400"
+            class="px-2 py-0.5 rounded-md border border-status-success-border bg-status-success-bg text-[11px] font-mono text-status-success"
             :title="worker.certs.map((c) => `${c.domain} (${c.daysLeft}d)`).join(', ')"
           >
             TLS {{ worker.certs.length }} 张证书
           </span>
         </div>
-        <div class="flex flex-wrap items-center gap-3 text-[11px] text-fg-muted font-mono">
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-fg-muted font-mono">
           <span>{{ formatPublicHost(worker.publicHost, hideIp) }} · {{ worker.os }}/{{ worker.arch }}</span>
           <span :title="worker.xrayVersion || ''">
             Xray:
@@ -88,59 +88,59 @@ const emit = defineEmits<{
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
         <button
           type="button"
-          class="inline-flex h-7 px-2.5 items-center gap-1 rounded-md border border-line text-[11px] text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+          class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
           :disabled="!worker.online || commandBusy"
           @click="emit('restart', 'restart_xray')"
         >
-          <RotateCcw class="h-3 w-3" />
+          <RotateCcw class="h-3.5 w-3.5" />
           重启 Xray
         </button>
         <button
           v-if="worker.singboxRunning || worker.singboxInstalled"
           type="button"
-          class="inline-flex h-7 px-2.5 items-center gap-1 rounded-md border border-line text-[11px] text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+          class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
           :disabled="!worker.online || commandBusy"
           @click="emit('restart', 'restart_singbox')"
         >
-          <RotateCcw class="h-3 w-3" />
+          <RotateCcw class="h-3.5 w-3.5" />
           重启 SB
         </button>
         <button
           type="button"
-          class="inline-flex h-7 px-2.5 items-center gap-1 rounded-md border border-line text-[11px] text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+          class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
           :disabled="!worker.online || commandBusy"
           @click="emit('upgrade')"
         >
-          <Download class="h-3 w-3" />
+          <Download class="h-3.5 w-3.5" />
           升级内核
         </button>
         <button
           type="button"
-          class="inline-flex h-7 px-2.5 items-center gap-1 rounded-md border border-line text-[11px] text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+          class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
           @click="emit('logs')"
         >
-          <Terminal class="h-3 w-3" />
+          <Terminal class="h-3.5 w-3.5" />
           查看日志
         </button>
         <button
           type="button"
-          class="inline-flex h-7 px-2.5 items-center gap-1 rounded-md border border-line text-[11px] text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+          class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
           @click="emit('preview')"
         >
-          <Code2 class="h-3 w-3" />
+          <Code2 class="h-3.5 w-3.5" />
           预览配置
         </button>
         <button
           v-if="!worker.online"
           type="button"
-          class="inline-flex h-7 px-2.5 items-center gap-1 rounded-md border border-rose-500/40 text-[11px] text-rose-500 hover:bg-rose-500/10 transition-colors disabled:opacity-50"
+          class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-status-danger-border bg-transparent text-xs font-medium text-status-danger hover:bg-status-danger-bg transition-colors disabled:opacity-50"
           :disabled="commandBusy"
           @click="emit('delete')"
         >
-          <Trash2 class="h-3 w-3" />
+          <Trash2 class="h-3.5 w-3.5" />
           移除主机
         </button>
       </div>
@@ -148,24 +148,27 @@ const emit = defineEmits<{
 
     <div
       v-if="worker.metrics"
-      class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5 pt-2.5 border-t border-line/70 text-[11px]"
+      class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-3.5 border-t border-line/70 text-xs"
     >
-      <div class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1.5 min-w-0">
+      <div class="rounded-md border border-line bg-inset/50 px-3.5 py-3 flex flex-col justify-between gap-2 min-w-0">
         <div class="flex items-center justify-between gap-2 whitespace-nowrap">
           <span class="text-fg-muted shrink-0">CPU 负载</span>
-          <span class="font-mono font-medium text-fg tabular-nums">{{ worker.metrics.cpuPercent.toFixed(1) }}%</span>
+          <span class="font-mono font-semibold text-fg tabular-nums">{{ worker.metrics.cpuPercent.toFixed(1) }}%</span>
         </div>
-        <div class="h-1.5 w-full rounded-full bg-hover overflow-hidden">
+        <div class="h-1.5 w-full rounded-full bg-line overflow-hidden">
           <div
-            class="h-full transition-all"
+            class="h-full rounded-full transition-all"
             :class="worker.metrics.cpuPercent >= 85 ? 'bg-rose-500' : 'bg-emerald-500'"
             :style="{ width: `${Math.min(100, worker.metrics.cpuPercent)}%` }"
           />
         </div>
+        <div class="text-[11px] font-mono text-fg-muted">
+          {{ worker.metrics.cpuPercent >= 85 ? '高负载预警' : '实时系统负载' }}
+        </div>
       </div>
 
       <div
-        class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1.5 min-w-0"
+        class="rounded-md border border-line bg-inset/50 px-3.5 py-3 flex flex-col justify-between gap-2 min-w-0"
         :title="
           worker.metrics.swapTotalBytes && worker.metrics.swapTotalBytes > 0
             ? `Swap: ${formatBytes(worker.metrics.swapUsedBytes || 0, 1)} / ${formatBytes(worker.metrics.swapTotalBytes, 1)}`
@@ -174,15 +177,15 @@ const emit = defineEmits<{
       >
         <div class="flex items-center justify-between gap-2 whitespace-nowrap">
           <span class="text-fg-muted shrink-0">内存占用</span>
-          <span class="font-mono font-medium text-fg tabular-nums">{{ getMemPercent(worker.metrics) }}%</span>
+          <span class="font-mono font-semibold text-fg tabular-nums">{{ getMemPercent(worker.metrics) }}%</span>
         </div>
-        <div class="h-1.5 w-full rounded-full bg-hover overflow-hidden">
+        <div class="h-1.5 w-full rounded-full bg-line overflow-hidden">
           <div
-            class="h-full bg-sky-500 transition-all"
+            class="h-full rounded-full bg-sky-500 transition-all"
             :style="{ width: `${getMemPercent(worker.metrics)}%` }"
           />
         </div>
-        <div class="text-[10px] font-mono text-fg-muted truncate tabular-nums">
+        <div class="text-[11px] font-mono text-fg-muted tabular-nums">
           {{ formatBytes(worker.metrics.memUsedBytes, 1) }} / {{ formatBytes(worker.metrics.memTotalBytes, 1) }}
           <template v-if="worker.metrics.swapTotalBytes && worker.metrics.swapTotalBytes > 0">
             · Swap {{ getSwapPercent(worker.metrics) }}%
@@ -190,17 +193,17 @@ const emit = defineEmits<{
         </div>
       </div>
 
-      <div class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1.5 min-w-0">
+      <div class="rounded-md border border-line bg-inset/50 px-3.5 py-3 flex flex-col justify-between gap-2 min-w-0">
         <div class="flex items-center justify-between gap-2 whitespace-nowrap">
           <span class="text-fg-muted shrink-0">磁盘占用</span>
-          <span class="font-mono font-medium text-fg tabular-nums">
+          <span class="font-mono font-semibold text-fg tabular-nums">
             {{ worker.metrics.diskTotalBytes && worker.metrics.diskTotalBytes > 0 ? `${getDiskPercent(worker.metrics)}%` : '-' }}
           </span>
         </div>
-        <div class="h-1.5 w-full rounded-full bg-hover overflow-hidden">
+        <div class="h-1.5 w-full rounded-full bg-line overflow-hidden">
           <div
             v-if="worker.metrics.diskTotalBytes && worker.metrics.diskTotalBytes > 0"
-            class="h-full transition-all"
+            class="h-full rounded-full transition-all"
             :class="
               getDiskPercent(worker.metrics) >= 85
                 ? 'bg-rose-500'
@@ -211,7 +214,7 @@ const emit = defineEmits<{
             :style="{ width: `${getDiskPercent(worker.metrics)}%` }"
           />
         </div>
-        <div class="text-[10px] font-mono text-fg-muted truncate tabular-nums">
+        <div class="text-[11px] font-mono text-fg-muted tabular-nums">
           {{
             worker.metrics.diskTotalBytes && worker.metrics.diskTotalBytes > 0
               ? `${formatBytes(worker.metrics.diskUsedBytes || 0, 1)} / ${formatBytes(worker.metrics.diskTotalBytes, 1)}`
@@ -220,25 +223,25 @@ const emit = defineEmits<{
         </div>
       </div>
 
-      <div class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1 min-w-0">
-        <span class="text-fg-muted whitespace-nowrap">TCP / UDP</span>
-        <div class="flex flex-col gap-0.5 text-[11px] font-mono font-medium text-fg tabular-nums">
-          <span class="truncate">TCP {{ worker.metrics.tcpConnections ?? 0 }}</span>
-          <span class="truncate text-fg-muted">UDP {{ worker.metrics.udpConnections ?? 0 }}</span>
-        </div>
-      </div>
-
-      <div class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1 min-w-0">
+      <div class="rounded-md border border-line bg-inset/50 px-3.5 py-3 flex flex-col justify-between gap-1.5 min-w-0">
         <span class="text-fg-muted whitespace-nowrap">实时网速</span>
-        <div class="flex flex-col gap-0.5 text-[11px] font-mono font-medium text-fg tabular-nums">
-          <span class="truncate">↓ {{ formatRate(worker.metrics.rxBytesPerSec) }}</span>
-          <span class="truncate text-fg-muted">↑ {{ formatRate(worker.metrics.txBytesPerSec) }}</span>
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono font-medium text-fg tabular-nums">
+          <span>↓ {{ formatRate(worker.metrics.rxBytesPerSec) }}</span>
+          <span class="text-fg-muted">↑ {{ formatRate(worker.metrics.txBytesPerSec) }}</span>
         </div>
       </div>
 
-      <div class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1 min-w-0">
+      <div class="rounded-md border border-line bg-inset/50 px-3.5 py-3 flex flex-col justify-between gap-1.5 min-w-0">
+        <span class="text-fg-muted whitespace-nowrap">活跃连接 (TCP / UDP)</span>
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono font-medium text-fg tabular-nums">
+          <span>TCP {{ worker.metrics.tcpConnections ?? 0 }}</span>
+          <span class="text-fg-muted">UDP {{ worker.metrics.udpConnections ?? 0 }}</span>
+        </div>
+      </div>
+
+      <div class="rounded-md border border-line bg-inset/50 px-3.5 py-3 flex flex-col justify-between gap-1.5 min-w-0">
         <span class="text-fg-muted whitespace-nowrap">主机运行时长</span>
-        <span class="font-mono font-medium text-fg truncate">
+        <span class="font-mono font-medium text-fg tabular-nums">
           {{ worker.metrics.uptimeSec ? formatDuration(worker.metrics.uptimeSec) : '-' }}
         </span>
       </div>
@@ -246,12 +249,12 @@ const emit = defineEmits<{
 
     <div
       v-if="worker.lastError"
-      class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 text-[11px] text-rose-500"
+      class="callout-danger flex items-center justify-between gap-2"
     >
       <span class="truncate font-mono" :title="worker.lastError">最近异常: {{ worker.lastError }}</span>
       <button
         type="button"
-        class="shrink-0 px-2 py-0.5 rounded border border-rose-500/40 hover:bg-rose-500/15 text-rose-500 font-medium transition-colors"
+        class="inline-flex h-7 px-2.5 shrink-0 items-center justify-center rounded-md border border-status-danger-border bg-transparent text-xs font-medium text-status-danger hover:bg-status-danger-bg transition-colors"
         @click="emit('logs')"
       >
         查看日志
@@ -260,7 +263,7 @@ const emit = defineEmits<{
     <div
       v-if="worker.lastCommandResult"
       class="text-[11px] truncate"
-      :class="worker.lastCommandResult.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'"
+      :class="worker.lastCommandResult.ok ? 'text-status-success' : 'text-status-danger'"
       :title="worker.lastCommandResult.message || ''"
     >
       最近指令: {{ worker.lastCommandResult.action }} · {{ worker.lastCommandResult.message || (worker.lastCommandResult.ok ? '成功' : '失败') }}

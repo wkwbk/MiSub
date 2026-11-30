@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import { ChevronDown, ChevronRight, QrCode } from '@lucide/vue';
+import { ChevronDown, ChevronRight, Layers, Plus, QrCode } from '@lucide/vue';
 import { formatBytes } from '@misub/core/utils/format-utils.js';
 import { request } from '@/lib/http.js';
 import { copyTextToClipboard } from '@/utils/clipboard.js';
@@ -16,6 +16,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'toggle-expand': [id: string];
+  create: [];
   edit: [ib: InboundSpec];
   clone: [ib: InboundSpec];
   'client-qr': [ib: InboundSpec, client: ClientSpec];
@@ -130,8 +131,27 @@ async function copyShareLink(link?: string) {
 
 <template>
   <div class="space-y-3">
-    <div v-if="inbounds.length === 0" class="text-xs text-fg-muted py-4">
-      当前主机尚未创建入站。点击右上角「+ 新建入站」即可配置 VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC v5。
+    <div
+      v-if="inbounds.length === 0"
+      class="py-12 px-4 flex flex-col items-center justify-center text-center gap-3"
+    >
+      <div class="h-10 w-10 rounded-full border border-line bg-inset flex items-center justify-center text-fg-muted">
+        <Layers class="h-5 w-5" />
+      </div>
+      <div class="space-y-1 max-w-md">
+        <p class="text-sm font-medium text-fg">当前主机尚未配置入站</p>
+        <p class="text-xs text-fg-muted leading-relaxed">
+          支持 VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC v5，保存后将下发给主机并自动同步节点至 MiSub。
+        </p>
+      </div>
+      <button
+        type="button"
+        class="inline-flex h-8 px-3.5 items-center gap-1.5 rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors"
+        @click="emit('create')"
+      >
+        <Plus class="h-3.5 w-3.5" />
+        创建第一个入站
+      </button>
     </div>
 
     <div v-else class="space-y-3">
@@ -141,7 +161,7 @@ async function copyShareLink(link?: string) {
         class="rounded-md border border-line bg-elevated-card overflow-hidden transition-opacity"
         :class="ib.enabled ? '' : 'opacity-70'"
       >
-        <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 text-xs">
           <div class="flex items-center gap-2 flex-wrap">
             <button
               type="button"
@@ -160,7 +180,7 @@ async function copyShareLink(link?: string) {
             <span class="font-semibold text-fg">{{ ib.remark }}</span>
             <span
               v-if="!ib.enabled"
-              class="px-1.5 py-0.5 rounded border border-line bg-hover text-fg-muted text-[10px]"
+              class="px-1.5 py-0.5 rounded-md border border-line bg-hover text-fg-muted text-[10px]"
             >
               已停用
             </span>
@@ -202,31 +222,31 @@ async function copyShareLink(link?: string) {
               ↑ {{ formatBytes(ib.up || 0) }} / ↓ {{ formatBytes(ib.down || 0) }}
             </span>
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              class="px-2.5 py-1 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+              class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
               @click="resetInboundTraffic(ib)"
             >
               重置流量
             </button>
             <button
               type="button"
-              class="px-2.5 py-1 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+              class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
               @click="emit('clone', ib)"
             >
               克隆
             </button>
             <button
               type="button"
-              class="px-2.5 py-1 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+              class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
               @click="emit('edit', ib)"
             >
               编辑 / 加用户
             </button>
             <button
               type="button"
-              class="px-2.5 py-1 rounded-md border border-line text-red-500 dark:text-red-400 hover:border-red-500/40 hover:bg-red-500/10 transition-colors"
+              class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-status-danger hover:border-status-danger-border hover:bg-status-danger-bg transition-colors"
               @click="deleteInbound(ib.id)"
             >
               删除
@@ -235,30 +255,33 @@ async function copyShareLink(link?: string) {
         </div>
 
         <!-- Expanded Clients Table -->
-        <div v-if="expandedIds[ib.id]" class="border-t border-line px-4 py-2.5 bg-surface/40 overflow-x-auto">
-          <div v-if="(ib.clients || []).length === 0" class="py-2 text-xs text-fg-muted">
+        <div v-if="expandedIds[ib.id]" class="border-t border-line bg-surface/40 overflow-x-auto">
+          <div v-if="(ib.clients || []).length === 0" class="px-4 py-3 text-xs text-fg-muted">
             暂无用户记录，点击右上角「编辑 / 加用户」即可添加或迁移 Client。
           </div>
           <table v-else class="w-full text-left text-xs border-collapse">
             <thead>
-              <tr class="text-fg-muted border-b border-line/70">
-                <th class="py-1.5 pr-3">用户备注 (Email)</th>
-                <th class="py-1.5 pr-3">状态</th>
-                <th class="py-1.5 pr-3 min-w-[210px]">流量 (上行 / 下行 / 配额)</th>
-                <th class="py-1.5 pr-3">到期状态</th>
-                <th class="py-1.5 pr-3">MiSub 同步</th>
-                <th class="py-1.5 text-right">操作</th>
+              <tr class="border-b border-line bg-inset/50 text-fg-muted">
+                <th class="py-2 px-3 font-medium">用户备注 (Email)</th>
+                <th class="py-2 px-3 font-medium">状态</th>
+                <th class="py-2 px-3 font-medium min-w-[210px]">流量 (上行 / 下行 / 配额)</th>
+                <th class="py-2 px-3 font-medium">到期状态</th>
+                <th class="py-2 px-3 font-medium">MiSub 同步</th>
+                <th class="py-2 px-3 font-medium text-right">操作</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="c in ib.clients || []" :key="c.id || c.email" class="border-b border-line/40 last:border-0">
-                <td class="py-2 pr-3 font-medium text-fg">{{ c.email }}</td>
-                <td class="py-2 pr-3 whitespace-nowrap">
+              <tr v-for="c in ib.clients || []" :key="c.id || c.email" class="border-b border-line/50 last:border-0 hover:bg-hover/40 transition-colors">
+                <td class="py-2.5 px-3 font-medium text-fg">{{ c.email }}</td>
+                <td class="py-2.5 px-3 whitespace-nowrap">
                   <span
+                    class="inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium"
                     :class="
-                      c.enable && !isClientExpired(c) && !isQuotaExceeded(c)
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-rose-500'
+                      isQuotaExceeded(c) || isClientExpired(c)
+                        ? 'bg-status-danger-bg text-status-danger border-status-danger-border'
+                        : c.enable
+                          ? 'bg-status-success-bg text-status-success border-status-success-border'
+                          : 'bg-hover text-fg-muted border-line'
                     "
                   >
                     {{
@@ -272,7 +295,7 @@ async function copyShareLink(link?: string) {
                     }}
                   </span>
                 </td>
-                <td class="py-2 pr-3">
+                <td class="py-2.5 px-3">
                   <div class="flex items-center justify-between gap-2 text-[11px] font-mono">
                     <span class="text-fg">
                       ↑ {{ formatBytes(c.up || 0) }} / ↓ {{ formatBytes(c.down || 0) }}
@@ -281,7 +304,7 @@ async function copyShareLink(link?: string) {
                       {{ c.totalGB > 0 ? `${formatBytes((c.up || 0) + (c.down || 0))} / ${formatBytes(c.totalGB)}` : `共 ${formatBytes((c.up || 0) + (c.down || 0))} · 不限` }}
                     </span>
                   </div>
-                  <div v-if="c.totalGB > 0" class="mt-1 h-1.5 w-full rounded-full bg-hover overflow-hidden">
+                  <div v-if="c.totalGB > 0" class="mt-1 h-1.5 w-full rounded-full bg-line overflow-hidden">
                     <div
                       class="h-full rounded-full transition-all"
                       :class="
@@ -295,25 +318,25 @@ async function copyShareLink(link?: string) {
                     />
                   </div>
                 </td>
-                <td class="py-2 pr-3 whitespace-nowrap">
+                <td class="py-2.5 px-3 whitespace-nowrap">
                   <span
                     :class="getExpiryBadge(c.expiryTime).cls"
-                    class="px-2 py-0.5 rounded-full text-[11px]"
+                    class="px-2 py-0.5 rounded-md text-[11px]"
                     :title="c.expiryTime > 0 ? new Date(c.expiryTime).toLocaleString() : '永不过期'"
                   >
                     {{ getExpiryBadge(c.expiryTime).label }}
                   </span>
                 </td>
-                <td class="py-2 pr-3 whitespace-nowrap">
+                <td class="py-2.5 px-3 whitespace-nowrap">
                   <span :class="c.subSync ? 'text-fg font-medium' : 'text-fg-muted'">
                     {{ c.subSync ? '已开启' : '未开启' }}
                   </span>
                 </td>
-                <td class="py-2 text-right whitespace-nowrap space-x-1.5">
+                <td class="py-2.5 px-3 text-right whitespace-nowrap space-x-1.5">
                   <button
                     v-if="c.shareLink"
                     type="button"
-                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+                    class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
                     @click="emit('client-qr', ib, c)"
                   >
                     <QrCode class="h-3 w-3" />
@@ -321,28 +344,28 @@ async function copyShareLink(link?: string) {
                   </button>
                   <button
                     type="button"
-                    class="px-2 py-0.5 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+                    class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
                     @click="copyShareLink(c.shareLink)"
                   >
                     复制链接
                   </button>
                   <button
                     type="button"
-                    class="px-2 py-0.5 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+                    class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
                     @click="resetClientTraffic(ib, c)"
                   >
                     重置流量
                   </button>
                   <button
                     type="button"
-                    class="px-2 py-0.5 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+                    class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
                     @click="toggleClientEnable(ib, c)"
                   >
                     {{ c.enable ? '停用' : '启用' }}
                   </button>
                   <button
                     type="button"
-                    class="px-2 py-0.5 rounded-md border border-line text-red-500 dark:text-red-400 hover:border-red-500/40 hover:bg-red-500/10 transition-colors"
+                    class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-status-danger hover:border-status-danger-border hover:bg-status-danger-bg transition-colors"
                     @click="deleteSingleClient(ib, c)"
                   >
                     删除

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, reactive } from 'vue';
+import { computed, reactive, ref } from 'vue';
+import { Copy } from '@lucide/vue';
 import { copyTextToClipboard } from '@/utils/clipboard.js';
 import Switch from '@/components/ui/Switch.vue';
 import Modal from '@/components/ui/Modal.vue';
@@ -15,6 +16,8 @@ const emit = defineEmits<{
   'update:show': [value: boolean];
   flash: [message: string, isError?: boolean];
 }>();
+
+const activeOutputTab = ref<'args' | 'env'>('args');
 
 const onboardForm = reactive({
   name: '',
@@ -66,110 +69,118 @@ async function copyOnboardSnippet(kind: 'args' | 'env') {
   >
     <template #title>
       <div>
-        <h3 class="text-base font-semibold text-fg">接入新主机（配置参数生成）</h3>
-        <p class="text-[11px] text-fg-muted mt-0.5">
-          生成当前控制面的纯连接参数与环境变量片段，便于在目标 VPS 快速部署接入
+        <h3 class="text-base font-semibold text-fg">接入新主机</h3>
+        <p class="text-xs text-fg-muted mt-0.5">
+          生成连接参数后，按 <code class="px-1 py-0.5 rounded bg-hover font-mono text-fg">agents/README.md</code> 在目标服务器启动即可
         </p>
       </div>
     </template>
 
     <template #body>
       <div class="space-y-4 text-xs">
-        <div class="modal-section-card rounded-md p-3 space-y-1 text-fg-muted leading-relaxed">
-          <div class="font-semibold text-fg">合规部署说明</div>
-          <p>
-            为严格遵守 Cloudflare 平台安全规范，面板前端未内置任何安装脚本与内核下载地址。请在目标服务器参考仓库文档
-            <code class="px-1 py-0.5 rounded bg-hover font-mono text-fg">agents/README.md</code>
-            获取独立部署命令，并填入下方参数。
-          </p>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 modal-section-card rounded-md p-3">
-          <div class="space-y-0.5">
-            <span class="text-[11px] text-fg-muted">Master Agent 地址</span>
-            <div class="font-mono text-fg break-all">{{ endpoint || '尚未配置（请先在「连接设置」保存）' }}</div>
+        <div class="modal-section-card rounded-md px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="text-fg-muted shrink-0">Master</span>
+            <span class="font-mono text-fg truncate" :title="endpoint || ''">{{ endpoint || '尚未配置' }}</span>
           </div>
-          <div class="space-y-0.5">
-            <span class="text-[11px] text-fg-muted">认证密钥状态</span>
-            <div class="text-fg">
-              {{
-                (tempToken || '').trim()
-                  ? '已从输入框读取临时密钥'
-                  : hasToken
-                    ? '服务端已加密保存密钥（粘贴参数后请手动替换为实际 Worker Token）'
-                    : '尚未保存密钥'
-              }}
-            </div>
-          </div>
+          <span
+            class="px-2 py-0.5 rounded-md border text-[11px] shrink-0"
+            :class="
+              (tempToken || '').trim()
+                ? 'bg-status-success-bg text-status-success border-status-success-border'
+                : hasToken
+                  ? 'bg-hover text-fg-muted border-line'
+                  : 'bg-status-warning-bg text-status-warning border-status-warning-border'
+            "
+          >
+            {{
+              (tempToken || '').trim()
+                ? '已自动填充密钥'
+                : hasToken
+                  ? '已配置密钥 · 需手动替换'
+                  : '未配置密钥'
+            }}
+          </span>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label class="space-y-1">
-            <span class="block text-fg-muted">主机名称 (--name，可选)</span>
+            <span class="block text-fg-muted">主机名称</span>
             <input
               v-model="onboardForm.name"
               type="text"
-              placeholder="如 JP-Tokyo-01"
-              class="w-full h-8 px-2.5 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+              placeholder="可选，如 JP-Tokyo-01"
+              class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
             />
           </label>
           <label class="space-y-1">
-            <span class="block text-fg-muted">地区标签 (--region，可选)</span>
+            <span class="block text-fg-muted">地区标签</span>
             <input
               v-model="onboardForm.region"
               type="text"
               placeholder="如 JP / SG / US"
-              class="w-full h-8 px-2.5 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+              class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
             />
           </label>
           <label class="space-y-1">
-            <span class="block text-fg-muted">主机 ID (--id，留空默认按主机名生成)</span>
+            <span class="block text-fg-muted">主机 ID</span>
             <input
               v-model="onboardForm.id"
               type="text"
-              placeholder="如 jp-01"
-              class="w-full h-8 px-2.5 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none"
+              placeholder="留空按主机名生成"
+              class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
             />
           </label>
           <label class="space-y-1">
-            <span class="block text-fg-muted">公网地址 (--public-host，留空自动探测 IP)</span>
+            <span class="block text-fg-muted">公网地址</span>
             <input
               v-model="onboardForm.publicHost"
               type="text"
-              placeholder="如 jp.example.com"
-              class="w-full h-8 px-2.5 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none"
+              placeholder="留空自动探测公网 IP"
+              class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
             />
           </label>
         </div>
 
-        <Switch v-model="onboardForm.withSingbox" label="附加双内核启用标记（Hysteria2 / TUIC v5 支持）" />
+        <Switch v-model="onboardForm.withSingbox" label="启用双内核支持（Hysteria2 / TUIC v5）" />
 
-        <div class="space-y-1.5">
-          <div class="flex items-center justify-between">
-            <span class="font-semibold text-fg">CLI 参数片段（配合 agents/README.md 安装命令使用）</span>
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <div class="modal-inset-surface inline-flex items-center gap-0.5 rounded-md p-1" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                :aria-selected="activeOutputTab === 'args'"
+                class="rounded-sm px-2.5 py-1 text-xs font-medium transition-all"
+                :class="activeOutputTab === 'args' ? 'modal-tab-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'"
+                @click="activeOutputTab = 'args'"
+              >
+                CLI 参数
+              </button>
+              <button
+                type="button"
+                role="tab"
+                :aria-selected="activeOutputTab === 'env'"
+                class="rounded-sm px-2.5 py-1 text-xs font-medium transition-all"
+                :class="activeOutputTab === 'env' ? 'modal-tab-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'"
+                @click="activeOutputTab = 'env'"
+              >
+                worker.env
+              </button>
+            </div>
             <button
               type="button"
-              class="px-2.5 py-1 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
-              @click="copyOnboardSnippet('args')"
+              class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+              @click="copyOnboardSnippet(activeOutputTab)"
             >
-              复制参数片段
+              <Copy class="h-3 w-3" />
+              复制
             </button>
           </div>
-          <pre class="overflow-x-auto rounded-md modal-inset-surface text-fg p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all">{{ onboardArgsSnippet }}</pre>
-        </div>
-
-        <div class="space-y-1.5">
-          <div class="flex items-center justify-between">
-            <span class="font-semibold text-fg">环境变量参数块（worker.env）</span>
-            <button
-              type="button"
-              class="px-2.5 py-1 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
-              @click="copyOnboardSnippet('env')"
-            >
-              复制环境变量
-            </button>
-          </div>
-          <pre class="overflow-x-auto rounded-md modal-inset-surface text-fg p-3 font-mono text-[11px] leading-relaxed">{{ onboardEnvSnippet }}</pre>
+          <pre class="overflow-x-auto rounded-md modal-inset-surface text-fg p-3.5 font-mono text-xs leading-relaxed whitespace-pre">{{ activeOutputTab === 'args' ? onboardArgsSnippet : onboardEnvSnippet }}</pre>
+          <p v-if="!(tempToken || '').trim()" class="text-[11px] text-fg-muted">
+            粘贴后请将 <code class="px-1 py-0.5 rounded bg-hover font-mono text-fg">&lt;YOUR_MASTER_OR_WORKER_TOKEN&gt;</code> 替换为实际 Worker Token。
+          </p>
         </div>
       </div>
     </template>

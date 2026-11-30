@@ -522,13 +522,13 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
           <Globe class="h-4 w-4 text-fg" />
           <div>
             <h3 class="text-base font-semibold text-fg">Cloudflare 域名与 DNS-01 集中证书中心</h3>
-            <p class="text-[11px] text-fg-muted mt-0.5">
+            <p class="text-xs text-fg-muted mt-0.5">
               CF API Token 仅保存在 Master Agent 本地，不向边缘主机或前端暴露
             </p>
           </div>
         </div>
         <span
-          class="px-2 py-0.5 rounded-full text-[11px] border"
+          class="px-2 py-0.5 rounded-md text-[11px] border"
           :class="
             hasCfToken
               ? 'bg-status-success-bg text-status-success border-status-success-border'
@@ -543,14 +543,19 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
     <template #body>
       <div class="space-y-4 text-xs">
         <!-- Tabs -->
-        <div class="flex flex-wrap items-center gap-1.5 pb-3 border-b border-line">
+        <div
+          class="modal-inset-surface inline-flex max-w-full flex-nowrap items-center gap-0.5 overflow-x-auto no-scrollbar rounded-md p-1"
+          role="tablist"
+        >
           <button
             type="button"
-            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border transition-colors"
+            role="tab"
+            :aria-selected="activeTab === 'dns'"
+            class="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-sm px-3 py-1 text-xs font-medium transition-all"
             :class="
               activeTab === 'dns'
-                ? 'border-line-strong bg-active text-fg font-semibold'
-                : 'border-transparent text-fg-muted hover:text-fg hover:bg-hover'
+                ? 'modal-tab-active text-fg font-semibold'
+                : 'text-fg-muted hover:text-fg hover:bg-hover/60'
             "
             @click="activeTab = 'dns'"
           >
@@ -559,11 +564,13 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
           </button>
           <button
             type="button"
-            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border transition-colors"
+            role="tab"
+            :aria-selected="activeTab === 'certs'"
+            class="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-sm px-3 py-1 text-xs font-medium transition-all"
             :class="
               activeTab === 'certs'
-                ? 'border-line-strong bg-active text-fg font-semibold'
-                : 'border-transparent text-fg-muted hover:text-fg hover:bg-hover'
+                ? 'modal-tab-active text-fg font-semibold'
+                : 'text-fg-muted hover:text-fg hover:bg-hover/60'
             "
             @click="activeTab = 'certs'"
           >
@@ -572,11 +579,13 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
           </button>
           <button
             type="button"
-            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border transition-colors"
+            role="tab"
+            :aria-selected="activeTab === 'credentials'"
+            class="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-sm px-3 py-1 text-xs font-medium transition-all"
             :class="
               activeTab === 'credentials'
-                ? 'border-line-strong bg-active text-fg font-semibold'
-                : 'border-transparent text-fg-muted hover:text-fg hover:bg-hover'
+                ? 'modal-tab-active text-fg font-semibold'
+                : 'text-fg-muted hover:text-fg hover:bg-hover/60'
             "
             @click="activeTab = 'credentials'"
           >
@@ -589,12 +598,12 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
         <div v-if="activeTab === 'dns'" class="space-y-4">
           <div
             v-if="!hasCfToken && !loadingInitial"
-            class="modal-section-card rounded-md p-4 flex flex-wrap items-center justify-between gap-3"
+            class="modal-section-card rounded-md p-3.5 flex flex-wrap items-center justify-between gap-3"
           >
             <span class="text-fg-muted">尚未配置 Cloudflare API Token，请先完成凭据校验与保存。</span>
             <button
               type="button"
-              class="px-3 py-1.5 rounded-md border border-line-strong bg-active text-fg font-semibold hover:bg-hover transition-colors"
+              class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors"
               @click="activeTab = 'credentials'"
             >
               前往配置 CF 凭据
@@ -616,7 +625,7 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
               <div class="flex items-center gap-2">
                 <button
                   type="button"
-                  class="inline-flex h-8 px-2.5 items-center gap-1 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+                  class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
                   :disabled="loadingZones || loadingRecords"
                   @click="loadZones"
                 >
@@ -625,7 +634,7 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
                 </button>
                 <button
                   type="button"
-                  class="inline-flex h-8 px-3 items-center gap-1 rounded-md border border-line-strong bg-active text-fg font-semibold hover:bg-hover transition-colors disabled:opacity-50"
+                  class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50"
                   :disabled="!selectedZoneId"
                   @click="openCreateRecordForm"
                 >
@@ -650,7 +659,7 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
                     v-model="bindSubdomain"
                     type="text"
                     placeholder="前缀如 us1（留空为根域名 @）"
-                    class="w-full h-8 px-2.5 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none"
+                    class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
                   />
                   <span v-if="selectedZone" class="text-[11px] font-mono text-fg-muted shrink-0">
                     .{{ selectedZone.name }}
@@ -661,7 +670,7 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
                 </div>
                 <button
                   type="button"
-                  class="md:col-span-2 h-8 px-3 rounded-md border border-line-strong bg-active text-fg font-semibold hover:bg-hover transition-colors disabled:opacity-50"
+                  class="md:col-span-2 inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50"
                   :disabled="bindingHost || !selectedZoneId || workers.length === 0"
                   @click="quickBindWorkerDns"
                 >
@@ -676,7 +685,7 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
                 <span class="font-semibold text-fg">{{ editingRecordId ? '编辑 DNS 记录' : '新增 DNS 记录' }}</span>
                 <button
                   type="button"
-                  class="text-fg-muted hover:text-fg"
+                  class="inline-flex h-7 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
                   @click="showRecordForm = false; editingRecordId = ''"
                 >
                   取消
@@ -690,20 +699,20 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
                   v-model="recordForm.name"
                   type="text"
                   placeholder="记录名称（如 sub.example.com）"
-                  class="sm:col-span-4 h-8 px-2.5 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none"
+                  class="sm:col-span-4 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
                 />
                 <input
                   v-model="recordForm.content"
                   type="text"
                   placeholder="记录值（IP / 目标域名 / TXT）"
-                  class="sm:col-span-4 h-8 px-2.5 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none"
+                  class="sm:col-span-4 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
                 />
                 <input
                   v-model.number="recordForm.ttl"
                   type="number"
                   min="1"
                   placeholder="TTL (1=自动)"
-                  class="sm:col-span-2 h-8 px-2.5 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none"
+                  class="sm:col-span-2 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
                 />
               </div>
               <div class="flex flex-wrap items-center justify-between gap-2">
@@ -715,7 +724,7 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
                 <span v-else class="text-fg-muted">TXT 记录不支持小黄云代理</span>
                 <button
                   type="button"
-                  class="h-8 px-4 rounded-md border border-line-strong bg-active text-fg font-semibold hover:bg-hover transition-colors disabled:opacity-50"
+                  class="inline-flex h-8 px-4 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50"
                   :disabled="savingRecord"
                   @click="saveDnsRecord"
                 >
@@ -725,67 +734,69 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
             </div>
 
             <!-- DNS Records Table -->
-            <div class="overflow-x-auto rounded-md border border-line bg-elevated-card">
-              <div v-if="loadingRecords && records.length === 0" class="p-4 text-fg-muted">
-                正在拉取 Cloudflare DNS 记录...
+            <div class="modal-section-card rounded-md overflow-hidden">
+              <div class="overflow-x-auto">
+                <div v-if="loadingRecords && records.length === 0" class="p-4 text-fg-muted">
+                  正在拉取 Cloudflare DNS 记录...
+                </div>
+                <div v-else-if="records.length === 0" class="p-4 text-fg-muted">
+                  当前域名下暂无 A / AAAA / CNAME / TXT 记录。
+                </div>
+                <table v-else class="w-full text-left border-collapse">
+                  <thead>
+                    <tr class="border-b border-line bg-inset/50 text-fg-muted">
+                      <th class="py-2 px-3 font-medium">类型</th>
+                      <th class="py-2 px-3 font-medium">名称</th>
+                      <th class="py-2 px-3 font-medium">内容</th>
+                      <th class="py-2 px-3 font-medium">TTL</th>
+                      <th class="py-2 px-3 font-medium">小黄云</th>
+                      <th class="py-2 px-3 font-medium text-right">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="rec in records" :key="rec.id || `${rec.type}-${rec.name}`" class="border-b border-line/50 last:border-0 hover:bg-hover/40 transition-colors">
+                      <td class="py-2.5 px-3">
+                        <span class="px-1.5 py-0.5 rounded-md border border-line bg-hover font-mono text-[11px] text-fg">
+                          {{ rec.type }}
+                        </span>
+                      </td>
+                      <td class="py-2.5 px-3 font-mono text-fg">{{ rec.name }}</td>
+                      <td class="py-2.5 px-3 font-mono text-fg-muted max-w-[220px] truncate" :title="hideIp && (rec.type === 'A' || rec.type === 'AAAA') ? '已隐藏 IP' : rec.content">
+                        {{ formatRecordContent(rec) }}
+                      </td>
+                      <td class="py-2.5 px-3 font-mono text-fg-muted">
+                        {{ rec.ttl === 1 ? 'Auto' : rec.ttl }}
+                      </td>
+                      <td class="py-2.5 px-3">
+                        <Switch
+                          v-if="rec.type !== 'TXT'"
+                          :model-value="Boolean(rec.proxied)"
+                          :disabled="busyRecordId === rec.id"
+                          @update:model-value="(val) => toggleRecordProxied(rec, Boolean(val))"
+                        />
+                        <span v-else class="text-fg-muted">-</span>
+                      </td>
+                      <td class="py-2.5 px-3 text-right whitespace-nowrap space-x-1.5">
+                        <button
+                          type="button"
+                          class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+                          @click="openEditRecordForm(rec)"
+                        >
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-status-danger hover:border-status-danger-border hover:bg-status-danger-bg transition-colors disabled:opacity-50"
+                          :disabled="busyRecordId === rec.id"
+                          @click="deleteDnsRecord(rec)"
+                        >
+                          删除
+                        </button>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
               </div>
-              <div v-else-if="records.length === 0" class="p-4 text-fg-muted">
-                当前域名下暂无 A / AAAA / CNAME / TXT 记录。
-              </div>
-              <table v-else class="w-full text-left border-collapse">
-                <thead>
-                  <tr class="border-b border-line text-fg-muted">
-                    <th class="py-2 px-3">类型</th>
-                    <th class="py-2 px-3">名称</th>
-                    <th class="py-2 px-3">内容</th>
-                    <th class="py-2 px-3">TTL</th>
-                    <th class="py-2 px-3">小黄云</th>
-                    <th class="py-2 px-3 text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="rec in records" :key="rec.id || `${rec.type}-${rec.name}`" class="border-b border-line/50 last:border-0">
-                    <td class="py-2 px-3">
-                      <span class="px-1.5 py-0.5 rounded border border-line bg-hover font-mono text-[11px] text-fg">
-                        {{ rec.type }}
-                      </span>
-                    </td>
-                    <td class="py-2 px-3 font-mono text-fg">{{ rec.name }}</td>
-                    <td class="py-2 px-3 font-mono text-fg-muted max-w-[220px] truncate" :title="hideIp && (rec.type === 'A' || rec.type === 'AAAA') ? '已隐藏 IP' : rec.content">
-                      {{ formatRecordContent(rec) }}
-                    </td>
-                    <td class="py-2 px-3 font-mono text-fg-muted">
-                      {{ rec.ttl === 1 ? 'Auto' : rec.ttl }}
-                    </td>
-                    <td class="py-2 px-3">
-                      <Switch
-                        v-if="rec.type !== 'TXT'"
-                        :model-value="Boolean(rec.proxied)"
-                        :disabled="busyRecordId === rec.id"
-                        @update:model-value="(val) => toggleRecordProxied(rec, Boolean(val))"
-                      />
-                      <span v-else class="text-fg-muted">-</span>
-                    </td>
-                    <td class="py-2 px-3 text-right whitespace-nowrap space-x-1.5">
-                      <button
-                        type="button"
-                        class="px-2 py-1 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
-                        @click="openEditRecordForm(rec)"
-                      >
-                        编辑
-                      </button>
-                      <button
-                        type="button"
-                        class="px-2 py-1 rounded-md border border-line text-red-500 dark:text-red-400 hover:border-red-500/40 hover:bg-red-500/10 transition-colors disabled:opacity-50"
-                        :disabled="busyRecordId === rec.id"
-                        @click="deleteDnsRecord(rec)"
-                      >
-                        删除
-                      </button>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
             </div>
           </template>
         </div>
@@ -802,26 +813,26 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
                 v-model="issueDomain"
                 type="text"
                 placeholder="域名或泛域名，如 *.example.com"
-                class="sm:col-span-5 h-8 px-2.5 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none"
+                class="sm:col-span-5 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
               />
               <input
                 v-model="issueEmail"
                 type="email"
                 placeholder="ACME 通知邮箱（可选）"
-                class="sm:col-span-4 h-8 px-2.5 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+                class="sm:col-span-4 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
               />
               <button
                 type="button"
-                class="sm:col-span-3 h-8 px-3 rounded-md border border-line-strong bg-active text-fg font-semibold hover:bg-hover transition-colors disabled:opacity-50"
+                class="sm:col-span-3 inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50"
                 :disabled="issuingCert || !hasCfToken"
                 @click="issueDns01Cert"
               >
                 {{ issuingCert ? '签发中（约 20s）...' : '一键签发 DNS-01 证书' }}
               </button>
             </div>
-            <p v-if="!hasCfToken" class="text-[11px] text-rose-500">
+            <div v-if="!hasCfToken" class="callout-warning">
               请先在「CF 凭据设置」中保存有效的 Cloudflare API Token，再签发 DNS-01 证书。
-            </p>
+            </div>
           </div>
 
           <div class="space-y-2">
@@ -829,7 +840,7 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
               <h4 class="font-semibold text-fg">Master 托管证书列表（自动每 12h 巡检续期并重新分发）</h4>
               <button
                 type="button"
-                class="inline-flex h-7 px-2.5 items-center gap-1 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+                class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
                 :disabled="loadingCerts"
                 @click="loadMasterCerts"
               >
@@ -838,7 +849,7 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
               </button>
             </div>
 
-            <div v-if="certs.length === 0" class="rounded-md border border-line bg-elevated-card p-4 text-fg-muted">
+            <div v-if="certs.length === 0" class="modal-section-card rounded-md p-4 text-fg-muted">
               暂无 Master 集中签发的 DNS-01 证书。签发后可一键推送到任意节点（写入 <code class="px-1 py-0.5 rounded bg-hover">./certs/</code> 并热重载）。
             </div>
 
@@ -846,12 +857,12 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
               <div
                 v-for="c in certs"
                 :key="c.domain"
-                class="rounded-md border border-line bg-elevated-card p-3 space-y-2.5"
+                class="modal-section-card rounded-md p-3.5 space-y-2.5"
               >
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div class="flex flex-wrap items-center gap-2">
                     <span class="font-mono font-semibold text-fg">{{ c.domain }}</span>
-                    <span class="px-2 py-0.5 rounded-full text-[11px]" :class="getDaysBadgeClass(c.daysLeft)">
+                    <span class="px-2 py-0.5 rounded-md text-[11px]" :class="getDaysBadgeClass(c.daysLeft)">
                       剩余 {{ c.daysLeft }} 天
                     </span>
                     <span v-if="c.issuer" class="text-[11px] text-fg-muted font-mono">
@@ -866,7 +877,7 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
                   </div>
                   <button
                     type="button"
-                    class="inline-flex h-7 px-2.5 items-center gap-1 rounded-md border border-line-strong bg-active text-fg font-medium hover:bg-hover transition-colors"
+                    class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors"
                     @click="togglePushPanel(c)"
                   >
                     <Send class="h-3 w-3" />
@@ -877,13 +888,13 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
                 <!-- Push Target Selector -->
                 <div
                   v-if="pushTargetDomain === c.domain"
-                  class="rounded-md modal-inset-surface p-3 space-y-2.5 border-t border-line/60"
+                  class="rounded-md modal-inset-surface p-3.5 space-y-2.5"
                 >
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <span class="text-fg-muted">选择目标主机（仅分发证书与私钥 PEM，不下发 CF Token）：</span>
                     <button
                       type="button"
-                      class="px-2.5 py-1 rounded-md border border-line-strong bg-active text-fg font-semibold hover:bg-hover transition-colors disabled:opacity-50"
+                      class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50"
                       :disabled="pushingCertDomain === c.domain || onlineWorkers.length === 0"
                       @click="pushCertToWorkers(c.domain, true)"
                     >
@@ -894,7 +905,7 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
                     <label
                       v-for="wk in workers"
                       :key="wk.id"
-                      class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-line bg-surface cursor-pointer select-none"
+                      class="inline-flex h-7 items-center gap-1.5 px-2.5 rounded-md border border-line bg-surface cursor-pointer select-none"
                     >
                       <input
                         type="checkbox"
@@ -902,7 +913,7 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
                         @change="toggleWorkerSelection(wk.id)"
                       />
                       <span class="text-fg">{{ wk.name }}</span>
-                      <span class="text-[10px]" :class="wk.online ? 'text-emerald-500' : 'text-fg-muted'">
+                      <span class="text-[10px]" :class="wk.online ? 'text-status-success' : 'text-fg-muted'">
                         ({{ wk.online ? '在线' : '离线' }})
                       </span>
                     </label>
@@ -910,7 +921,7 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
                   <div class="flex justify-end">
                     <button
                       type="button"
-                      class="h-7 px-3 rounded-md border border-line-strong bg-active text-fg font-semibold hover:bg-hover transition-colors disabled:opacity-50"
+                      class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50"
                       :disabled="pushingCertDomain === c.domain || selectedPushWorkerIds.length === 0"
                       @click="pushCertToWorkers(c.domain, false)"
                     >
@@ -947,14 +958,14 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
                 type="password"
                 autocomplete="off"
                 :placeholder="hasCfToken ? '已保存有效 Token（如需更换请重新输入，留空不回显）' : '粘贴具有 Zone:Read + DNS:Edit 权限的 API Token'"
-                class="w-full h-9 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none"
+                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
               />
             </label>
             <div class="flex flex-wrap items-center justify-between gap-2">
               <button
                 v-if="hasCfToken"
                 type="button"
-                class="inline-flex h-8 px-3 items-center gap-1 rounded-md border border-rose-500/40 text-rose-500 hover:bg-rose-500/10 transition-colors disabled:opacity-50"
+                class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-status-danger-border bg-transparent text-xs font-medium text-status-danger hover:bg-status-danger-bg transition-colors disabled:opacity-50"
                 :disabled="savingToken"
                 @click="clearCloudflareToken"
               >
@@ -964,7 +975,7 @@ async function pushCertToWorkers(domain: string, allOnline: boolean) {
               <span v-else />
               <button
                 type="button"
-                class="h-8 px-4 rounded-md border border-line-strong bg-active text-fg font-semibold hover:bg-hover transition-colors disabled:opacity-50"
+                class="inline-flex h-8 px-4 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50"
                 :disabled="savingToken"
                 @click="saveCloudflareToken"
               >

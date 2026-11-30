@@ -180,6 +180,8 @@ const {
   isInspectingNodes,
   pingMode,
   setPingMode,
+  agentProbeMode,
+  setAgentProbeMode,
   inspectNodes,
   pingResults,
   pingingNodes,
@@ -731,6 +733,7 @@ const formattedTotalRemainingTraffic = computed(() => formatBytes(totalRemaining
           :node-inspect-map="nodeInspectMap"
           :paginated-manual-nodes="paginatedManualNodes"
           :ping-mode="pingMode"
+          :agent-probe-mode="agentProbeMode"
           :ping-results="pingResults"
           :pinging-nodes="pingingNodes"
           :search-term="searchTerm"
@@ -747,6 +750,7 @@ const formattedTotalRemainingTraffic = computed(() => formatBytes(totalRemaining
           @change-page="changeManualNodesPage"
           @update:items-per-page="(val) => (manualNodesPerPage = val)"
           @update:ping-mode="setPingMode"
+          @update:agent-probe-mode="setAgentProbeMode"
           @update:search-term="handleSearchTermUpdate"
           @toggle-sort="isSortingNodes = !isSortingNodes"
           @auto-sort="handleAutoSortNodes"

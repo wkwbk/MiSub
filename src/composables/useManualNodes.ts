@@ -12,7 +12,7 @@ import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
 import { cleanNodeUrl, extractHostAndPort, extractNodeName } from '@/lib/utils.js';
 import { isRemoteSubscriptionItem } from '@misub/core/utils/url-validators.js';
 import { isUdpOnlyProtocol, pingNode, tcpingNodes, type TcpingEntry } from '@/utils/ping.js';
-import { api } from '@/lib/http.js';
+import { api, request } from '@/lib/http.js';
 import { API_ENDPOINTS } from '@/constants/api-endpoints.js';
 import { extractErrorMessage } from '@/utils/error-handler.js';
 import { readRawPreference, writeRawPreference } from '@/utils/local-preference.js';
@@ -41,13 +41,19 @@ import {
 import { confirmAction } from '@/composables/useConfirm.js';
 import { t } from '@/i18n/index.js';
 
-export type PingMode = 'local' | 'tcping';
+export type PingMode = 'local' | 'tcping' | 'agent';
+export type AgentProbeMode = 'latency' | 'geo' | 'speed';
 
 export interface PingResult {
   status: 'ok' | 'timeout' | 'error' | 'unsupported' | 'loading';
   latency: number;
   mode: PingMode;
   message?: string;
+  country?: string;
+  exitIp?: string;
+  speedMbps?: number;
+  coreEngine?: string;
+  probeMode?: 'core' | 'tcp-fallback';
 }
 
 export type TagBatchMode = 'append' | 'add' | 'replace' | 'remove' | 'clear';
@@ -103,10 +109,18 @@ export function useManualNodes() {
   const INSPECT_CACHE_KEY = 'misub_node_inspect_cache_v1';
   const INSPECT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
   const PING_MODE_PREF_KEY = 'misub_manual_nodes_ping_mode';
+  const AGENT_PROBE_MODE_PREF_KEY = 'misub_manual_nodes_agent_probe_mode';
 
   const nodeInspectMap = ref<NodeInspectMap>({});
   const isInspectingNodes = ref(false);
-  const pingMode = ref<PingMode>(readRawPreference(PING_MODE_PREF_KEY) === 'tcping' ? 'tcping' : 'local');
+  const rawPingPref = readRawPreference(PING_MODE_PREF_KEY);
+  const pingMode = ref<PingMode>(
+    rawPingPref === 'tcping' || rawPingPref === 'agent' ? rawPingPref : 'local',
+  );
+  const rawAgentPref = readRawPreference(AGENT_PROBE_MODE_PREF_KEY);
+  const agentProbeMode = ref<AgentProbeMode>(
+    rawAgentPref === 'latency' || rawAgentPref === 'speed' ? rawAgentPref : 'geo',
+  );
 
   function toggleProtocolFilter(protocol: string): void {
     const normalized = String(protocol || '')
@@ -520,9 +534,15 @@ export function useManualNodes() {
   }
 
   function setPingMode(mode: string): void {
-    const next: PingMode = mode === 'tcping' ? 'tcping' : 'local';
+    const next: PingMode = mode === 'tcping' ? 'tcping' : mode === 'agent' ? 'agent' : 'local';
     pingMode.value = next;
     writeRawPreference(PING_MODE_PREF_KEY, next);
+  }
+
+  function setAgentProbeMode(mode: string): void {
+    const next: AgentProbeMode = mode === 'latency' ? 'latency' : mode === 'speed' ? 'speed' : 'geo';
+    agentProbeMode.value = next;
+    writeRawPreference(AGENT_PROBE_MODE_PREF_KEY, next);
   }
 
   function readInspectLocalCache(): Record<string, InspectCacheEntry> {
@@ -653,7 +673,67 @@ export function useManualNodes() {
     }
   }
 
-  // --- 连通性测试 (Ping / TCPing) ---
+  // --- 连通性测试 (本地 Ping / CF TCPing / Master 真连接) ---
+  interface AgentProbeApiItem {
+    id?: string;
+    name?: string;
+    url: string;
+    ok: boolean;
+    latencyMs: number;
+    probeMode?: 'core' | 'tcp-fallback';
+    coreEngine?: string;
+    exitIp?: string;
+    country?: string;
+    speedMbps?: number;
+    error?: string;
+  }
+
+  function normalizeAgentProbeResult(item: AgentProbeApiItem | undefined, fallbackCore?: string): PingResult {
+    if (!item) {
+      return { status: 'error', latency: -1, mode: 'agent', coreEngine: fallbackCore };
+    }
+    return {
+      status: item.ok ? 'ok' : 'error',
+      latency: item.ok ? Math.max(1, Math.round(item.latencyMs || 0)) : -1,
+      mode: 'agent',
+      ...(item.ok ? {} : { message: item.error || t('manualNodes.connectivityFailed') }),
+      ...(item.country ? { country: item.country } : {}),
+      ...(item.exitIp ? { exitIp: item.exitIp } : {}),
+      ...(typeof item.speedMbps === 'number' && item.speedMbps > 0 ? { speedMbps: item.speedMbps } : {}),
+      ...(item.coreEngine || fallbackCore ? { coreEngine: item.coreEngine || fallbackCore } : {}),
+      ...(item.probeMode ? { probeMode: item.probeMode } : {}),
+    };
+  }
+
+  async function probeNodesViaAgent(
+    targets: Array<{ id: string; name: string; url: string }>,
+    mode: AgentProbeMode,
+  ): Promise<Record<string, PingResult>> {
+    const res = await request<{
+      success: boolean;
+      probeCore?: string;
+      results?: AgentProbeApiItem[];
+      error?: string;
+    }>('/api/agent/probe', {
+      method: 'POST',
+      body: JSON.stringify({
+        targets,
+        mode,
+        timeoutMs: mode === 'speed' ? 10000 : 5000,
+      }),
+    });
+    if (!res.success || !Array.isArray(res.results)) {
+      throw new Error(res.error || 'Master Agent 真连接测速失败');
+    }
+    const map: Record<string, PingResult> = {};
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i];
+      const matched = res.results.find((r) => r.id && r.id === target.id) || res.results[i];
+      map[target.id] = normalizeAgentProbeResult(matched, res.probeCore);
+    }
+    return map;
+  }
+
   const pingResults = ref<Record<string, PingResult>>({});
   const pingingNodes = ref<Set<string>>(new Set());
   const isPingingAll = ref(false);
@@ -677,7 +757,7 @@ export function useManualNodes() {
       return;
     }
 
-    if (typeof isUdpOnlyProtocol === 'function' && isUdpOnlyProtocol(node.url)) {
+    if (pingMode.value !== 'agent' && typeof isUdpOnlyProtocol === 'function' && isUdpOnlyProtocol(node.url)) {
       pingResults.value = {
         ...pingResults.value,
         [nodeId]: {
@@ -694,7 +774,16 @@ export function useManualNodes() {
     pingResults.value = { ...pingResults.value, [nodeId]: { status: 'loading', latency: 0, mode: pingMode.value } };
 
     try {
-      if (pingMode.value === 'tcping') {
+      if (pingMode.value === 'agent') {
+        const mapped = await probeNodesViaAgent(
+          [{ id: node.id, name: node.name || '', url: node.url }],
+          agentProbeMode.value,
+        );
+        pingResults.value = {
+          ...pingResults.value,
+          [nodeId]: mapped[nodeId] || { status: 'error', latency: -1, mode: 'agent' },
+        };
+      } else if (pingMode.value === 'tcping') {
         const inspectHost = nodeInspectMap.value[nodeId]?.ip || host;
         const { results, unsupported } = await tcpingNodes([{ id: nodeId, host: inspectHost, port }], 3000);
         if (unsupported) {
@@ -712,10 +801,14 @@ export function useManualNodes() {
         const result = await pingNode(host, port, 3000, { url: node.url });
         pingResults.value = { ...pingResults.value, [nodeId]: result };
       }
-    } catch {
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : undefined;
+      if (pingMode.value === 'agent' && errMsg) {
+        showToast(errMsg, 'warning');
+      }
       pingResults.value = {
         ...pingResults.value,
-        [nodeId]: { status: 'error', latency: -1, mode: pingMode.value },
+        [nodeId]: { status: 'error', latency: -1, mode: pingMode.value, ...(errMsg ? { message: errMsg } : {}) },
       };
     } finally {
       pingingNodes.value.delete(nodeId);
@@ -733,7 +826,51 @@ export function useManualNodes() {
     showToast(t('manualNodes.pingStarted', { count: nodesToTest.length }), 'info');
 
     try {
-      if (pingMode.value === 'tcping') {
+      if (pingMode.value === 'agent') {
+        const agentTargets: Array<{ id: string; name: string; url: string }> = [];
+        const initialUpdates: Record<string, PingResult> = {};
+        for (const nodeId of nodesToTest) {
+          const node = manualNodes.value.find((n) => n.id === nodeId);
+          if (!node?.url) continue;
+          pingingNodes.value.add(nodeId);
+          initialUpdates[nodeId] = { status: 'loading', latency: 0, mode: 'agent' };
+          agentTargets.push({ id: node.id, name: node.name || '', url: node.url });
+        }
+        pingResults.value = { ...pingResults.value, ...initialUpdates };
+
+        const chunkSize = agentProbeMode.value === 'speed' ? 10 : 20;
+        let okCount = 0;
+        let testedCount = 0;
+
+        for (let i = 0; i < agentTargets.length; i += chunkSize) {
+          const chunk = agentTargets.slice(i, i + chunkSize);
+          try {
+            const chunkMap = await probeNodesViaAgent(chunk, agentProbeMode.value);
+            const nextResults = { ...pingResults.value };
+            for (const item of chunk) {
+              const resItem = chunkMap[item.id] || { status: 'error', latency: -1, mode: 'agent' as const };
+              nextResults[item.id] = resItem;
+              if (resItem.status === 'ok') okCount++;
+              testedCount++;
+              pingingNodes.value.delete(item.id);
+            }
+            pingResults.value = nextResults;
+          } catch (err: unknown) {
+            const errMsg = extractErrorMessage(err, 'Master Agent 真连接测速失败');
+            const nextResults = { ...pingResults.value };
+            for (let j = i; j < agentTargets.length; j++) {
+              const rem = agentTargets[j];
+              nextResults[rem.id] = { status: 'error', latency: -1, mode: 'agent', message: errMsg };
+              pingingNodes.value.delete(rem.id);
+            }
+            pingResults.value = nextResults;
+            showToast(errMsg, 'error');
+            return;
+          }
+        }
+        showToast(`真连接测速完成：${okCount}/${testedCount} 可用`, 'success');
+        return;
+      } else if (pingMode.value === 'tcping') {
         const batchTargets: Array<{ id: string; host: string; port: string | number }> = [];
         const loadingUpdates: Record<string, PingResult> = {};
         for (const nodeId of nodesToTest) {
@@ -866,6 +1003,8 @@ export function useManualNodes() {
     isInspectingNodes,
     pingMode,
     setPingMode,
+    agentProbeMode,
+    setAgentProbeMode,
     inspectNodes,
     pingResults,
     pingingNodes,

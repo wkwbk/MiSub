@@ -1,23 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { ChevronDown, Gauge, Globe, Loader2, Plus, Search, X, Zap } from '@lucide/vue';
+import { computed } from 'vue';
+import { Globe, Loader2, Plus, Search, X, Zap } from '@lucide/vue';
 import MoreActionsMenu from '@/components/shared/MoreActionsMenu.vue';
 import TagFilterBar from '@/components/shared/TagFilterBar.vue';
 import { useHorizontalScrollFade } from '@/composables/useHorizontalScrollFade.js';
 import { useI18n } from '@/i18n/index.js';
 import type { NodeAttributeFilters, NodeAttributeOptions } from '@/composables/manual-nodes/filters.js';
 import type { PingMode } from '@/composables/useManualNodes.js';
-
-export interface AgentProbeResultSummary {
-  id?: string;
-  name?: string;
-  url: string;
-  ok: boolean;
-  latencyMs: number;
-  country?: string;
-  exitIp?: string;
-  speedMbps?: number;
-}
 
 const { t } = useI18n();
 
@@ -35,11 +24,6 @@ const props = withDefaults(
     pingMode?: PingMode | string;
     attrFilters?: NodeAttributeFilters;
     attributeOptions?: NodeAttributeOptions;
-    agentProbeMode?: 'latency' | 'geo' | 'speed';
-    writeBackProbeNotes?: boolean;
-    isAgentProbing?: boolean;
-    agentProbeCore?: string;
-    agentProbeResults?: AgentProbeResultSummary[];
   }>(),
   {
     manualNodesCount: 0,
@@ -54,11 +38,6 @@ const props = withDefaults(
     pingMode: 'local',
     attrFilters: () => ({ protocol: '', country: '', network: '' }),
     attributeOptions: () => ({ protocols: [], countries: [], networks: [] }),
-    agentProbeMode: 'geo',
-    writeBackProbeNotes: true,
-    isAgentProbing: false,
-    agentProbeCore: '',
-    agentProbeResults: () => [],
   },
 );
 
@@ -80,31 +59,14 @@ const emit = defineEmits<{
   'toggle-selection-mode': [];
   'ping-all': [];
   'inspect-all': [];
-  'update:pingMode': [mode: PingMode];
   'sort-by-latency': [];
   'manage-tags': [];
-  'update:agentProbeMode': [mode: 'latency' | 'geo' | 'speed'];
-  'update:writeBackProbeNotes': [val: boolean];
-  'run-agent-probe': [];
-  'clear-agent-probe-results': [];
 }>();
 
-const probeMenuOpen = ref(false);
-const probeDropdownRef = ref<HTMLElement | null>(null);
-
-const handleProbeOutsideClick = (event: MouseEvent) => {
-  if (!probeMenuOpen.value) return;
-  if (probeDropdownRef.value && !probeDropdownRef.value.contains(event.target as Node)) {
-    probeMenuOpen.value = false;
-  }
-};
-
-onMounted(() => {
-  document.addEventListener('click', handleProbeOutsideClick);
-});
-
-onUnmounted(() => {
-  document.removeEventListener('click', handleProbeOutsideClick);
+const pingModeLabel = computed(() => {
+  if (props.pingMode === 'tcping') return t('manualNodes.pingModeTcping');
+  if (props.pingMode === 'agent') return '真连接';
+  return t('manualNodes.pingModeLocal');
 });
 
 const hasAttrOptions = computed(() => {
@@ -187,94 +149,17 @@ const {
           <Globe v-else aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-sky-500" stroke-width="1.75" />
           <span class="hidden sm:inline">{{ t('actions.inspectAll') }}</span>
         </button>
-        <div ref="probeDropdownRef" class="relative inline-flex items-center shrink-0">
-          <button
-            :disabled="isPingingAll"
-            :title="
-              t('manualNodes.pingModeTooltip', {
-                mode: pingMode === 'tcping' ? t('manualNodes.pingModeTcping') : t('manualNodes.pingModeLocal'),
-              })
-            "
-            class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-l-md border border-line bg-transparent text-xs font-medium text-fg-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent shadow-none"
-            type="button"
-            @click="emit('ping-all')"
-          >
-            <Loader2 v-if="isPingingAll || isAgentProbing" aria-hidden="true" class="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-500" />
-            <Zap v-else aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-emerald-500" stroke-width="1.75" />
-            {{ isAgentProbing ? '测速中...' : t('actions.pingAll') }}
-          </button>
-          <button
-            type="button"
-            :disabled="manualNodesCount === 0"
-            title="Master Agent 真连接测速选项"
-            aria-label="Master Agent 真连接测速"
-            class="inline-flex h-8 w-7 items-center justify-center rounded-r-md border border-l-0 border-line bg-transparent text-fg-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-fg disabled:opacity-50"
-            @click.stop="probeMenuOpen = !probeMenuOpen"
-          >
-            <ChevronDown class="h-3.5 w-3.5" />
-          </button>
-
-          <div
-            v-if="probeMenuOpen"
-            class="absolute right-0 top-full z-40 mt-1.5 w-64 rounded-md border border-line bg-surface p-3 shadow-lg space-y-2.5 text-xs"
-            @click.stop
-          >
-            <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-line">
-              <span class="font-semibold text-fg flex items-center gap-1.5">
-                <Gauge class="h-3.5 w-3.5 text-emerald-500" />
-                Master 真连接测速
-              </span>
-              <span v-if="agentProbeCore" class="px-1.5 py-0.5 rounded border border-line font-mono text-[10px] text-fg-muted">
-                {{ agentProbeCore }}
-              </span>
-            </div>
-
-            <div class="space-y-1">
-              <div class="text-[11px] text-fg-muted">测速模式</div>
-              <button
-                v-for="opt in [
-                  { value: 'latency', label: '仅真实延迟 (URLTest)' },
-                  { value: 'geo', label: '延迟 + 落地国家 / IP' },
-                  { value: 'speed', label: '延迟 + 落地 + 下载测速' },
-                ]"
-                :key="opt.value"
-                type="button"
-                class="w-full text-left px-2.5 py-1.5 rounded text-xs transition-colors flex items-center justify-between"
-                :class="
-                  agentProbeMode === opt.value
-                    ? 'bg-active text-fg font-semibold'
-                    : 'text-fg-muted hover:bg-hover hover:text-fg'
-                "
-                @click="emit('update:agentProbeMode', opt.value as 'latency' | 'geo' | 'speed')"
-              >
-                <span>{{ opt.label }}</span>
-                <span v-if="agentProbeMode === opt.value" class="text-[10px] font-mono">✓</span>
-              </button>
-            </div>
-
-            <label class="flex items-center justify-between gap-2 pt-1 cursor-pointer select-none">
-              <span class="text-xs text-fg-muted">测速结果写回节点备注</span>
-              <input
-                type="checkbox"
-                :checked="writeBackProbeNotes"
-                class="h-3.5 w-3.5 accent-neutral-700 dark:accent-neutral-300"
-                @change="emit('update:writeBackProbeNotes', ($event.target as HTMLInputElement).checked)"
-              />
-            </label>
-
-            <button
-              type="button"
-              :disabled="isAgentProbing || manualNodesCount === 0"
-              class="w-full h-8 px-3 rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover disabled:opacity-50 transition-colors"
-              @click="
-                probeMenuOpen = false;
-                emit('run-agent-probe');
-              "
-            >
-              {{ isAgentProbing ? '真连接测速中...' : '开始真连接测速' }}
-            </button>
-          </div>
-        </div>
+        <button
+          :disabled="isPingingAll"
+          :title="t('manualNodes.pingModeTooltip', { mode: pingModeLabel })"
+          class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent shadow-none"
+          type="button"
+          @click="emit('ping-all')"
+        >
+          <Loader2 v-if="isPingingAll" aria-hidden="true" class="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-500" />
+          <Zap v-else aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-emerald-500" stroke-width="1.75" />
+          {{ t('actions.pingAll') }}
+        </button>
         <button
           class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border border-line-strong bg-active text-xs font-semibold text-fg transition-colors hover:bg-hover shadow-none"
           @click="emit('add')"
@@ -374,46 +259,6 @@ const {
             >
               {{ isSorting ? t('actions.finishSort') : t('actions.manualSort') }}
             </button>
-            <div class="my-1 border-t border-line"></div>
-            <div class="px-2 py-1.5" data-testid="ping-mode-selector">
-              <div class="mb-1.5 px-1 text-[11px] font-medium text-fg-muted/80">
-                {{ t('manualNodes.pingModeLabel') }}
-              </div>
-              <div
-                :aria-label="t('manualNodes.pingModeLabel')"
-                class="grid grid-cols-2 rounded-md border border-line overflow-hidden divide-x divide-line"
-                role="group"
-              >
-                <button
-                  :aria-pressed="pingMode !== 'tcping'"
-                  :class="
-                    pingMode !== 'tcping'
-                      ? 'bg-active text-fg font-semibold'
-                      : 'bg-transparent text-fg-muted hover:bg-hover hover:text-fg'
-                  "
-                  class="rounded-none px-2 py-1 text-[11px] whitespace-nowrap transition-colors"
-                  data-testid="ping-mode-local-btn"
-                  type="button"
-                  @click="emit('update:pingMode', 'local')"
-                >
-                  {{ t('manualNodes.pingModeLocal') }}
-                </button>
-                <button
-                  :aria-pressed="pingMode === 'tcping'"
-                  :class="
-                    pingMode === 'tcping'
-                      ? 'bg-active text-fg font-semibold'
-                      : 'bg-transparent text-fg-muted hover:bg-hover hover:text-fg'
-                  "
-                  class="rounded-none px-2 py-1 text-[11px] whitespace-nowrap transition-colors"
-                  data-testid="ping-mode-tcping-btn"
-                  type="button"
-                  @click="emit('update:pingMode', 'tcping')"
-                >
-                  {{ t('manualNodes.pingModeTcping') }}
-                </button>
-              </div>
-            </div>
             <div class="my-1 border-t border-line"></div>
             <button
               class="w-full text-left px-3 py-2 rounded text-xs text-red-400 hover:bg-red-500/15 hover:text-red-400 transition-colors"
@@ -575,44 +420,6 @@ const {
         <X class="h-3.5 w-3.5" />
         {{ t('manualNodes.clearAttrFilters') }}
       </button>
-    </div>
-
-    <div v-if="agentProbeResults.length > 0" class="mt-3 pt-3 border-t border-line space-y-2 text-xs">
-      <div class="flex items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <span class="font-semibold text-fg">真连接测速结果</span>
-          <span
-            v-if="agentProbeCore"
-            class="px-1.5 py-0.5 rounded border border-line font-mono text-[11px] text-fg-muted"
-          >
-            {{ agentProbeCore }}
-          </span>
-        </div>
-        <button
-          type="button"
-          class="inline-flex h-7 px-2 items-center gap-1 rounded-md border border-line text-fg-muted hover:text-fg hover:bg-hover hover:border-line-strong transition-colors"
-          @click="emit('clear-agent-probe-results')"
-        >
-          <X class="h-3 w-3" />
-          收起结果
-        </button>
-      </div>
-      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
-        <div
-          v-for="(item, idx) in agentProbeResults"
-          :key="item.id || idx"
-          class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-line bg-elevated-card"
-        >
-          <span class="truncate text-fg">{{ item.name || item.url }}</span>
-          <span class="shrink-0 flex items-center gap-1.5 font-mono">
-            <span v-if="item.country" class="px-1 rounded bg-hover text-fg-muted">{{ item.country }}</span>
-            <span v-if="item.speedMbps" class="text-sky-600 dark:text-sky-400">{{ item.speedMbps }}M</span>
-            <span :class="item.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'">
-              {{ item.ok ? `${item.latencyMs}ms` : 'FAIL' }}
-            </span>
-          </span>
-        </div>
-      </div>
     </div>
   </div>
 </template>

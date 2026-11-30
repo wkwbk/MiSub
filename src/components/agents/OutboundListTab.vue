@@ -173,11 +173,11 @@ async function deleteOutbound(ob: OutboundSpec) {
     <template v-else>
       <!-- One-click URI Import -->
       <div class="rounded-md border border-line bg-elevated-card p-3.5 space-y-2.5">
-        <div class="flex items-center justify-between">
+        <div class="flex items-center justify-between gap-2">
           <span class="font-semibold text-fg">一键导入落地节点为链式 Outbound（中转 → 落地）</span>
           <button
             type="button"
-            class="px-2.5 py-1 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+            class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
             @click="showManualOutboundForm = !showManualOutboundForm"
           >
             {{ showManualOutboundForm ? '收起手动/WARP表单' : '+ 手动添加 / WARP' }}
@@ -188,23 +188,23 @@ async function deleteOutbound(ob: OutboundSpec) {
             v-model="importOutboundUri"
             type="text"
             placeholder="粘贴 vless:// / vmess:// / trojan:// / socks5:// 落地节点链接"
-            class="md:col-span-6 h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none"
+            class="md:col-span-6 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
           />
           <input
             v-model="importOutboundTag"
             type="text"
             placeholder="Outbound Tag（如 us-exit）"
-            class="md:col-span-2 h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+            class="md:col-span-2 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
           />
           <input
             v-model="importOutboundRemark"
             type="text"
             placeholder="备注（可选）"
-            class="md:col-span-2 h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+            class="md:col-span-2 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
           />
           <button
             type="button"
-            class="md:col-span-2 h-8 px-3 rounded-md border border-line-strong bg-active text-fg font-semibold hover:bg-hover transition-colors disabled:opacity-50"
+            class="md:col-span-2 inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50"
             :disabled="savingOutbound"
             @click="importChainOutbound"
           >
@@ -224,13 +224,13 @@ async function deleteOutbound(ob: OutboundSpec) {
             v-model="manualOutbound.tag"
             type="text"
             placeholder="Tag（如 warp-out）"
-            class="h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+            class="h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
           />
           <input
             v-model="manualOutbound.remark"
             type="text"
             placeholder="备注名称"
-            class="h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+            class="h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
           />
           <div class="px-1">
             <Switch v-model="manualOutbound.isDefault" label="设为默认出站" />
@@ -238,24 +238,24 @@ async function deleteOutbound(ob: OutboundSpec) {
         </div>
 
         <div v-if="manualOutbound.protocol === 'socks'" class="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-          <input v-model="manualOutbound.socksHost" type="text" placeholder="SOCKS 服务器 IP/域名" class="h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
-          <input v-model.number="manualOutbound.socksPort" type="number" placeholder="端口" class="h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
-          <input v-model="manualOutbound.socksUser" type="text" placeholder="用户名（可选）" class="h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
-          <input v-model="manualOutbound.socksPass" type="password" placeholder="密码（可选）" class="h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+          <input v-model="manualOutbound.socksHost" type="text" placeholder="SOCKS 服务器 IP/域名" class="h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
+          <input v-model.number="manualOutbound.socksPort" type="number" placeholder="端口" class="h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
+          <input v-model="manualOutbound.socksUser" type="text" placeholder="用户名（可选）" class="h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
+          <input v-model="manualOutbound.socksPass" type="password" placeholder="密码（可选）" class="h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
         </div>
 
         <div v-if="manualOutbound.protocol === 'wireguard'" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <input v-model="manualOutbound.wgSecretKey" type="text" placeholder="WireGuard PrivateKey (secretKey)" class="h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none" />
-          <input v-model="manualOutbound.wgPeerPublicKey" type="text" placeholder="Peer PublicKey" class="h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none" />
-          <input v-model="manualOutbound.wgLocalAddress" type="text" placeholder="本地地址，如 172.16.0.2/32" class="h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none" />
-          <input v-model="manualOutbound.wgEndpoint" type="text" placeholder="Endpoint，如 engage.cloudflareclient.com:2408" class="h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none" />
-          <input v-model="manualOutbound.wgReserved" type="text" placeholder="WARP Reserved（可选，如 1,2,3）" class="h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none" />
+          <input v-model="manualOutbound.wgSecretKey" type="text" placeholder="WireGuard PrivateKey (secretKey)" class="h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
+          <input v-model="manualOutbound.wgPeerPublicKey" type="text" placeholder="Peer PublicKey" class="h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
+          <input v-model="manualOutbound.wgLocalAddress" type="text" placeholder="本地地址，如 172.16.0.2/32" class="h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
+          <input v-model="manualOutbound.wgEndpoint" type="text" placeholder="Endpoint，如 engage.cloudflareclient.com:2408" class="h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
+          <input v-model="manualOutbound.wgReserved" type="text" placeholder="WARP Reserved（可选，如 1,2,3）" class="h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
         </div>
 
         <div class="flex justify-end">
           <button
             type="button"
-            class="px-4 py-1.5 rounded-md border border-line-strong bg-active text-fg font-semibold hover:bg-hover transition-colors disabled:opacity-50"
+            class="inline-flex h-8 px-4 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50"
             :disabled="savingOutbound"
             @click="addManualOutbound"
           >
@@ -268,33 +268,33 @@ async function deleteOutbound(ob: OutboundSpec) {
       <div class="overflow-x-auto rounded-md border border-line bg-elevated-card">
         <table class="w-full text-left border-collapse">
           <thead>
-            <tr class="border-b border-line text-fg-muted">
-              <th class="py-2 px-3">Tag</th>
-              <th class="py-2 px-3">协议</th>
-              <th class="py-2 px-3">备注</th>
-              <th class="py-2 px-3">状态</th>
-              <th class="py-2 px-3 text-right">操作</th>
+            <tr class="border-b border-line bg-inset/50 text-fg-muted">
+              <th class="py-2 px-3 font-medium">Tag</th>
+              <th class="py-2 px-3 font-medium">协议</th>
+              <th class="py-2 px-3 font-medium">备注</th>
+              <th class="py-2 px-3 font-medium">状态</th>
+              <th class="py-2 px-3 font-medium text-right">操作</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="ob in outbounds" :key="ob.id || ob.tag" class="border-b border-line/50 last:border-0">
-              <td class="py-2 px-3 font-mono font-semibold text-fg">{{ ob.tag }}</td>
-              <td class="py-2 px-3 uppercase font-mono text-fg">{{ ob.protocol }}</td>
-              <td class="py-2 px-3 text-fg-muted">{{ ob.remark || '-' }}</td>
-              <td class="py-2 px-3">
+            <tr v-for="ob in outbounds" :key="ob.id || ob.tag" class="border-b border-line/50 last:border-0 hover:bg-hover/40 transition-colors">
+              <td class="py-2.5 px-3 font-mono font-semibold text-fg">{{ ob.tag }}</td>
+              <td class="py-2.5 px-3 uppercase font-mono text-fg">{{ ob.protocol }}</td>
+              <td class="py-2.5 px-3 text-fg-muted">{{ ob.remark || '-' }}</td>
+              <td class="py-2.5 px-3">
                 <span
                   v-if="ob.isDefault"
-                  class="px-2 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[11px]"
+                  class="inline-flex items-center px-2 py-0.5 rounded-md border border-status-success-border bg-status-success-bg text-status-success text-[11px] font-medium"
                 >
                   默认出口
                 </span>
                 <span v-else class="text-fg-muted">备用</span>
               </td>
-              <td class="py-2 px-3 text-right whitespace-nowrap space-x-2">
+              <td class="py-2.5 px-3 text-right whitespace-nowrap space-x-1.5">
                 <button
                   v-if="!ob.isDefault"
                   type="button"
-                  class="px-2 py-1 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+                  class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
                   @click="setDefaultOutbound(ob)"
                 >
                   设为默认
@@ -302,7 +302,7 @@ async function deleteOutbound(ob: OutboundSpec) {
                 <button
                   v-if="ob.tag !== 'direct' && ob.tag !== 'blocked'"
                   type="button"
-                  class="px-2 py-1 rounded-md border border-line text-red-500 dark:text-red-400 hover:border-red-500/40 hover:bg-red-500/10 transition-colors"
+                  class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-status-danger hover:border-status-danger-border hover:bg-status-danger-bg transition-colors"
                   @click="deleteOutbound(ob)"
                 >
                   删除

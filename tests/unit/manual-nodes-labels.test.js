@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mount } from '@vue/test-utils';
 import { MAIN_NAV_ITEMS } from '@/constants/navigation.js';
 import NodeActions from '@/components/nodes/ManualNodePanel/NodeActions.vue';
+import ManualNodePingModal from '@/components/modals/ManualNodePingModal.vue';
 import { createI18n } from '@/i18n/index.js';
 
 describe('manual nodes labels', () => {
@@ -71,21 +72,35 @@ describe('manual nodes labels', () => {
     expect(wrapper.find('[data-testid="manage-manual-node-tags"]').exists()).toBe(false);
   });
 
-  it('renders segmented ping mode selector and groups menu actions cleanly', async () => {
-    const wrapper = mountNodeActions({
-      manualNodeTags: ['香港'],
-      pingMode: 'tcping',
+  it('renders ping mode selector in ManualNodePingModal including Master Agent mode', async () => {
+    const wrapper = mount(ManualNodePingModal, {
+      props: {
+        show: true,
+        pingMode: 'tcping',
+        agentProbeMode: 'geo',
+      },
+      global: {
+        plugins: [createI18n({ initialLocale: 'zh-CN' })],
+        stubs: {
+          Modal: {
+            template: '<div><slot name="title" /><slot name="body" /></div>',
+          },
+        },
+      },
     });
 
     const localBtn = wrapper.get('[data-testid="ping-mode-local-btn"]');
     const tcpingBtn = wrapper.get('[data-testid="ping-mode-tcping-btn"]');
+    const agentBtn = wrapper.get('[data-testid="ping-mode-agent-btn"]');
 
-    expect(localBtn.text()).toBe('本地 Ping');
-    expect(tcpingBtn.text()).toBe('CF TCPing');
+    expect(localBtn.text()).toContain('本地 Ping');
+    expect(tcpingBtn.text()).toContain('CF TCPing');
+    expect(agentBtn.text()).toContain('Master 真连接');
     expect(localBtn.attributes('aria-pressed')).toBe('false');
     expect(tcpingBtn.attributes('aria-pressed')).toBe('true');
 
     await localBtn.trigger('click');
-    expect(wrapper.emitted('update:pingMode')).toEqual([['local']]);
+    await agentBtn.trigger('click');
+    expect(wrapper.emitted('update:pingMode')).toEqual([['local'], ['agent']]);
   });
 });

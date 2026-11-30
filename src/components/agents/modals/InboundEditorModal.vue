@@ -700,7 +700,7 @@ async function submitInbound() {
                   : '新建入站配置'
             }}
           </h3>
-          <p class="text-[11px] text-fg-muted mt-0.5">
+          <p class="text-xs text-fg-muted mt-0.5">
             按协议能力动态组织配置页签 · 保存后自动生成 Xray / sing-box 配置并幂等同步节点至 MiSub
           </p>
         </div>
@@ -708,7 +708,7 @@ async function submitInbound() {
           <span class="text-[11px] text-fg-muted mr-1">快捷预设:</span>
           <button
             type="button"
-            class="px-2 py-1 rounded-md border border-line bg-inset text-[11px] text-fg hover:border-line-strong hover:bg-hover transition-colors disabled:opacity-50"
+            class="inline-flex h-7 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-inset text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
             :disabled="generatingKeys"
             @click="applyInboundPreset('reality-vision')"
           >
@@ -716,7 +716,7 @@ async function submitInbound() {
           </button>
           <button
             type="button"
-            class="px-2 py-1 rounded-md border border-line bg-inset text-[11px] text-fg hover:border-line-strong hover:bg-hover transition-colors disabled:opacity-50"
+            class="inline-flex h-7 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-inset text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
             :disabled="generatingKeys"
             @click="applyInboundPreset('xhttp-reality')"
           >
@@ -724,28 +724,28 @@ async function submitInbound() {
           </button>
           <button
             type="button"
-            class="px-2 py-1 rounded-md border border-line bg-inset text-[11px] text-fg hover:border-line-strong hover:bg-hover transition-colors"
+            class="inline-flex h-7 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-inset text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
             @click="applyInboundPreset('ws-tls-cf')"
           >
             VLESS + WS + TLS (CDN)
           </button>
           <button
             type="button"
-            class="px-2 py-1 rounded-md border border-line bg-inset text-[11px] text-fg hover:border-line-strong hover:bg-hover transition-colors"
+            class="inline-flex h-7 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-inset text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
             @click="applyInboundPreset('httpupgrade-tls-cf')"
           >
             VLESS + HTTPUpgrade + TLS
           </button>
           <button
             type="button"
-            class="px-2 py-1 rounded-md border border-line bg-inset text-[11px] text-fg hover:border-line-strong hover:bg-hover transition-colors"
+            class="inline-flex h-7 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-inset text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
             @click="applyInboundPreset('hysteria2')"
           >
             Hysteria2 (sing-box)
           </button>
           <button
             type="button"
-            class="px-2 py-1 rounded-md border border-line bg-inset text-[11px] text-fg hover:border-line-strong hover:bg-hover transition-colors"
+            class="inline-flex h-7 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-inset text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
             @click="applyInboundPreset('tuic')"
           >
             TUIC v5 (sing-box)
@@ -756,16 +756,21 @@ async function submitInbound() {
 
     <template #body>
       <div class="space-y-4 text-xs">
-        <div class="flex flex-wrap items-center gap-1.5 pb-3 border-b border-line">
+        <div
+          class="modal-inset-surface inline-flex max-w-full flex-nowrap items-center gap-0.5 overflow-x-auto no-scrollbar rounded-md p-1"
+          role="tablist"
+        >
           <button
             v-for="tab in modalTabs"
             :key="tab.id"
             type="button"
-            class="px-3 py-1.5 rounded-md border text-xs font-medium transition-colors"
+            role="tab"
+            :aria-selected="activeModalTab === tab.id"
+            class="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-sm px-3 py-1 text-xs font-medium transition-all"
             :class="
               activeModalTab === tab.id
-                ? 'border-line-strong bg-active text-fg font-semibold'
-                : 'border-transparent text-fg-muted hover:text-fg hover:bg-hover'
+                ? 'modal-tab-active text-fg font-semibold'
+                : 'text-fg-muted hover:text-fg hover:bg-hover/60'
             "
             @click="activeModalTab = tab.id"
           >
@@ -786,7 +791,7 @@ async function submitInbound() {
                 v-model="form.remark"
                 type="text"
                 placeholder="如 JP-Reality-Main"
-                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
               />
             </label>
             <div class="space-y-1">
@@ -801,7 +806,7 @@ async function submitInbound() {
                   type="number"
                   min="1"
                   max="65535"
-                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
                 />
               </label>
               <label class="space-y-1">
@@ -809,7 +814,7 @@ async function submitInbound() {
                 <input
                   v-model="form.listen"
                   type="text"
-                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
                 />
               </label>
             </div>
@@ -819,7 +824,7 @@ async function submitInbound() {
                 v-model="form.shareHost"
                 type="text"
                 placeholder="留空默认使用主机公网地址"
-                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
               />
             </label>
             <label class="space-y-1">
@@ -830,7 +835,7 @@ async function submitInbound() {
                 min="0"
                 max="65535"
                 placeholder="0"
-                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
               />
             </label>
             <label class="space-y-1">
@@ -840,7 +845,7 @@ async function submitInbound() {
                 type="number"
                 min="0"
                 step="1"
-                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
               />
             </label>
             <label class="space-y-1">
@@ -848,7 +853,7 @@ async function submitInbound() {
               <input
                 v-model="form.expiryLocal"
                 type="datetime-local"
-                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
               />
             </label>
           </div>
@@ -865,7 +870,7 @@ async function submitInbound() {
               <h4 class="font-semibold text-fg">多用户列表 (Clients · {{ form.clients.length }})</h4>
               <button
                 type="button"
-                class="px-2.5 py-1 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+                class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
                 @click="addClientRow"
               >
                 + 添加用户
@@ -875,7 +880,7 @@ async function submitInbound() {
             <div
               v-for="(c, idx) in form.clients"
               :key="c.id || idx"
-              class="modal-section-card rounded-md p-3 space-y-2.5"
+              class="modal-section-card rounded-md p-3.5 space-y-2.5"
             >
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="font-medium text-fg">用户 #{{ idx + 1 }}</span>
@@ -885,7 +890,7 @@ async function submitInbound() {
                   <button
                     v-if="form.clients.length > 1"
                     type="button"
-                    class="text-red-500 dark:text-red-400 hover:underline"
+                    class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-status-danger hover:border-status-danger-border hover:bg-status-danger-bg transition-colors"
                     @click="removeClientRow(idx)"
                   >
                     移除
@@ -896,7 +901,7 @@ async function submitInbound() {
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <label class="space-y-1">
                   <span class="block text-fg-muted">备注 / Email</span>
-                  <input v-model="c.email" type="text" class="w-full h-8 px-2.5 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+                  <input v-model="c.email" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
                 </label>
 
                 <label v-if="usesUUID" class="space-y-1">
@@ -905,11 +910,11 @@ async function submitInbound() {
                     <input
                       v-model="c.uuid"
                       type="text"
-                      class="flex-1 h-8 px-2.5 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none"
+                      class="flex-1 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
                     />
                     <button
                       type="button"
-                      class="h-8 px-2.5 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors shrink-0"
+                      class="inline-flex h-8 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors shrink-0"
                       @click="generateClientCredential(idx, 'uuid')"
                     >
                       随机
@@ -923,11 +928,11 @@ async function submitInbound() {
                     <input
                       v-model="c.password"
                       type="text"
-                      class="flex-1 h-8 px-2.5 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none"
+                      class="flex-1 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
                     />
                     <button
                       type="button"
-                      class="h-8 px-2.5 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors shrink-0"
+                      class="inline-flex h-8 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors shrink-0"
                       @click="generateClientCredential(idx, 'password')"
                     >
                       随机
@@ -937,13 +942,13 @@ async function submitInbound() {
 
                 <label class="space-y-1">
                   <span class="block text-fg-muted">到期时间（留空永不过期）</span>
-                  <input v-model="c.expiryLocal" type="datetime-local" class="w-full h-8 px-2.5 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+                  <input v-model="c.expiryLocal" type="datetime-local" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
                 </label>
 
                 <div class="grid grid-cols-2 gap-2">
                   <label class="space-y-1">
                     <span class="block text-fg-muted">流量上限 (GB, 0=不限)</span>
-                    <input v-model.number="c.totalGBInput" type="number" min="0" step="1" class="w-full h-8 px-2.5 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+                    <input v-model.number="c.totalGBInput" type="number" min="0" step="1" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
                   </label>
                   <div v-if="currentCap.supportsFlow && form.network === 'tcp'" class="space-y-1">
                     <span class="block text-fg-muted">Flow</span>
@@ -968,7 +973,7 @@ async function submitInbound() {
                 v-model="form.password"
                 type="text"
                 placeholder="SS2022 自动生成 Base64 PSK"
-                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none"
+                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
               />
             </label>
           </div>
@@ -981,7 +986,7 @@ async function submitInbound() {
                   v-model.number="form.hy2UpMbps"
                   type="number"
                   min="0"
-                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
                 />
               </label>
               <label class="space-y-1">
@@ -990,7 +995,7 @@ async function submitInbound() {
                   v-model.number="form.hy2DownMbps"
                   type="number"
                   min="0"
-                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
                 />
               </label>
               <div class="space-y-1">
@@ -1003,7 +1008,7 @@ async function submitInbound() {
                   v-model="form.hy2ObfsPassword"
                   type="text"
                   placeholder="填写客户端一致的混淆密钥"
-                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none"
+                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
                 />
               </label>
             </div>
@@ -1033,18 +1038,18 @@ async function submitInbound() {
           <div v-if="form.network === 'ws'" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label class="space-y-1">
               <span class="block text-fg-muted">WS Path</span>
-              <input v-model="form.wsPath" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+              <input v-model="form.wsPath" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
             </label>
             <label class="space-y-1">
               <span class="block text-fg-muted">WS Host</span>
-              <input v-model="form.wsHost" type="text" placeholder="可选" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+              <input v-model="form.wsHost" type="text" placeholder="可选" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
             </label>
           </div>
 
           <div v-else-if="form.network === 'grpc'" class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
             <label class="space-y-1">
               <span class="block text-fg-muted">gRPC ServiceName</span>
-              <input v-model="form.grpcServiceName" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+              <input v-model="form.grpcServiceName" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
             </label>
             <div class="pb-1">
               <Switch v-model="form.grpcMultiMode" label="启用 MultiMode" />
@@ -1054,11 +1059,11 @@ async function submitInbound() {
           <div v-else-if="form.network === 'xhttp'" class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label class="space-y-1">
               <span class="block text-fg-muted">XHTTP Path</span>
-              <input v-model="form.xhttpPath" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+              <input v-model="form.xhttpPath" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
             </label>
             <label class="space-y-1">
               <span class="block text-fg-muted">XHTTP Host</span>
-              <input v-model="form.xhttpHost" type="text" placeholder="可选" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+              <input v-model="form.xhttpHost" type="text" placeholder="可选" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
             </label>
             <div class="space-y-1">
               <span class="block text-fg-muted">XHTTP Mode</span>
@@ -1069,11 +1074,11 @@ async function submitInbound() {
           <div v-else-if="form.network === 'httpupgrade'" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label class="space-y-1">
               <span class="block text-fg-muted">HTTPUpgrade Path</span>
-              <input v-model="form.httpupgradePath" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+              <input v-model="form.httpupgradePath" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
             </label>
             <label class="space-y-1">
               <span class="block text-fg-muted">HTTPUpgrade Host</span>
-              <input v-model="form.httpupgradeHost" type="text" placeholder="可选（CDN 回源域名）" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+              <input v-model="form.httpupgradeHost" type="text" placeholder="可选（CDN 回源域名）" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
             </label>
           </div>
 
@@ -1099,7 +1104,7 @@ async function submitInbound() {
               />
             </div>
 
-            <div v-if="currentCap.supportsSelfSignedTls && !form.tlsCertFile.trim()" class="modal-section-card rounded-md p-2.5 text-[11px] text-fg-muted">
+            <div v-if="currentCap.supportsSelfSignedTls && !form.tlsCertFile.trim()" class="modal-section-card rounded-md p-3.5 text-[11px] text-fg-muted">
               未填写 ACME 证书路径时，目标主机 Worker 将自动在 <code class="px-1 py-0.5 rounded bg-hover">./certs/selfsigned/</code> 生成 ECDSA P-256 自签证书（SNI 默认使用下方 ServerName），开箱即可连接。
             </div>
 
@@ -1127,7 +1132,7 @@ async function submitInbound() {
               </div>
             </div>
 
-            <div class="modal-section-card rounded-md p-3 space-y-2">
+            <div class="modal-section-card rounded-md p-3.5 space-y-2.5">
               <div class="flex items-center justify-between gap-2">
                 <span class="font-medium text-fg">一键申请 Let's Encrypt 证书（HTTP-01 · 80 端口）</span>
                 <span class="text-[11px] text-fg-muted font-mono">./certs/{domain}/</span>
@@ -1137,17 +1142,17 @@ async function submitInbound() {
                   v-model="issueCertDomain"
                   type="text"
                   placeholder="已解析到该主机的域名（如 cdn.example.com）"
-                  class="sm:col-span-5 h-8 px-2.5 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+                  class="sm:col-span-5 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
                 />
                 <input
                   v-model="issueCertEmail"
                   type="email"
                   placeholder="通知邮箱（可选）"
-                  class="sm:col-span-4 h-8 px-2.5 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+                  class="sm:col-span-4 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
                 />
                 <button
                   type="button"
-                  class="sm:col-span-3 h-8 px-2.5 rounded-md border border-line-strong bg-active font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50"
+                  class="sm:col-span-3 inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50"
                   :disabled="issuingCert || !form.workerId"
                   @click="issueWorkerCert"
                 >
@@ -1159,19 +1164,19 @@ async function submitInbound() {
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label class="space-y-1">
                 <span class="text-fg-muted">ServerName (SNI)</span>
-                <input v-model="form.tlsServerName" type="text" placeholder="bing.com" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+                <input v-model="form.tlsServerName" type="text" placeholder="bing.com" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
               </label>
               <label class="space-y-1">
                 <span class="text-fg-muted">ALPN（逗号分隔）</span>
-                <input v-model="form.tlsAlpn" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+                <input v-model="form.tlsAlpn" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
               </label>
               <label class="space-y-1">
                 <span class="text-fg-muted">证书路径 (CertFile，留空自动自签)</span>
-                <input v-model="form.tlsCertFile" type="text" placeholder="./certs/example.com/fullchain.pem" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none" />
+                <input v-model="form.tlsCertFile" type="text" placeholder="./certs/example.com/fullchain.pem" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
               </label>
               <label class="space-y-1">
                 <span class="text-fg-muted">私钥路径 (KeyFile，留空自动自签)</span>
-                <input v-model="form.tlsKeyFile" type="text" placeholder="./certs/example.com/privkey.pem" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none" />
+                <input v-model="form.tlsKeyFile" type="text" placeholder="./certs/example.com/privkey.pem" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
               </label>
             </div>
           </div>
@@ -1181,7 +1186,7 @@ async function submitInbound() {
               <h4 class="font-semibold text-fg">REALITY 设置</h4>
               <button
                 type="button"
-                class="px-2.5 py-1 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+                class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
                 :disabled="generatingKeys"
                 @click="generateRealityKeys"
               >
@@ -1191,27 +1196,27 @@ async function submitInbound() {
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label class="space-y-1">
                 <span class="text-fg-muted">回落目标 (Dest)</span>
-                <input v-model="form.realityDest" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+                <input v-model="form.realityDest" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
               </label>
               <label class="space-y-1">
                 <span class="text-fg-muted">ServerNames (SNI，逗号分隔)</span>
-                <input v-model="form.realityServerNames" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+                <input v-model="form.realityServerNames" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
               </label>
               <label class="space-y-1">
                 <span class="text-fg-muted">PrivateKey（留空自动生成）</span>
-                <input v-model="form.realityPrivateKey" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none" />
+                <input v-model="form.realityPrivateKey" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
               </label>
               <label class="space-y-1">
                 <span class="text-fg-muted">PublicKey（留空自动生成）</span>
-                <input v-model="form.realityPublicKey" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none" />
+                <input v-model="form.realityPublicKey" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
               </label>
               <label class="space-y-1">
                 <span class="text-fg-muted">ShortIds（逗号分隔）</span>
                 <div class="flex gap-1.5">
-                  <input v-model="form.realityShortIds" type="text" placeholder="留空自动生成" class="flex-1 h-8 px-3 rounded-md border border-line bg-inset text-fg font-mono focus:border-line-strong focus:outline-none" />
+                  <input v-model="form.realityShortIds" type="text" placeholder="留空自动生成" class="flex-1 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
                   <button
                     type="button"
-                    class="h-8 px-2.5 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors shrink-0"
+                    class="inline-flex h-8 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors shrink-0"
                     @click="generateRandomShortId"
                   >
                     随机
@@ -1225,7 +1230,7 @@ async function submitInbound() {
                 </div>
                 <label class="space-y-1">
                   <span class="block text-fg-muted">SpiderX</span>
-                  <input v-model="form.realitySpiderX" type="text" class="w-full h-8 px-2.5 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+                  <input v-model="form.realitySpiderX" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
                 </label>
               </div>
             </div>

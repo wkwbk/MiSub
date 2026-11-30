@@ -2,16 +2,17 @@
 import { computed, nextTick, ref } from 'vue';
 import type { ManualNodeItem } from '@misub/core/types.js';
 import BulkOperations from '@/components/nodes/ManualNodePanel/BulkOperations.vue';
-import NodeActions, { type AgentProbeResultSummary } from '@/components/nodes/ManualNodePanel/NodeActions.vue';
+import NodeActions from '@/components/nodes/ManualNodePanel/NodeActions.vue';
 import NodeTable from '@/components/nodes/ManualNodePanel/NodeTable.vue';
 import NodeDetailModal from '@/components/modals/NodeDetailModal.vue';
 import ManualNodeExportModal from '@/components/modals/ManualNodeExportModal.vue';
 import ManualNodeBatchRenameModal from '@/components/modals/ManualNodeBatchRenameModal.vue';
+import ManualNodePingModal from '@/components/modals/ManualNodePingModal.vue';
 import { DEFAULT_LIST_PAGE_SIZE } from '@/constants/pagination.js';
 import { useManualNodeSearchPagination } from '@/composables/manual-nodes/useManualNodeSearchPagination.js';
 import { collectNodeAttributeOptions, type NodeInspectMap } from '@/composables/manual-nodes/filters.js';
 import type { NodeExportScope } from '@/composables/manual-nodes/export.js';
-import type { PingResult } from '@/composables/useManualNodes.js';
+import type { AgentProbeMode, PingResult } from '@/composables/useManualNodes.js';
 import type { NodeRenameUpdate } from '@/stores/useDataStore.js';
 
 interface NodeAttrFilters {
@@ -37,13 +38,9 @@ const props = withDefaults(
     nodeInspectMap?: NodeInspectMap;
     isInspectingNodes?: boolean;
     pingMode?: string;
+    agentProbeMode?: AgentProbeMode;
     attrFilters?: NodeAttrFilters;
     compactGrid?: boolean;
-    agentProbeMode?: 'latency' | 'geo' | 'speed';
-    writeBackProbeNotes?: boolean;
-    isAgentProbing?: boolean;
-    agentProbeCore?: string;
-    agentProbeResults?: AgentProbeResultSummary[];
   }>(),
   {
     manualNodes: () => [],
@@ -61,13 +58,9 @@ const props = withDefaults(
     nodeInspectMap: () => ({}),
     isInspectingNodes: false,
     pingMode: 'local',
+    agentProbeMode: 'geo',
     attrFilters: () => ({ protocol: '', country: '', network: '' }),
     compactGrid: false,
-    agentProbeMode: 'geo',
-    writeBackProbeNotes: true,
-    isAgentProbing: false,
-    agentProbeCore: '',
-    agentProbeResults: () => [],
   },
 );
 
@@ -94,15 +87,12 @@ const emit = defineEmits<{
   'batch-delete-nodes': [ids: string[]];
   'batch-rename-nodes': [updates: NodeRenameUpdate[]];
   ping: [id: string];
-  'ping-all': [];
+  'ping-all': [targetIds?: string[] | null];
   'inspect-all': [];
   'update:pingMode': [mode: string];
+  'update:agentProbeMode': [mode: AgentProbeMode];
   'sort-by-latency': [];
   'manage-tags': [];
-  'update:agentProbeMode': [mode: 'latency' | 'geo' | 'speed'];
-  'update:writeBackProbeNotes': [val: boolean];
-  'run-agent-probe': [];
-  'clear-agent-probe-results': [];
 }>();
 
 const isSelectionMode = ref(false);
@@ -210,6 +200,7 @@ const showExportModal = ref(false);
 const exportInitialScope = ref<NodeExportScope>('all');
 const showBatchRenameModal = ref(false);
 const renameInitialScope = ref<NodeExportScope>('all');
+const showPingModal = ref(false);
 
 const hasActiveFilters = computed(() =>
   Boolean(
@@ -258,11 +249,6 @@ const handleBatchRenameConfirm = (updates: NodeRenameUpdate[]) => {
       :manual-nodes-count="manualNodes.length"
       :ping-mode="pingMode"
       :search-term="localSearchTerm"
-      :agent-probe-mode="agentProbeMode"
-      :write-back-probe-notes="writeBackProbeNotes"
-      :is-agent-probing="isAgentProbing"
-      :agent-probe-core="agentProbeCore"
-      :agent-probe-results="agentProbeResults"
       @add="handleAdd"
       @clear-attr-filters="emit('clear-attr-filters')"
       @deduplicate="handleDeduplicate"
@@ -278,15 +264,10 @@ const handleBatchRenameConfirm = (updates: NodeRenameUpdate[]) => {
       @toggle-sort="handleToggleSort"
       @delete-all="handleDeleteAll"
       @toggle-selection-mode="toggleSelectionMode"
-      @ping-all="emit('ping-all')"
+      @ping-all="showPingModal = true"
       @inspect-all="emit('inspect-all')"
-      @update:ping-mode="emit('update:pingMode', $event)"
       @sort-by-latency="emit('sort-by-latency')"
       @manage-tags="emit('manage-tags')"
-      @update:agent-probe-mode="emit('update:agentProbeMode', $event)"
-      @update:write-back-probe-notes="emit('update:writeBackProbeNotes', $event)"
-      @run-agent-probe="emit('run-agent-probe')"
-      @clear-agent-probe-results="emit('clear-agent-probe-results')"
     />
 
     <BulkOperations
@@ -369,6 +350,20 @@ const handleBatchRenameConfirm = (updates: NodeRenameUpdate[]) => {
       :node-inspect-map="nodeInspectMap"
       :selected-node-ids="selectedNodeIds"
       @confirm="handleBatchRenameConfirm"
+    />
+
+    <ManualNodePingModal
+      v-model:show="showPingModal"
+      :agent-probe-mode="agentProbeMode"
+      :filtered-nodes="filteredNodes"
+      :has-active-filters="hasActiveFilters"
+      :is-pinging-all="isPingingAll"
+      :manual-nodes="manualNodes"
+      :ping-mode="pingMode"
+      :selected-node-ids="selectedNodeIds"
+      @update:ping-mode="emit('update:pingMode', $event)"
+      @update:agent-probe-mode="emit('update:agentProbeMode', $event)"
+      @confirm="(ids) => emit('ping-all', ids)"
     />
   </div>
 </template>

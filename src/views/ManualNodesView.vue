@@ -2,8 +2,6 @@
 import { defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { Ref } from 'vue';
 import type { ManualNodeItem } from '@misub/core/types.js';
-import type { StoreMisubItem } from '@/queries/useAppDataQueries.js';
-import { request } from '@/lib/http.js';
 import { useDataStore } from '@/stores/useDataStore.js';
 import { useManualNodes, type TagBatchMode } from '@/composables/useManualNodes.js';
 import type { DedupPlan } from '@/composables/manual-nodes/dedup.js';
@@ -81,6 +79,8 @@ const {
   isInspectingNodes,
   pingMode,
   setPingMode,
+  agentProbeMode,
+  setAgentProbeMode,
   inspectNodes,
   pingResults,
   pingingNodes,
@@ -194,102 +194,15 @@ const handleTagDelete = async (tagName: string) => {
 const handleTagReorder = (newOrder: string[]) => {
   reorderTags(newOrder);
 };
-
-// --- Master Agent 真连接测速联动 ---
-interface AgentProbeResultItem {
-  id?: string;
-  name?: string;
-  url: string;
-  ok: boolean;
-  latencyMs: number;
-  probeMode?: 'core' | 'tcp-fallback';
-  coreEngine?: string;
-  exitIp?: string;
-  country?: string;
-  speedMbps?: number;
-  error?: string;
-}
-
-const agentProbeMode = ref<'latency' | 'geo' | 'speed'>('geo');
-const writeBackProbeNotes = ref(true);
-const isAgentProbing = ref(false);
-const agentProbeResults = ref<AgentProbeResultItem[]>([]);
-const agentProbeCore = ref('');
-
-async function runAgentProbeForManualNodes() {
-  const candidates = manualNodes.value.filter((n) => n.enabled && n.url);
-  if (candidates.length === 0) {
-    showToast('当前没有可测速的启用节点', 'info');
-    return;
-  }
-  const batch = candidates.slice(0, 50);
-  isAgentProbing.value = true;
-  try {
-    const res = await request<{
-      success: boolean;
-      probeCore?: string;
-      results?: AgentProbeResultItem[];
-      error?: string;
-    }>('/api/agent/probe', {
-      method: 'POST',
-      body: JSON.stringify({
-        targets: batch.map((n) => ({ id: n.id, name: n.name || '', url: n.url })),
-        mode: agentProbeMode.value,
-        timeoutMs: agentProbeMode.value === 'speed' ? 10000 : 5000,
-      }),
-    });
-
-    if (!res.success || !Array.isArray(res.results)) {
-      showToast(res.error || 'Master Agent 测速失败', 'error');
-      return;
-    }
-
-    agentProbeResults.value = res.results;
-    agentProbeCore.value = res.probeCore || '';
-    const okList = res.results.filter((r) => r.ok);
-
-    if (writeBackProbeNotes.value && okList.length > 0) {
-      let updatedCount = 0;
-      for (const r of okList) {
-        const node = rawManualNodes.value.find((n) => n.id === r.id);
-        if (!node) continue;
-        const parts = [`${r.latencyMs}ms`];
-        if (r.country) parts.push(r.country);
-        if (r.exitIp) parts.push(r.exitIp);
-        if (r.speedMbps) parts.push(`${r.speedMbps}Mbps`);
-        const probeSummary = `[Agent测速: ${parts.join(' · ')}]`;
-        const cleanedNotes = String(node.notes || '')
-          .replace(/\[Agent测速:[^\]]*\]/g, '')
-          .trim();
-        const nextNotes = cleanedNotes ? `${cleanedNotes} ${probeSummary}` : probeSummary;
-        const saveRes = await updateNode({ ...(node as StoreMisubItem), notes: nextNotes }, { force: true });
-        if (saveRes?.ok) updatedCount++;
-      }
-      showToast(
-        `真连接测速完成：${okList.length}/${res.results.length} 可用（已写回 ${updatedCount} 个节点备注）`,
-        'success',
-      );
-    } else {
-      showToast(`真连接测速完成：${okList.length}/${res.results.length} 可用`, 'success');
-    }
-  } catch (err) {
-    showToast(err instanceof Error ? err.message : String(err), 'error');
-  } finally {
-    isAgentProbing.value = false;
-  }
-}
 </script>
 
 <template>
   <div class="w-full">
     <ManualNodePanel
       :active-tag-filters="activeTagFilters"
-      :agent-probe-core="agentProbeCore"
       :agent-probe-mode="agentProbeMode"
-      :agent-probe-results="agentProbeResults"
       :attr-filters="attrFilters"
       :current-page="manualNodesCurrentPage"
-      :is-agent-probing="isAgentProbing"
       :is-inspecting-nodes="isInspectingNodes"
       :is-pinging-all="isPingingAll"
       :is-sorting="isSortingNodes"
@@ -303,7 +216,6 @@ async function runAgentProbeForManualNodes() {
       :search-term="searchTerm"
       :tags="manualNodeTags"
       :total-pages="manualNodesTotalPages"
-      :write-back-probe-notes="writeBackProbeNotes"
       @add="handleAddNode"
       @deduplicate="handleDeduplicateNodes"
       @delete="handleDeleteNodeWithCleanup"
@@ -314,6 +226,7 @@ async function runAgentProbeForManualNodes() {
       @reorder="reorderManualNodes"
       @update:items-per-page="(val) => (manualNodesPerPage = val)"
       @update:ping-mode="setPingMode"
+      @update:agent-probe-mode="setAgentProbeMode"
       @change-page="changeManualNodesPage"
       @update:search-term="handleSearchTermUpdate"
       @toggle-sort="isSortingNodes = !isSortingNodes"
@@ -331,10 +244,6 @@ async function runAgentProbeForManualNodes() {
       @manage-tags="handleOpenTagManagement"
       @ping-all="pingAllNodes"
       @sort-by-latency="handleSortByLatency"
-      @update:agent-probe-mode="(val) => (agentProbeMode = val)"
-      @update:write-back-probe-notes="(val) => (writeBackProbeNotes = val)"
-      @run-agent-probe="runAgentProbeForManualNodes"
-      @clear-agent-probe-results="agentProbeResults = []"
     />
 
     <ManualNodeEditModal
