@@ -1047,7 +1047,7 @@ func TestPortConflictMonthlyResetBatchOpsOnlineUsersAndIPStrategy(t *testing.T) 
 	// 2. Online user tracking & hydration
 	uRec := httptest.NewRecorder()
 	srv.handleUsers(uRec, httptest.NewRequest(http.MethodPost, "/api/v1/users", strings.NewReader(`{
-		"email":"ops-user","inboundIds":["`+tcpCreated.Inbound.ID+`"]
+		"email":"ops-user","inboundIds":["`+tcpCreated.Inbound.ID+`","`+hy2Created.Inbound.ID+`"]
 	}`)))
 	if uRec.Code != http.StatusCreated {
 		t.Fatalf("create user failed: %d %s", uRec.Code, uRec.Body.String())
