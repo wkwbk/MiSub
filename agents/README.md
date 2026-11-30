@@ -17,7 +17,28 @@ Lightweight, zero-dependency Go binaries implementing the **MiSub Panel -> Maste
 
 > 安全说明：为遵守 Cloudflare 平台风控策略，面板前端内置仅生成纯配置参数，不内嵌下载与安装脚本。请在服务端 SSH 终端按以下方式部署。
 
-### 1. 部署 Master Agent
+### 1. 全局管理命令与交互菜单（类 3x-ui / 哪吒体验）
+
+首次执行安装后，脚本会自动将自身注册为全局快捷命令 `/usr/local/bin/misub-agent`，并持久化您的 GitHub 代理与分支偏好到 `/etc/misub-agent/cli.env`。**后续无需再重复 `curl` 下载脚本**，直接在任意目录运行：
+
+```bash
+# 打开交互式中文管理菜单（支持安装/重配、原地升级、内核更新、日志与状态查看）
+sudo misub-agent
+```
+
+常用子命令直达：
+
+```bash
+sudo misub-agent upgrade                 # 原地升级已安装的 Master / Worker（自动保留现有配置）
+sudo misub-agent upgrade worker          # 仅升级 Worker（自动读取 worker.env 中的 GitHub 代理）
+sudo misub-agent self-update             # 在线更新 misub-agent 管理脚本自身
+misub-agent status                       # 查看 Master/Worker 状态、配置摘要与内核版本
+misub-agent logs worker                  # 实时查看 Worker 日志（或 logs master）
+sudo misub-agent restart all             # 启动 / 停止 / 重启 (start|stop|restart [worker|master|all])
+sudo misub-agent cores all               # 安装或强制更新 Xray-core（含 geodata）与 sing-box
+```
+
+### 2. 部署 Master Agent
 
 #### 方式 A：Linux 服务器（systemd 一键安装/升级）
 
@@ -27,6 +48,8 @@ Lightweight, zero-dependency Go binaries implementing the **MiSub Panel -> Maste
 curl -fsSL https://raw.githubusercontent.com/wkwbk/MiSub/main/agents/scripts/install.sh -o install.sh
 sudo bash install.sh master --listen 127.0.0.1:18080
 ```
+
+> 如需体验尚未合入 `main` 的 `feat/agent` 最新脚本，可将 URL 中的 `/main/` 替换为 `/feat/agent/`。
 
 如需自定义监听端口、Token 与国内 GitHub 加速前缀：
 
@@ -59,7 +82,7 @@ cloudflared tunnel --url http://127.0.0.1:18080
 
 ---
 
-### 2. 部署 Worker Agent（节点 VPS）
+### 3. 部署 Worker Agent（节点 VPS）
 
 #### 基础单行安装（Xray 内核 + 自动探测公网 IPv4）
 
@@ -96,19 +119,19 @@ sudo bash install.sh worker \
   --github-proxy https://gh-proxy.com/
 ```
 
-> 升级提示：重新执行相同的 `install.sh worker` 或 `install.sh master` 命令即可自动拉取新版本二进制并重启对应的 `systemd` 服务，现有 `/etc/misub-*` 配置与 `/var/lib/misub-master` 状态不受影响。
+> 升级提示：后续直接在终端执行 `sudo misub-agent upgrade` 或进入 `sudo misub-agent` 菜单选择「一键升级」即可自动拉取新版本并重启服务，现有 `/etc/misub-*` 配置与 `/var/lib/misub-master` 状态完全保留。
 
 #### 卸载清理
 
 ```bash
 # 仅卸载 Worker（保留 /etc/misub-worker）
-sudo bash install.sh uninstall worker
+sudo misub-agent uninstall worker
 
 # 仅卸载 Master（保留 /var/lib/misub-master）
-sudo bash install.sh uninstall master
+sudo misub-agent uninstall master
 
-# 彻底清理全部服务、二进制与配置文件
-sudo bash install.sh uninstall all --purge
+# 彻底清理全部服务、二进制、配置与全局快捷命令
+sudo misub-agent uninstall all --purge
 ```
 
 ---
