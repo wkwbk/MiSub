@@ -13,7 +13,7 @@ import (
 	"github.com/misub/agents/internal/certmgr"
 )
 
-const masterVersion = "0.3.0-beta.2"
+const masterVersion = "0.3.0-beta.3"
 
 func (s *MasterServer) authMiddleware(expected string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

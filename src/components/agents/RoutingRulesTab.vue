@@ -4,7 +4,7 @@ import { Code2 } from '@lucide/vue';
 import { request } from '@/lib/http.js';
 import Select from '@/components/ui/Select.vue';
 import Switch from '@/components/ui/Switch.vue';
-import { splitCommaList } from './constants.js';
+import { ROUTING_QUICK_DOMAINS, ROUTING_QUICK_IPS, splitCommaList } from './constants.js';
 import type { InboundSpec, OutboundSpec, RoutingRuleSpec, WorkerInfo } from './types.js';
 
 const props = defineProps<{
@@ -195,6 +195,21 @@ async function deleteRoutingRule(ruleId: string) {
   }
 }
 
+function hasQuickTag(field: 'domain' | 'ip', tag: string): boolean {
+  return splitCommaList(customRule[field]).includes(tag);
+}
+
+function toggleQuickTag(field: 'domain' | 'ip', tag: string) {
+  const list = splitCommaList(customRule[field]);
+  const idx = list.indexOf(tag);
+  if (idx >= 0) {
+    list.splice(idx, 1);
+  } else {
+    list.push(tag);
+  }
+  customRule[field] = list.join(', ');
+}
+
 async function toggleBasicRoutingRule(kind: 'bt' | 'private', nextEnabled: boolean) {
   const wk = props.worker;
   if (!wk) return;
@@ -372,6 +387,43 @@ async function toggleBasicRoutingRule(kind: 'bt' | 'private', nextEnabled: boole
           >
             添加规则
           </button>
+        </div>
+
+        <div class="pt-1 space-y-1.5">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-[11px] text-fg-muted shrink-0">常用域名集 (Domain):</span>
+            <button
+              v-for="tag in ROUTING_QUICK_DOMAINS"
+              :key="tag"
+              type="button"
+              class="px-2 py-0.5 rounded-md border font-mono text-[11px] transition-colors"
+              :class="
+                hasQuickTag('domain', tag)
+                  ? 'border-line-strong bg-active text-fg font-semibold'
+                  : 'border-line bg-surface text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg'
+              "
+              @click="toggleQuickTag('domain', tag)"
+            >
+              {{ tag }}
+            </button>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-[11px] text-fg-muted shrink-0">常用 IP 集 (IP):</span>
+            <button
+              v-for="tag in ROUTING_QUICK_IPS"
+              :key="tag"
+              type="button"
+              class="px-2 py-0.5 rounded-md border font-mono text-[11px] transition-colors"
+              :class="
+                hasQuickTag('ip', tag)
+                  ? 'border-line-strong bg-active text-fg font-semibold'
+                  : 'border-line bg-surface text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg'
+              "
+              @click="toggleQuickTag('ip', tag)"
+            >
+              {{ tag }}
+            </button>
+          </div>
         </div>
       </div>
 

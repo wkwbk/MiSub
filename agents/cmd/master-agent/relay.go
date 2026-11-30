@@ -158,6 +158,7 @@ func (s *MasterServer) reconcileInboundRelayLocked(entryInbound *protocol.Inboun
 	targetID := strings.TrimSpace(targetWorkerID)
 	if targetID == "" {
 		entryInbound.RelayTargetWorkerID = ""
+		entryInbound.RelayLandingInboundID = ""
 		return nil, nil
 	}
 	targetWk, exists := s.state.Workers[targetID]
@@ -205,6 +206,7 @@ func (s *MasterServer) reconcileInboundRelayLocked(entryInbound *protocol.Inboun
 	}
 	s.state.Rules[entryInbound.WorkerID] = append([]protocol.RoutingRuleSpec{relayRule}, s.state.Rules[entryInbound.WorkerID]...)
 	entryInbound.RelayTargetWorkerID = targetID
+	entryInbound.RelayLandingInboundID = landingIB.ID
 
 	return map[string]any{
 		"targetWorkerId":      targetID,

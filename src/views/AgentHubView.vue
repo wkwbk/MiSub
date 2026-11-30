@@ -50,6 +50,7 @@ const diagnosticsModalOpen = ref(false);
 const onboardModalOpen = ref(false);
 const inboundModalOpen = ref(false);
 const editingInbound = ref<InboundSpec | null>(null);
+const cloningInbound = ref<InboundSpec | null>(null);
 const configPreviewModalOpen = ref(false);
 const configPreviewWorker = ref<WorkerInfo | null>(null);
 const commandBusyWorker = ref('');
@@ -265,11 +266,19 @@ async function selectWorker(workerId: string) {
 
 function openCreateInbound() {
   editingInbound.value = null;
+  cloningInbound.value = null;
   inboundModalOpen.value = true;
 }
 
 function openEditInbound(ib: InboundSpec) {
   editingInbound.value = ib;
+  cloningInbound.value = null;
+  inboundModalOpen.value = true;
+}
+
+function openCloneInbound(ib: InboundSpec) {
+  editingInbound.value = null;
+  cloningInbound.value = ib;
   inboundModalOpen.value = true;
 }
 
@@ -289,7 +298,11 @@ function openClientQr(ib: InboundSpec, c: ClientSpec) {
   qrModalOpen.value = true;
 }
 
-async function sendWorkerCommand(wk: WorkerInfo, action: 'restart_xray' | 'upgrade_xray', proxyPrefix = '') {
+async function sendWorkerCommand(
+  wk: WorkerInfo,
+  action: 'restart_xray' | 'upgrade_xray' | 'restart_singbox' | 'upgrade_singbox',
+  proxyPrefix = '',
+) {
   commandBusyWorker.value = wk.id;
   try {
     const res = await request<{ success: boolean; error?: string }>(
@@ -300,9 +313,15 @@ async function sendWorkerCommand(wk: WorkerInfo, action: 'restart_xray' | 'upgra
       setFlash(res.error || '指令下发失败', true);
       return;
     }
-    const label = action === 'restart_xray' ? '重启 Xray' : '升级 Xray 内核';
+    const labelMap: Record<'restart_xray' | 'upgrade_xray' | 'restart_singbox' | 'upgrade_singbox', string> = {
+      restart_xray: '重启 Xray',
+      upgrade_xray: '升级 Xray 内核',
+      restart_singbox: '重启 sing-box',
+      upgrade_singbox: '升级 sing-box 内核',
+    };
+    const label = labelMap[action];
     setFlash(`已向 ${wk.name} 下发「${label}」指令，将在下次心跳（约 5 秒内）执行`);
-    if (action === 'upgrade_xray') upgradeModalOpen.value = false;
+    if (action === 'upgrade_xray' || action === 'upgrade_singbox') upgradeModalOpen.value = false;
     setTimeout(() => {
       void refreshAll();
     }, 2500);
@@ -445,7 +464,7 @@ onUnmounted(() => {
             :worker="selectedWorker"
             :command-busy="commandBusyWorker === selectedWorker.id"
             :hide-ip="hidePublicIp"
-            @restart="sendWorkerCommand(selectedWorker, 'restart_xray')"
+            @restart="(action) => sendWorkerCommand(selectedWorker, action)"
             @upgrade="upgradeTargetWorker = selectedWorker; upgradeModalOpen = true"
             @logs="logsModalWorker = selectedWorker; logsModalOpen = true"
             @preview="configPreviewWorker = selectedWorker; configPreviewModalOpen = true"
@@ -477,6 +496,7 @@ onUnmounted(() => {
               :expanded-ids="expandedInboundIds"
               @toggle-expand="(id) => { expandedInboundIds[id] = !expandedInboundIds[id]; }"
               @edit="openEditInbound"
+              @clone="openCloneInbound"
               @client-qr="openClientQr"
               @refresh="refreshAll"
               @flash="setFlash"
@@ -504,11 +524,11 @@ onUnmounted(() => {
       </main>
     </div>
 
-    <InboundEditorModal v-model:show="inboundModalOpen" :editing-inbound="editingInbound" :workers="workers" :default-worker-id="selectedWorker?.id || ''" :inbounds-count="inbounds.length" :hide-ip="hidePublicIp" @saved="handleInboundSaved" @refresh-workers="refreshAll" @open-cloudflare-certs="inboundModalOpen = false; openCloudflareModal('certs')" @flash="setFlash" />
+    <InboundEditorModal v-model:show="inboundModalOpen" :editing-inbound="editingInbound" :cloning-inbound="cloningInbound" :workers="workers" :default-worker-id="selectedWorker?.id || ''" :inbounds-count="inbounds.length" :hide-ip="hidePublicIp" @saved="handleInboundSaved" @refresh-workers="refreshAll" @open-cloudflare-certs="inboundModalOpen = false; openCloudflareModal('certs')" @flash="setFlash" />
     <CloudflareDnsModal v-model:show="cloudflareModalOpen" :workers="workers" :hide-ip="hidePublicIp" :initial-tab="cloudflareModalTab" @refresh-workers="refreshAll" @flash="setFlash" />
     <DiagnosticsModal v-model:show="diagnosticsModalOpen" :inbounds="inbounds" :default-probe-core="health?.probeCore" @flash="setFlash" />
     <OnboardHostModal v-model:show="onboardModalOpen" :endpoint="endpoint" :has-token="hasToken" :temp-token="token" @flash="setFlash" />
-    <WorkerLogsModal v-model:logs-show="logsModalOpen" v-model:upgrade-show="upgradeModalOpen" :logs-worker="logsModalWorker" :upgrade-worker="upgradeTargetWorker" :command-busy="Boolean(commandBusyWorker)" @confirm-upgrade="(wk, proxy) => sendWorkerCommand(wk, 'upgrade_xray', proxy)" @flash="setFlash" />
+    <WorkerLogsModal v-model:logs-show="logsModalOpen" v-model:upgrade-show="upgradeModalOpen" :logs-worker="logsModalWorker" :upgrade-worker="upgradeTargetWorker" :command-busy="Boolean(commandBusyWorker)" @confirm-upgrade="(wk, action, proxy) => sendWorkerCommand(wk, action, proxy)" @flash="setFlash" />
     <MasterOpsModals
       ref="masterOpsRef"
       v-model:config-show="masterConfigModalOpen"

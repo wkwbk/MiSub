@@ -20,7 +20,7 @@ import (
 	"github.com/misub/agents/internal/sysmon"
 )
 
-const workerVersion = "0.3.0-beta.2"
+const workerVersion = "0.3.0-beta.3"
 
 func envOrDefault(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -190,6 +190,30 @@ func main() {
 						res.OK = true
 						res.Message = "upgraded to " + newVer
 					}
+				case "restart_singbox":
+					if err := sbSupervisor.Restart(); err != nil {
+						res.OK = false
+						res.Message = err.Error()
+						ringLog.AppendLine("[worker] restart_singbox failed: " + err.Error())
+					} else {
+						res.OK = true
+						res.Message = "sing-box restarted"
+						ringLog.AppendLine("[worker] restart_singbox succeeded")
+					}
+				case "upgrade_singbox":
+					proxy := strings.TrimSpace(c.ProxyPrefix)
+					if proxy == "" {
+						proxy = *githubProxy
+					}
+					newVer, err := sbSupervisor.UpgradeSingbox(ctx, proxy)
+					if err != nil {
+						res.OK = false
+						res.Message = err.Error()
+						ringLog.AppendLine("[worker] upgrade_singbox failed: " + err.Error())
+					} else {
+						res.OK = true
+						res.Message = "upgraded sing-box to " + newVer
+					}
 				case "issue_cert":
 					info, err := certMgr.Issue(ctx, c.Domain, c.Email, ringLog.AppendLine)
 					if err != nil {
@@ -262,6 +286,7 @@ func main() {
 	}()
 
 	var appliedVersion int64 = 0
+	var lastFailedVersion int64 = 0
 	ticker := time.NewTicker(time.Duration(*intervalSec) * time.Second)
 	defer ticker.Stop()
 
@@ -314,17 +339,20 @@ func main() {
 			log.Printf("[worker] heartbeat error: %v", err)
 			return
 		}
-		if resp.NeedsUpdate {
+		if resp.NeedsUpdate && resp.ConfigVersion != lastFailedVersion {
 			if resp.XrayConfig != "" {
 				if err := supervisor.ApplyConfig(resp.XrayConfig); err != nil {
+					lastFailedVersion = resp.ConfigVersion
 					log.Printf("[worker] apply xray config v%d failed: %v", resp.ConfigVersion, err)
 					return
 				}
 			}
 			if err := sbSupervisor.ApplyConfig(resp.SingboxConfig); err != nil {
+				lastFailedVersion = resp.ConfigVersion
 				log.Printf("[worker] apply sing-box config v%d failed: %v", resp.ConfigVersion, err)
 				return
 			}
+			lastFailedVersion = 0
 			appliedVersion = resp.ConfigVersion
 			log.Printf("[worker] synced config version v%d", appliedVersion)
 		}

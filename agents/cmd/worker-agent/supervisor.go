@@ -19,16 +19,96 @@ import (
 	"github.com/misub/agents/internal/sysmon"
 )
 
+const defaultStartupGrace = 1200 * time.Millisecond
+
 // XraySupervisor manages the lifecycle, configuration reload, and binary upgrade of xray-core.
 type XraySupervisor struct {
-	mu         sync.Mutex
-	xrayBin    string
-	configPath string
-	dryRun     bool
-	logs       *sysmon.RingLog
-	cmd        *exec.Cmd
-	running    bool
-	lastError  string
+	mu           sync.Mutex
+	xrayBin      string
+	configPath   string
+	dryRun       bool
+	logs         *sysmon.RingLog
+	cmd          *exec.Cmd
+	waitDone     chan struct{}
+	running      bool
+	lastError    string
+	startupGrace time.Duration
+	validateFn   func(binPath, cfgPath string) error
+	commandFn    func(ctx context.Context, binPath string, args ...string) *exec.Cmd
+}
+
+func copyFileAtomic(src, dst string, perm os.FileMode) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func trimCmdOutput(out []byte) string {
+	trimmed := strings.TrimSpace(string(out))
+	if trimmed == "" {
+		return ""
+	}
+	lines := strings.Split(trimmed, "\n")
+	if len(lines) > 4 {
+		lines = lines[len(lines)-4:]
+	}
+	joined := strings.TrimSpace(strings.Join(lines, " | "))
+	if len(joined) > 300 {
+		joined = "..." + joined[len(joined)-297:]
+	}
+	return joined
+}
+
+func (s *XraySupervisor) gracePeriod() time.Duration {
+	if s.startupGrace > 0 {
+		return s.startupGrace
+	}
+	return defaultStartupGrace
+}
+
+func (s *XraySupervisor) lastGoodPath() string {
+	return s.configPath + ".last-good"
+}
+
+func (s *XraySupervisor) newCommand(ctx context.Context, binPath string, args ...string) *exec.Cmd {
+	if s.commandFn != nil {
+		return s.commandFn(ctx, binPath, args...)
+	}
+	if ctx != nil {
+		return exec.CommandContext(ctx, binPath, args...)
+	}
+	return exec.Command(binPath, args...)
+}
+
+func (s *XraySupervisor) validateConfigLocked(binPath, cfgPath string) error {
+	if s.validateFn != nil {
+		return s.validateFn(binPath, cfgPath)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := s.newCommand(ctx, binPath, "run", "-test", "-c", cfgPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		detail := trimCmdOutput(out)
+		if detail != "" {
+			return fmt.Errorf("%w (%s)", err, detail)
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *XraySupervisor) Installed() (bool, string) {
@@ -39,7 +119,7 @@ func (s *XraySupervisor) Installed() (bool, string) {
 	if err != nil {
 		return false, ""
 	}
-	out, err := exec.Command(path, "version").Output()
+	out, err := s.newCommand(context.Background(), path, "version").Output()
 	if err != nil {
 		return true, "unknown"
 	}
@@ -63,7 +143,28 @@ func (s *XraySupervisor) ApplyConfig(configJSON string) error {
 		s.lastError = err.Error()
 		return err
 	}
+
+	if !s.dryRun {
+		if binPath, err := s.resolveBinaryLocked(); err == nil {
+			if valErr := s.validateConfigLocked(binPath, tmp); valErr != nil {
+				_ = os.Remove(tmp)
+				s.lastError = fmt.Sprintf("xray config validation failed (kept previous config): %v", valErr)
+				log.Printf("[worker] %s", s.lastError)
+				s.logs.AppendLine("[worker] " + s.lastError)
+				return valErr
+			}
+		}
+	}
+
+	hadPrev := false
+	if _, err := os.Stat(s.configPath); err == nil {
+		if copyErr := copyFileAtomic(s.configPath, s.lastGoodPath(), 0o600); copyErr == nil {
+			hadPrev = true
+		}
+	}
+
 	if err := os.Rename(tmp, s.configPath); err != nil {
+		_ = os.Remove(tmp)
 		s.lastError = err.Error()
 		return err
 	}
@@ -71,10 +172,45 @@ func (s *XraySupervisor) ApplyConfig(configJSON string) error {
 	log.Printf("[worker] %s", msg)
 	s.logs.AppendLine("[worker] " + msg)
 
-	return s.startLocked()
+	startErr := s.startLocked(true)
+	if startErr != nil {
+		if hadPrev {
+			s.logs.AppendLine("[worker] xray startup failed; rolling back to last-known-good config")
+			if restoreErr := copyFileAtomic(s.lastGoodPath(), s.configPath, 0o600); restoreErr != nil {
+				s.lastError = fmt.Sprintf("xray config failed startup (%v); rollback restore failed (%v)", startErr, restoreErr)
+				s.logs.AppendLine("[worker] " + s.lastError)
+				return startErr
+			}
+			if rbErr := s.startLocked(true); rbErr == nil {
+				s.lastError = fmt.Sprintf("xray config failed startup and rolled back to last-known-good: %v", startErr)
+			} else {
+				s.lastError = fmt.Sprintf("xray config failed startup (%v); rollback also failed (%v)", startErr, rbErr)
+			}
+			log.Printf("[worker] %s", s.lastError)
+			s.logs.AppendLine("[worker] " + s.lastError)
+		}
+		return startErr
+	}
+
+	_ = copyFileAtomic(s.configPath, s.lastGoodPath(), 0o600)
+	return nil
 }
 
-func (s *XraySupervisor) startLocked() error {
+func (s *XraySupervisor) stopLocked() {
+	if s.cmd != nil && s.cmd.Process != nil {
+		_ = s.cmd.Process.Kill()
+		if s.waitDone != nil {
+			<-s.waitDone
+		} else {
+			_, _ = s.cmd.Process.Wait()
+		}
+		s.cmd = nil
+		s.waitDone = nil
+		s.running = false
+	}
+}
+
+func (s *XraySupervisor) startLocked(waitStartup bool) error {
 	if s.dryRun {
 		s.lastError = ""
 		s.running = false
@@ -90,14 +226,9 @@ func (s *XraySupervisor) startLocked() error {
 		return nil
 	}
 
-	if s.cmd != nil && s.cmd.Process != nil {
-		_ = s.cmd.Process.Kill()
-		_, _ = s.cmd.Process.Wait()
-		s.cmd = nil
-		s.running = false
-	}
+	s.stopLocked()
 
-	cmd := exec.Command(binPath, "run", "-c", s.configPath)
+	cmd := s.newCommand(nil, binPath, "run", "-c", s.configPath)
 	cmd.Stdout = io.MultiWriter(os.Stdout, s.logs)
 	cmd.Stderr = io.MultiWriter(os.Stderr, s.logs)
 	if err := cmd.Start(); err != nil {
@@ -105,15 +236,20 @@ func (s *XraySupervisor) startLocked() error {
 		s.logs.AppendLine("[worker] failed to start xray-core: " + err.Error())
 		return err
 	}
+	exited := make(chan error, 1)
+	waitDone := make(chan struct{})
 	s.cmd = cmd
+	s.waitDone = waitDone
 	s.running = true
 	s.lastError = ""
 	startMsg := fmt.Sprintf("started xray-core (pid=%d)", cmd.Process.Pid)
 	log.Printf("[worker] %s", startMsg)
 	s.logs.AppendLine("[worker] " + startMsg)
 
-	go func(c *exec.Cmd) {
+	go func(c *exec.Cmd, done chan struct{}) {
 		err := c.Wait()
+		exited <- err // notify before acquiring s.mu so waitStartup never deadlocks
+		close(done)
 		s.mu.Lock()
 		if s.cmd == c {
 			s.running = false
@@ -123,7 +259,25 @@ func (s *XraySupervisor) startLocked() error {
 			}
 		}
 		s.mu.Unlock()
-	}(cmd)
+	}(cmd, waitDone)
+
+	if waitStartup {
+		select {
+		case exitErr := <-exited:
+			s.cmd = nil
+			s.waitDone = nil
+			s.running = false
+			if exitErr != nil {
+				s.lastError = fmt.Sprintf("xray exited during startup: %v", exitErr)
+			} else {
+				s.lastError = "xray exited unexpectedly during startup"
+			}
+			s.logs.AppendLine("[worker] " + s.lastError)
+			return fmt.Errorf("%s", s.lastError)
+		case <-time.After(s.gracePeriod()):
+			return nil
+		}
+	}
 
 	return nil
 }
@@ -149,18 +303,13 @@ func (s *XraySupervisor) Restart() error {
 	if _, err := s.resolveBinaryLocked(); err != nil {
 		return err
 	}
-	return s.startLocked()
+	return s.startLocked(true)
 }
 
 func (s *XraySupervisor) Stop() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.cmd != nil && s.cmd.Process != nil {
-		_ = s.cmd.Process.Kill()
-		_, _ = s.cmd.Process.Wait()
-		s.cmd = nil
-		s.running = false
-	}
+	s.stopLocked()
 }
 
 func (s *XraySupervisor) Status() (running bool, lastError string) {
@@ -358,12 +507,7 @@ func (s *XraySupervisor) UpgradeXray(ctx context.Context, proxyPrefix string) (s
 	}
 
 	s.mu.Lock()
-	if s.cmd != nil && s.cmd.Process != nil {
-		_ = s.cmd.Process.Kill()
-		_, _ = s.cmd.Process.Wait()
-		s.cmd = nil
-		s.running = false
-	}
+	s.stopLocked()
 	if err := os.Rename(tmpBin, targetPath); err != nil {
 		_ = os.Remove(tmpBin)
 		s.mu.Unlock()
@@ -371,7 +515,7 @@ func (s *XraySupervisor) UpgradeXray(ctx context.Context, proxyPrefix string) (s
 	}
 	s.xrayBin = targetPath
 	if _, err := os.Stat(s.configPath); err == nil && !s.dryRun {
-		if err := s.startLocked(); err != nil {
+		if err := s.startLocked(true); err != nil {
 			s.mu.Unlock()
 			return "", fmt.Errorf("upgraded binary but failed restart: %w", err)
 		}

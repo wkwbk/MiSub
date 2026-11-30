@@ -18,7 +18,7 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{
-  restart: [];
+  restart: [action: 'restart_xray' | 'restart_singbox'];
   upgrade: [];
   logs: [];
   preview: [];
@@ -93,10 +93,20 @@ const emit = defineEmits<{
           type="button"
           class="inline-flex h-7 px-2.5 items-center gap-1 rounded-md border border-line text-[11px] text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
           :disabled="!worker.online || commandBusy"
-          @click="emit('restart')"
+          @click="emit('restart', 'restart_xray')"
         >
           <RotateCcw class="h-3 w-3" />
-          重启
+          重启 Xray
+        </button>
+        <button
+          v-if="worker.singboxRunning || worker.singboxInstalled"
+          type="button"
+          class="inline-flex h-7 px-2.5 items-center gap-1 rounded-md border border-line text-[11px] text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+          :disabled="!worker.online || commandBusy"
+          @click="emit('restart', 'restart_singbox')"
+        >
+          <RotateCcw class="h-3 w-3" />
+          重启 SB
         </button>
         <button
           type="button"

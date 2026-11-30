@@ -87,6 +87,7 @@ func (s *MasterServer) handleWorkerDelete(w http.ResponseWriter, _ *http.Request
 		}
 		if ib.RelayTargetWorkerID == workerID {
 			ib.RelayTargetWorkerID = ""
+			ib.RelayLandingInboundID = ""
 			s.removeRelayRuleLocked(ib.WorkerID, ib.ID)
 			s.state.Versions[ib.WorkerID]++
 		}
@@ -218,7 +219,9 @@ func (s *MasterServer) handleWorkerCommand(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	action := strings.TrimSpace(req.Action)
-	if action != "restart_xray" && action != "upgrade_xray" {
+	switch action {
+	case "restart_xray", "upgrade_xray", "restart_singbox", "upgrade_singbox":
+	default:
 		writeError(w, http.StatusBadRequest, "unsupported command action")
 		return
 	}
@@ -249,6 +252,8 @@ func (s *MasterServer) handleWorkerLogs(w http.ResponseWriter, r *http.Request, 
 	lastSeen := wk.LastSeen
 	xrayRunning := wk.XrayRunning
 	xrayVersion := wk.XrayVersion
+	singboxRunning := wk.SingboxRunning
+	singboxVersion := wk.SingboxVersion
 	lastError := wk.LastError
 	lastCmd := wk.LastCommandResult
 	s.mu.RUnlock()
@@ -260,6 +265,8 @@ func (s *MasterServer) handleWorkerLogs(w http.ResponseWriter, r *http.Request, 
 		"lastSeen":          lastSeen,
 		"xrayRunning":       xrayRunning,
 		"xrayVersion":       xrayVersion,
+		"singboxRunning":    singboxRunning,
+		"singboxVersion":    singboxVersion,
 		"lastError":         lastError,
 		"lastCommandResult": lastCmd,
 	})

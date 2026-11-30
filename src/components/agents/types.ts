@@ -91,11 +91,12 @@ export interface ClientSpec {
 }
 
 export interface StreamSettings {
-  network: 'tcp' | 'ws' | 'grpc' | 'xhttp' | 'udp';
+  network: 'tcp' | 'ws' | 'grpc' | 'xhttp' | 'httpupgrade' | 'udp';
   security: 'none' | 'tls' | 'reality';
   wsSettings?: { path: string; host: string };
   grpcSettings?: { serviceName: string; multiMode: boolean };
   xhttpSettings?: { path: string; host: string; mode: 'auto' | 'packet-up' | 'stream-up' | 'stream-one' };
+  httpupgradeSettings?: { path: string; host: string };
   tlsSettings?: { serverName: string; alpn: string[]; certFile: string; keyFile: string; allowInsecure?: boolean };
   realitySettings?: {
     dest: string;
@@ -145,6 +146,8 @@ export interface InboundSpec {
   protocol: ProtocolName;
   listen: string;
   port: number;
+  shareHost?: string;
+  sharePort?: number;
   enabled: boolean;
   method?: string;
   password?: string;
@@ -159,6 +162,7 @@ export interface InboundSpec {
   down?: number;
   shareLink?: string;
   relayTargetWorkerId?: string;
+  relayLandingInboundId?: string;
   createdAt: string;
 }
 
@@ -234,6 +238,8 @@ export interface ConfigPreviewData {
 export interface WorkerLogsMeta {
   xrayRunning?: boolean;
   xrayVersion?: string;
+  singboxRunning?: boolean;
+  singboxVersion?: string;
   lastError?: string;
   lastCommandResult?: WorkerCommandResult;
 }

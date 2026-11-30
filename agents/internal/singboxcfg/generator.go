@@ -331,11 +331,18 @@ func buildSingboxTLS(tls *protocol.TLSSettings) map[string]any {
 
 // BuildClientShareLink formats a standard hysteria2:// or tuic:// share URI.
 func BuildClientShareLink(ib protocol.InboundSpec, client protocol.ClientSpec, publicHost string) string {
-	host := strings.TrimSpace(publicHost)
+	host := strings.TrimSpace(ib.ShareHost)
+	if host == "" {
+		host = strings.TrimSpace(publicHost)
+	}
 	if host == "" {
 		host = "127.0.0.1"
 	}
-	hostPort := net.JoinHostPort(host, strconv.Itoa(ib.Port))
+	port := ib.SharePort
+	if port <= 0 {
+		port = ib.Port
+	}
+	hostPort := net.JoinHostPort(host, strconv.Itoa(port))
 	remark := strings.TrimSpace(ib.Remark)
 	if client.Email != "" && client.Email != remark {
 		if remark == "" {

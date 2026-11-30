@@ -164,3 +164,26 @@ func TestEnsureAndResolveSelfSignedCert(t *testing.T) {
 		t.Fatalf("expected resolved cert path for bing.com, got:\n%s", resolved)
 	}
 }
+
+func TestSingboxBuildClientShareLinkUsesShareHostAndPortOverrides(t *testing.T) {
+	ib := protocol.InboundSpec{
+		Tag:       "hy2-10443",
+		Remark:    "NAT-HY2",
+		Protocol:  "hysteria2",
+		Port:      10443,
+		ShareHost: "edge.example.com",
+		SharePort: 443,
+		StreamSettings: protocol.StreamSettings{
+			Network:  "udp",
+			Security: "tls",
+			TLSSettings: &protocol.TLSSettings{
+				ServerName:    "edge.example.com",
+				AllowInsecure: false,
+			},
+		},
+	}
+	link := BuildClientShareLink(ib, protocol.ClientSpec{Email: "alice", Password: "secret"}, "203.0.113.1")
+	if !strings.HasPrefix(link, "hysteria2://secret@edge.example.com:443?") {
+		t.Fatalf("expected shareHost/sharePort override in hysteria2 link, got %s", link)
+	}
+}

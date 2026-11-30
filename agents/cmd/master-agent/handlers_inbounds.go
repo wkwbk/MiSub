@@ -24,7 +24,61 @@ func (s *MasterServer) validateRelayTargetLocked(entryWorkerID, rawTarget string
 	if _, ok := s.state.Workers[targetID]; !ok {
 		return "", http.StatusNotFound, "relay target worker not found"
 	}
+
+	// Detect direct or transitive relay cycles (e.g. A -> B -> A or A -> B -> C -> A).
+	adj := make(map[string]map[string]struct{})
+	for _, ib := range s.state.Inbounds {
+		if ib == nil || strings.TrimSpace(ib.RelayTargetWorkerID) == "" {
+			continue
+		}
+		if adj[ib.WorkerID] == nil {
+			adj[ib.WorkerID] = make(map[string]struct{})
+		}
+		adj[ib.WorkerID][ib.RelayTargetWorkerID] = struct{}{}
+	}
+
+	visited := map[string]bool{targetID: true}
+	queue := []string{targetID}
+	for len(queue) > 0 {
+		curr := queue[0]
+		queue = queue[1:]
+		for next := range adj[curr] {
+			if next == entryWorkerID {
+				return "", http.StatusBadRequest, fmt.Sprintf("检测到跨机中转环路：目标主机 %s 已直接或间接中转至 %s", targetID, entryWorkerID)
+			}
+			if !visited[next] {
+				visited[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+
 	return targetID, 0, ""
+}
+
+func (s *MasterServer) findRelayDependentsLocked(ib *protocol.InboundSpec) []string {
+	if ib == nil {
+		return nil
+	}
+	var deps []string
+	for _, other := range s.state.Inbounds {
+		if other == nil || other.ID == ib.ID {
+			continue
+		}
+		if other.RelayTargetWorkerID != ib.WorkerID {
+			continue
+		}
+		if other.RelayLandingInboundID == ib.ID ||
+			(other.RelayLandingInboundID == "" && strings.HasPrefix(ib.Tag, "relay-in-")) {
+			label := strings.TrimSpace(other.Remark)
+			if label == "" {
+				label = other.ID
+			}
+			deps = append(deps, label)
+		}
+	}
+	sort.Strings(deps)
+	return deps
 }
 
 func (s *MasterServer) handleInbounds(w http.ResponseWriter, r *http.Request) {
@@ -220,6 +274,11 @@ func (s *MasterServer) handleInboundSubroutes(w http.ResponseWriter, r *http.Req
 		if !exists {
 			s.mu.Unlock()
 			writeError(w, http.StatusNotFound, "inbound not found")
+			return
+		}
+		if deps := s.findRelayDependentsLocked(ib); len(deps) > 0 {
+			s.mu.Unlock()
+			writeError(w, http.StatusConflict, fmt.Sprintf("该入站正被跨机中转入口 [%s] 作为落地节点引用，请先解除对应中转后再删除", strings.Join(deps, ", ")))
 			return
 		}
 		deletedClients := append([]protocol.ClientSpec(nil), ib.Clients...)

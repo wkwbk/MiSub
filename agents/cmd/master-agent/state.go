@@ -251,6 +251,9 @@ func normalizeInboundSpec(req protocol.UpsertInboundRequest, existing *protocol.
 	if req.Port < 1 || req.Port > 65535 {
 		return nil, fmt.Errorf("port must be between 1 and 65535")
 	}
+	if req.SharePort < 0 || req.SharePort > 65535 {
+		return nil, fmt.Errorf("sharePort must be between 0 and 65535")
+	}
 
 	var id, createdAt string
 	if existing != nil {
@@ -328,6 +331,13 @@ func normalizeInboundSpec(req protocol.UpsertInboundRequest, existing *protocol.
 		}
 		if stream.XHTTPSettings.Mode == "" {
 			stream.XHTTPSettings.Mode = "auto"
+		}
+	case "httpupgrade":
+		if stream.HTTPUpgradeSettings == nil {
+			stream.HTTPUpgradeSettings = &protocol.HTTPUpgradeSettings{Path: "/"}
+		}
+		if stream.HTTPUpgradeSettings.Path == "" {
+			stream.HTTPUpgradeSettings.Path = "/"
 		}
 	}
 
@@ -482,33 +492,38 @@ func normalizeInboundSpec(req protocol.UpsertInboundRequest, existing *protocol.
 	}
 
 	var prevUp, prevDown int64
+	var prevRelayLandingID string
 	if existing != nil {
 		prevUp = existing.Up
 		prevDown = existing.Down
+		prevRelayLandingID = existing.RelayLandingInboundID
 	}
 
 	return &protocol.InboundSpec{
-		ID:                id,
-		WorkerID:          req.WorkerID,
-		Tag:               fmt.Sprintf("%s-%d", protoName, req.Port),
-		Remark:            remark,
-		Protocol:          protoName,
-		Listen:            listen,
-		Port:              req.Port,
-		Enabled:           enabled,
-		Method:            method,
-		Password:          serverPass,
-		TotalGB:           req.TotalGB,
-		ExpiryTime:        req.ExpiryTime,
-		StreamSettings:    stream,
-		Sniffing:          sniffing,
-		Hysteria2Settings: hy2Settings,
-		TuicSettings:      tuicSettings,
-		Clients:           normalizedClients,
-		Up:                prevUp,
-		Down:              prevDown,
-		CreatedAt:         createdAt,
-		UpdatedAt:         time.Now().UTC().Format(time.RFC3339),
+		ID:                    id,
+		WorkerID:              req.WorkerID,
+		Tag:                   fmt.Sprintf("%s-%d", protoName, req.Port),
+		Remark:                remark,
+		Protocol:              protoName,
+		Listen:                listen,
+		Port:                  req.Port,
+		ShareHost:             strings.TrimSpace(req.ShareHost),
+		SharePort:             req.SharePort,
+		Enabled:               enabled,
+		Method:                method,
+		Password:              serverPass,
+		TotalGB:               req.TotalGB,
+		ExpiryTime:            req.ExpiryTime,
+		StreamSettings:        stream,
+		Sniffing:              sniffing,
+		Hysteria2Settings:     hy2Settings,
+		TuicSettings:          tuicSettings,
+		Clients:               normalizedClients,
+		Up:                    prevUp,
+		Down:                  prevDown,
+		RelayLandingInboundID: prevRelayLandingID,
+		CreatedAt:             createdAt,
+		UpdatedAt:             time.Now().UTC().Format(time.RFC3339),
 	}, nil
 }
 

@@ -272,3 +272,105 @@ func TestImportOutboundAndRoutingMerge(t *testing.T) {
 		t.Fatalf("expected 3 active routing rules (api + r1 + r2), got %d", len(rList))
 	}
 }
+
+func TestBuildClientShareLinkUsesShareHostAndPortOverrides(t *testing.T) {
+	vlessIb := protocol.InboundSpec{
+		Tag:       "vless-ws-10080",
+		Remark:    "CDN-Node",
+		Protocol:  "vless",
+		Listen:    "127.0.0.1",
+		Port:      10080,
+		ShareHost: "cdn.example.com",
+		SharePort: 443,
+		StreamSettings: protocol.StreamSettings{
+			Network:  "ws",
+			Security: "tls",
+		},
+	}
+	link := BuildClientShareLink(vlessIb, protocol.ClientSpec{
+		Email: "user-1",
+		UUID:  "11111111-1111-1111-1111-111111111111",
+	}, "198.51.100.10")
+	if !strings.HasPrefix(link, "vless://11111111-1111-1111-1111-111111111111@cdn.example.com:443?") {
+		t.Fatalf("expected shareHost/sharePort override in vless link, got %s", link)
+	}
+
+	ipv6TrojanIb := protocol.InboundSpec{
+		Tag:       "trojan-443",
+		Remark:    "NAT-V6",
+		Protocol:  "trojan",
+		Port:      10000,
+		SharePort: 25432,
+		StreamSettings: protocol.StreamSettings{
+			Network:  "tcp",
+			Security: "tls",
+		},
+	}
+	v6Link := BuildClientShareLink(ipv6TrojanIb, protocol.ClientSpec{
+		Email:    "v6-user",
+		Password: "pw",
+	}, "2001:db8::1")
+	if !strings.HasPrefix(v6Link, "trojan://pw@[2001:db8::1]:25432?") {
+		t.Fatalf("expected bracketed IPv6 host with sharePort override, got %s", v6Link)
+	}
+}
+
+func TestHTTPUpgradeTransportAndOutboundRoundtrip(t *testing.T) {
+	uuid := "33333333-3333-3333-3333-333333333333"
+	ib := protocol.InboundSpec{
+		ID:       "ib-hu",
+		WorkerID: "wk-1",
+		Tag:      "vless-hu-443",
+		Remark:   "CF-HU",
+		Protocol: "vless",
+		Listen:   "0.0.0.0",
+		Port:     443,
+		Enabled:  true,
+		StreamSettings: protocol.StreamSettings{
+			Network:  "httpupgrade",
+			Security: "tls",
+			HTTPUpgradeSettings: &protocol.HTTPUpgradeSettings{
+				Path: "/hu-edge",
+				Host: "cf.example.com",
+			},
+			TLSSettings: &protocol.TLSSettings{
+				ServerName: "cf.example.com",
+				ALPN:       []string{"http/1.1"},
+			},
+		},
+		Clients: []protocol.ClientSpec{{ID: "c1", Email: "hu-user", UUID: uuid, Enable: true}},
+	}
+
+	link := BuildClientShareLink(ib, ib.Clients[0], "cf.example.com")
+	if !strings.Contains(link, "type=httpupgrade") || !strings.Contains(link, "path=%2Fhu-edge") || !strings.Contains(link, "host=cf.example.com") {
+		t.Fatalf("unexpected httpupgrade share link: %s", link)
+	}
+
+	cfgStr, err := RenderXrayConfig([]protocol.InboundSpec{ib}, nil, nil)
+	if err != nil {
+		t.Fatalf("RenderXrayConfig httpupgrade failed: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(cfgStr), &parsed); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	inbounds := parsed["inbounds"].([]any)
+	vlessIb := inbounds[1].(map[string]any)
+	stream := vlessIb["streamSettings"].(map[string]any)
+	hu := stream["httpupgradeSettings"].(map[string]any)
+	if stream["network"] != "httpupgrade" || hu["path"] != "/hu-edge" || hu["host"] != "cf.example.com" {
+		t.Fatalf("unexpected httpupgrade streamSettings: %#v", stream)
+	}
+
+	ob, err := ImportOutboundFromURI(link, "hu-out", "HU Out")
+	if err != nil {
+		t.Fatalf("ImportOutboundFromURI httpupgrade failed: %v", err)
+	}
+	if ob.StreamSettings == nil || ob.StreamSettings.Network != "httpupgrade" || ob.StreamSettings.HTTPUpgradeSettings == nil || ob.StreamSettings.HTTPUpgradeSettings.Path != "/hu-edge" {
+		t.Fatalf("unexpected imported httpupgrade outbound: %+v", ob)
+	}
+	renderedOb := BuildOutboundStreamSettings(ob.StreamSettings)
+	if renderedOb["network"] != "httpupgrade" {
+		t.Fatalf("expected outbound network=httpupgrade, got %#v", renderedOb)
+	}
+}

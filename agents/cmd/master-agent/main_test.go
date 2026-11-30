@@ -774,3 +774,149 @@ func TestCloudflareConfigIsolationAndCertPush(t *testing.T) {
 		t.Fatalf("expected sync_cert command in heartbeat, got %+v", hbResp.Commands)
 	}
 }
+
+func TestShareHostPortAndRelaySafetyGuards(t *testing.T) {
+	srv, err := NewMasterServer("admin-tok", "worker-tok", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMasterServer: %v", err)
+	}
+
+	for _, w := range []protocol.WorkerRegisterRequest{
+		{ID: "wk-a", Name: "Worker-A", PublicHost: "198.51.100.1"},
+		{ID: "wk-b", Name: "Worker-B", PublicHost: "198.51.100.2"},
+		{ID: "wk-c", Name: "Worker-C", PublicHost: "198.51.100.3"},
+	} {
+		b, _ := json.Marshal(w)
+		rec := httptest.NewRecorder()
+		srv.handleWorkerRegister(rec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/register", bytes.NewReader(b)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("register %s failed: %d", w.ID, rec.Code)
+		}
+	}
+
+	// Reject invalid sharePort
+	badPortRec := httptest.NewRecorder()
+	srv.handleInbounds(badPortRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", strings.NewReader(`{
+		"workerId":"wk-a","remark":"BadPort","protocol":"vless","port":10000,"sharePort":70000
+	}`)))
+	if badPortRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid sharePort, got %d", badPortRec.Code)
+	}
+
+	// Create A -> B relay inbound with ShareHost & SharePort overrides
+	abRec := httptest.NewRecorder()
+	srv.handleInbounds(abRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", strings.NewReader(`{
+		"workerId":"wk-a","remark":"A-Entry","protocol":"vless","listen":"127.0.0.1","port":10080,
+		"shareHost":"cdn.a.example.com","sharePort":443,"relayTargetWorkerId":"wk-b"
+	}`)))
+	if abRec.Code != http.StatusCreated {
+		t.Fatalf("create A->B relay failed (%d): %s", abRec.Code, abRec.Body.String())
+	}
+	var abResp struct {
+		Inbound protocol.InboundSpec `json:"inbound"`
+		Relay   struct {
+			LandingInboundID string `json:"landingInboundId"`
+		} `json:"relay"`
+	}
+	_ = json.Unmarshal(abRec.Body.Bytes(), &abResp)
+	if !strings.Contains(abResp.Inbound.ShareLink, "@cdn.a.example.com:443?") {
+		t.Fatalf("expected shareHost/sharePort override in shareLink, got %s", abResp.Inbound.ShareLink)
+	}
+	if abResp.Inbound.RelayLandingInboundID == "" || abResp.Inbound.RelayLandingInboundID != abResp.Relay.LandingInboundID {
+		t.Fatalf("expected RelayLandingInboundID stored, got %+v", abResp.Inbound)
+	}
+
+	// Deleting landing inbound on wk-b must be blocked with 409 Conflict
+	delLandingRec := httptest.NewRecorder()
+	srv.handleInboundSubroutes(delLandingRec, httptest.NewRequest(http.MethodDelete, "/api/v1/inbounds/"+abResp.Relay.LandingInboundID, nil))
+	if delLandingRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict deleting referenced landing inbound, got %d (%s)", delLandingRec.Code, delLandingRec.Body.String())
+	}
+
+	// Direct 2-hop cycle B -> A must be rejected (400)
+	baRec := httptest.NewRecorder()
+	srv.handleInbounds(baRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", strings.NewReader(`{
+		"workerId":"wk-b","remark":"B-Cycle","protocol":"vless","port":20001,"relayTargetWorkerId":"wk-a"
+	}`)))
+	if baRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for 2-hop relay cycle B->A, got %d (%s)", baRec.Code, baRec.Body.String())
+	}
+
+	// Create B -> C (allowed), then reject 3-hop cycle C -> A (400)
+	bcRec := httptest.NewRecorder()
+	srv.handleInbounds(bcRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", strings.NewReader(`{
+		"workerId":"wk-b","remark":"B-Entry","protocol":"vless","port":20002,"relayTargetWorkerId":"wk-c"
+	}`)))
+	if bcRec.Code != http.StatusCreated {
+		t.Fatalf("expected B->C relay to succeed (%d): %s", bcRec.Code, bcRec.Body.String())
+	}
+	caRec := httptest.NewRecorder()
+	srv.handleInbounds(caRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", strings.NewReader(`{
+		"workerId":"wk-c","remark":"C-Cycle","protocol":"vless","port":20003,"relayTargetWorkerId":"wk-a"
+	}`)))
+	if caRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for 3-hop relay cycle C->A, got %d (%s)", caRec.Code, caRec.Body.String())
+	}
+
+	// Clear relayTargetWorkerId on A-Entry, then deleting landing inbound on wk-b succeeds
+	clearRec := httptest.NewRecorder()
+	srv.handleInboundSubroutes(clearRec, httptest.NewRequest(http.MethodPut, "/api/v1/inbounds/"+abResp.Inbound.ID, strings.NewReader(`{
+		"workerId":"wk-a","remark":"A-Entry","protocol":"vless","listen":"127.0.0.1","port":10080,
+		"shareHost":"cdn.a.example.com","sharePort":443,"relayTargetWorkerId":""
+	}`)))
+	if clearRec.Code != http.StatusOK {
+		t.Fatalf("clear relay failed (%d): %s", clearRec.Code, clearRec.Body.String())
+	}
+	delAfterRec := httptest.NewRecorder()
+	srv.handleInboundSubroutes(delAfterRec, httptest.NewRequest(http.MethodDelete, "/api/v1/inbounds/"+abResp.Relay.LandingInboundID, nil))
+	if delAfterRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 deleting unreferenced landing inbound, got %d (%s)", delAfterRec.Code, delAfterRec.Body.String())
+	}
+}
+
+func TestSingboxRemoteCommandsAndLogsMetadata(t *testing.T) {
+	srv, err := NewMasterServer("admin-tok", "worker-tok", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMasterServer: %v", err)
+	}
+	regBody, _ := json.Marshal(protocol.WorkerRegisterRequest{
+		ID:               "sb-01",
+		Name:             "SB-Node",
+		PublicHost:       "203.0.113.10",
+		SingboxInstalled: true,
+		SingboxVersion:   "v1.11.4",
+	})
+	regRec := httptest.NewRecorder()
+	srv.handleWorkerRegister(regRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/register", bytes.NewReader(regBody)))
+	if regRec.Code != http.StatusOK {
+		t.Fatalf("register failed: %d", regRec.Code)
+	}
+
+	for _, action := range []string{"restart_singbox", "upgrade_singbox"} {
+		rec := httptest.NewRecorder()
+		srv.handleWorkerSubroutes(rec, httptest.NewRequest(http.MethodPost, "/api/v1/workers/sb-01/command", strings.NewReader(`{"action":"`+action+`"}`)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("command %s expected 200, got %d: %s", action, rec.Code, rec.Body.String())
+		}
+	}
+
+	hbBody, _ := json.Marshal(protocol.WorkerHeartbeatRequest{
+		ID:               "sb-01",
+		SingboxInstalled: true,
+		SingboxRunning:   true,
+		SingboxVersion:   "v1.11.4",
+	})
+	hbRec := httptest.NewRecorder()
+	srv.handleWorkerHeartbeat(hbRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/heartbeat", bytes.NewReader(hbBody)))
+	var hbResp protocol.WorkerHeartbeatResponse
+	_ = json.Unmarshal(hbRec.Body.Bytes(), &hbResp)
+	if len(hbResp.Commands) != 2 || hbResp.Commands[0].Action != "restart_singbox" || hbResp.Commands[1].Action != "upgrade_singbox" {
+		t.Fatalf("expected sing-box commands queued, got %+v", hbResp.Commands)
+	}
+
+	logsRec := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(logsRec, httptest.NewRequest(http.MethodGet, "/api/v1/workers/sb-01/logs", nil))
+	if logsRec.Code != http.StatusOK || !strings.Contains(logsRec.Body.String(), `"singboxRunning":true`) || !strings.Contains(logsRec.Body.String(), `"singboxVersion":"v1.11.4"`) {
+		t.Fatalf("expected sing-box metadata in logs endpoint, got (%d): %s", logsRec.Code, logsRec.Body.String())
+	}
+}

@@ -34,6 +34,7 @@ import type {
 const props = defineProps<{
   show: boolean;
   editingInbound: InboundSpec | null;
+  cloningInbound?: InboundSpec | null;
   workers: WorkerInfo[];
   defaultWorkerId: string;
   inboundsCount: number;
@@ -62,13 +63,15 @@ const form = reactive({
   protocol: 'vless' as ProtocolName,
   port: 24443,
   listen: '0.0.0.0',
+  shareHost: '',
+  sharePort: 0,
   enabled: true,
   totalGBInput: 0,
   expiryLocal: '',
   method: '2022-blake3-aes-128-gcm',
   password: '',
   sniffingEnabled: true,
-  network: 'tcp' as 'tcp' | 'ws' | 'grpc' | 'xhttp' | 'udp',
+  network: 'tcp' as 'tcp' | 'ws' | 'grpc' | 'xhttp' | 'httpupgrade' | 'udp',
   security: 'reality' as 'none' | 'tls' | 'reality',
   wsPath: '/',
   wsHost: '',
@@ -77,6 +80,8 @@ const form = reactive({
   xhttpPath: '/',
   xhttpHost: '',
   xhttpMode: 'auto' as 'auto' | 'packet-up' | 'stream-up' | 'stream-one',
+  httpupgradePath: '/',
+  httpupgradeHost: '',
   tlsServerName: '',
   tlsAlpn: 'h2,http/1.1',
   tlsCertFile: '',
@@ -193,66 +198,21 @@ function createEmptyClient(index = 1): EditableClient {
   };
 }
 
-function initForm() {
-  activeModalTab.value = 'basic';
-  const ib = props.editingInbound;
-  if (!ib) {
-    form.workerId = props.defaultWorkerId || props.workers[0]?.id || '';
-    form.remark = '';
-    form.protocol = 'vless';
-    form.port = 24443 + props.inboundsCount;
-    form.listen = '0.0.0.0';
-    form.enabled = true;
-    form.totalGBInput = 0;
-    form.expiryLocal = '';
-    form.method = '2022-blake3-aes-128-gcm';
-    form.password = '';
-    form.sniffingEnabled = true;
-    form.network = 'tcp';
-    form.security = 'reality';
-    form.wsPath = '/';
-    form.wsHost = '';
-    form.grpcServiceName = 'grpc';
-    form.grpcMultiMode = false;
-    form.xhttpPath = '/';
-    form.xhttpHost = '';
-    form.xhttpMode = 'auto';
-    form.tlsServerName = '';
-    form.tlsAlpn = 'h2,http/1.1';
-    form.tlsCertFile = '';
-    form.tlsKeyFile = '';
-    form.tlsAllowInsecure = true;
-    selectedTlsCertDomain.value = '';
-    issueCertDomain.value = '';
-    form.realityDest = 'www.microsoft.com:443';
-    form.realityServerNames = 'www.microsoft.com';
-    form.realityPrivateKey = '';
-    form.realityPublicKey = '';
-    form.realityShortIds = '';
-    form.realityFingerprint = 'chrome';
-    form.realitySpiderX = '/';
-    form.hy2UpMbps = 0;
-    form.hy2DownMbps = 0;
-    form.hy2ObfsType = '';
-    form.hy2ObfsPassword = '';
-    form.hy2IgnoreClientBandwidth = false;
-    form.tuicCongestionControl = 'bbr';
-    form.tuicZeroRttHandshake = false;
-    form.relayTargetWorkerId = '';
-    form.clients = [createEmptyClient(1)];
-    return;
-  }
-
-  form.workerId = ib.workerId;
-  form.remark = ib.remark;
+function populateFormFromInbound(ib: InboundSpec, isClone: boolean) {
+  form.workerId = isClone ? (props.defaultWorkerId || ib.workerId || props.workers[0]?.id || '') : ib.workerId;
+  form.remark = isClone ? (ib.remark ? `${ib.remark}-copy` : '') : ib.remark;
   form.protocol = ib.protocol;
-  form.port = ib.port;
+  form.port = isClone
+    ? (ib.port < 65535 ? ib.port + 1 : 24443 + props.inboundsCount)
+    : ib.port;
   form.listen = ib.listen || '0.0.0.0';
+  form.shareHost = ib.shareHost || '';
+  form.sharePort = ib.sharePort || 0;
   form.enabled = ib.enabled !== false;
   form.totalGBInput = ib.totalGB ? Number((ib.totalGB / BYTES_PER_GB).toFixed(2)) : 0;
   form.expiryLocal = toDatetimeLocal(ib.expiryTime || 0);
   form.method = ib.method || '2022-blake3-aes-128-gcm';
-  form.password = ib.password || '';
+  form.password = isClone ? '' : (ib.password || '');
   form.sniffingEnabled = ib.sniffing?.enabled !== false;
 
   const ss = ib.streamSettings || { network: 'tcp', security: 'none' };
@@ -266,6 +226,8 @@ function initForm() {
   form.xhttpPath = ss.xhttpSettings?.path || '/';
   form.xhttpHost = ss.xhttpSettings?.host || '';
   form.xhttpMode = ss.xhttpSettings?.mode || 'auto';
+  form.httpupgradePath = ss.httpupgradeSettings?.path || '/';
+  form.httpupgradeHost = ss.httpupgradeSettings?.host || '';
 
   form.tlsServerName = ss.tlsSettings?.serverName || '';
   form.tlsAlpn = (
@@ -275,15 +237,15 @@ function initForm() {
   form.tlsKeyFile = ss.tlsSettings?.keyFile || '';
   form.tlsAllowInsecure = Boolean(ss.tlsSettings?.allowInsecure);
   selectedTlsCertDomain.value =
-    (props.workers.find((w) => w.id === ib.workerId)?.certs || []).find((c) => c.certFile === form.tlsCertFile)
+    (props.workers.find((w) => w.id === form.workerId)?.certs || []).find((c) => c.certFile === form.tlsCertFile)
       ?.domain || '';
   issueCertDomain.value = form.tlsServerName;
 
   form.realityDest = ss.realitySettings?.dest || 'www.microsoft.com:443';
   form.realityServerNames = (ss.realitySettings?.serverNames || ['www.microsoft.com']).join(',');
-  form.realityPrivateKey = ss.realitySettings?.privateKey || '';
-  form.realityPublicKey = ss.realitySettings?.publicKey || '';
-  form.realityShortIds = (ss.realitySettings?.shortIds || []).join(',');
+  form.realityPrivateKey = isClone ? '' : (ss.realitySettings?.privateKey || '');
+  form.realityPublicKey = isClone ? '' : (ss.realitySettings?.publicKey || '');
+  form.realityShortIds = isClone ? '' : (ss.realitySettings?.shortIds || []).join(',');
   form.realityFingerprint = ss.realitySettings?.fingerprint || 'chrome';
   form.realitySpiderX = ss.realitySettings?.spiderX || '/';
 
@@ -295,23 +257,84 @@ function initForm() {
 
   form.tuicCongestionControl = ib.tuicSettings?.congestionControl || 'bbr';
   form.tuicZeroRttHandshake = Boolean(ib.tuicSettings?.zeroRttHandshake);
-  form.relayTargetWorkerId = ib.relayTargetWorkerId || '';
+  form.relayTargetWorkerId = isClone ? '' : (ib.relayTargetWorkerId || '');
 
   form.clients = (ib.clients || []).map((c) => ({
-    id: c.id,
+    id: isClone ? undefined : c.id,
     email: c.email || '',
-    uuid: c.uuid || '',
-    password: c.password || '',
+    uuid: isClone ? '' : (c.uuid || ''),
+    password: isClone ? '' : (c.password || ''),
     flow: c.flow || '',
     enable: c.enable !== false,
     expiryLocal: toDatetimeLocal(c.expiryTime),
     totalGBInput: c.totalGB ? Number((c.totalGB / BYTES_PER_GB).toFixed(2)) : 0,
     subSync: c.subSync !== false,
-    shareLink: c.shareLink,
+    shareLink: isClone ? undefined : c.shareLink,
   }));
   if (form.clients.length === 0) {
     form.clients = [createEmptyClient(1)];
   }
+}
+
+function initForm() {
+  activeModalTab.value = 'basic';
+  const ib = props.editingInbound;
+  if (ib) {
+    populateFormFromInbound(ib, false);
+    return;
+  }
+  if (props.cloningInbound) {
+    populateFormFromInbound(props.cloningInbound, true);
+    return;
+  }
+
+  form.workerId = props.defaultWorkerId || props.workers[0]?.id || '';
+  form.remark = '';
+  form.protocol = 'vless';
+  form.port = 24443 + props.inboundsCount;
+  form.listen = '0.0.0.0';
+  form.shareHost = '';
+  form.sharePort = 0;
+  form.enabled = true;
+  form.totalGBInput = 0;
+  form.expiryLocal = '';
+  form.method = '2022-blake3-aes-128-gcm';
+  form.password = '';
+  form.sniffingEnabled = true;
+  form.network = 'tcp';
+  form.security = 'reality';
+  form.wsPath = '/';
+  form.wsHost = '';
+  form.grpcServiceName = 'grpc';
+  form.grpcMultiMode = false;
+  form.xhttpPath = '/';
+  form.xhttpHost = '';
+  form.xhttpMode = 'auto';
+  form.httpupgradePath = '/';
+  form.httpupgradeHost = '';
+  form.tlsServerName = '';
+  form.tlsAlpn = 'h2,http/1.1';
+  form.tlsCertFile = '';
+  form.tlsKeyFile = '';
+  form.tlsAllowInsecure = true;
+  selectedTlsCertDomain.value = '';
+  issueCertDomain.value = '';
+  form.realityDest = 'www.microsoft.com:443';
+  form.realityServerNames = 'www.microsoft.com';
+  form.realityPrivateKey = '';
+  form.realityPublicKey = '';
+  form.realityShortIds = '';
+  form.realityFingerprint = 'chrome';
+  form.realitySpiderX = '/';
+  form.hy2UpMbps = 0;
+  form.hy2DownMbps = 0;
+  form.hy2ObfsType = '';
+  form.hy2ObfsPassword = '';
+  form.hy2IgnoreClientBandwidth = false;
+  form.tuicCongestionControl = 'bbr';
+  form.tuicZeroRttHandshake = false;
+  form.relayTargetWorkerId = '';
+  form.clients = [createEmptyClient(1)];
 }
 
 watch(
@@ -442,7 +465,7 @@ async function generateClientCredential(idx: number, field?: 'uuid' | 'password'
 }
 
 async function applyInboundPreset(
-  preset: 'reality-vision' | 'xhttp-reality' | 'ws-tls-cf' | 'hysteria2' | 'tuic',
+  preset: 'reality-vision' | 'xhttp-reality' | 'ws-tls-cf' | 'httpupgrade-tls-cf' | 'hysteria2' | 'tuic',
 ) {
   const isEdit = Boolean(props.editingInbound);
   if (preset === 'reality-vision') {
@@ -485,6 +508,16 @@ async function applyInboundPreset(
     form.tlsAllowInsecure = false;
     for (const c of form.clients) c.flow = '';
     emit('flash', '已套用预设：VLESS + WS + TLS (过 CF CDN)，请在「安全 / TLS」页签填写域名或申请证书');
+  } else if (preset === 'httpupgrade-tls-cf') {
+    form.protocol = 'vless';
+    form.network = 'httpupgrade';
+    form.security = 'tls';
+    if (!isEdit) form.port = 443;
+    form.httpupgradePath = '/hu';
+    form.tlsAlpn = 'http/1.1';
+    form.tlsAllowInsecure = false;
+    for (const c of form.clients) c.flow = '';
+    emit('flash', '已套用预设：VLESS + HTTPUpgrade + TLS (轻量 CDN)，请在「安全 / TLS」页签填写域名或申请证书');
   } else if (preset === 'hysteria2') {
     form.protocol = 'hysteria2';
     form.network = 'udp';
@@ -538,6 +571,11 @@ async function submitInbound() {
           host: form.xhttpHost.trim(),
           mode: form.xhttpMode,
         };
+      } else if (form.network === 'httpupgrade') {
+        streamSettings.httpupgradeSettings = {
+          path: form.httpupgradePath.trim() || '/',
+          host: form.httpupgradeHost.trim(),
+        };
       }
     }
     if (currentCap.value.canSecurity) {
@@ -580,6 +618,8 @@ async function submitInbound() {
       protocol: form.protocol,
       port: Number(form.port),
       listen: form.listen.trim() || '0.0.0.0',
+      shareHost: form.shareHost.trim(),
+      sharePort: Number(form.sharePort) > 0 ? Number(form.sharePort) : 0,
       enabled: form.enabled,
       totalGB: form.totalGBInput > 0 ? Math.round(form.totalGBInput * BYTES_PER_GB) : 0,
       expiryTime: fromDatetimeLocal(form.expiryLocal),
@@ -652,7 +692,13 @@ async function submitInbound() {
       <div class="space-y-2.5">
         <div>
           <h3 class="text-base font-semibold text-fg">
-            {{ editingInbound ? '编辑入站配置' : '新建入站配置' }}
+            {{
+              editingInbound
+                ? '编辑入站配置'
+                : cloningInbound
+                  ? `克隆入站配置（基于 ${cloningInbound.remark}）`
+                  : '新建入站配置'
+            }}
           </h3>
           <p class="text-[11px] text-fg-muted mt-0.5">
             按协议能力动态组织配置页签 · 保存后自动生成 Xray / sing-box 配置并幂等同步节点至 MiSub
@@ -682,6 +728,13 @@ async function submitInbound() {
             @click="applyInboundPreset('ws-tls-cf')"
           >
             VLESS + WS + TLS (CDN)
+          </button>
+          <button
+            type="button"
+            class="px-2 py-1 rounded-md border border-line bg-inset text-[11px] text-fg hover:border-line-strong hover:bg-hover transition-colors"
+            @click="applyInboundPreset('httpupgrade-tls-cf')"
+          >
+            VLESS + HTTPUpgrade + TLS
           </button>
           <button
             type="button"
@@ -760,6 +813,26 @@ async function submitInbound() {
                 />
               </label>
             </div>
+            <label class="space-y-1">
+              <span class="block text-fg-muted">分享地址覆盖（可选 · NAT / CDN 域名）</span>
+              <input
+                v-model="form.shareHost"
+                type="text"
+                placeholder="留空默认使用主机公网地址"
+                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+              />
+            </label>
+            <label class="space-y-1">
+              <span class="block text-fg-muted">分享端口覆盖（0 = 同监听端口）</span>
+              <input
+                v-model.number="form.sharePort"
+                type="number"
+                min="0"
+                max="65535"
+                placeholder="0"
+                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none"
+              />
+            </label>
             <label class="space-y-1">
               <span class="block text-fg-muted">入站总流量限额 (GB, 0=不限)</span>
               <input
@@ -991,6 +1064,17 @@ async function submitInbound() {
               <span class="block text-fg-muted">XHTTP Mode</span>
               <Select v-model="form.xhttpMode" :options="[...XHTTP_MODE_OPTIONS]" size="sm" />
             </div>
+          </div>
+
+          <div v-else-if="form.network === 'httpupgrade'" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label class="space-y-1">
+              <span class="block text-fg-muted">HTTPUpgrade Path</span>
+              <input v-model="form.httpupgradePath" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+            </label>
+            <label class="space-y-1">
+              <span class="block text-fg-muted">HTTPUpgrade Host</span>
+              <input v-model="form.httpupgradeHost" type="text" placeholder="可选（CDN 回源域名）" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-fg focus:border-line-strong focus:outline-none" />
+            </label>
           </div>
 
           <p v-else class="text-fg-muted">

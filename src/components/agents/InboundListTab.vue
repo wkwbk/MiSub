@@ -17,6 +17,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'toggle-expand': [id: string];
   edit: [ib: InboundSpec];
+  clone: [ib: InboundSpec];
   'client-qr': [ib: InboundSpec, client: ClientSpec];
   refresh: [];
   flash: [message: string, isError?: boolean];
@@ -188,6 +189,12 @@ async function copyShareLink(link?: string) {
               中转 → {{ workerNameById(ib.relayTargetWorkerId) }}
             </span>
             <span class="text-fg-muted">:{{ ib.port }}</span>
+            <span
+              v-if="ib.shareHost || (ib.sharePort && ib.sharePort > 0)"
+              class="px-2 py-0.5 rounded-md border border-line bg-hover text-fg-muted font-mono text-[11px]"
+            >
+              分享 → {{ ib.shareHost || '主机地址' }}:{{ ib.sharePort || ib.port }}
+            </span>
             <span class="text-fg-muted">
               · 用户 {{ (ib.clients || []).filter((c) => c.enable && !isClientExpired(c)).length }}/{{ (ib.clients || []).length }}
             </span>
@@ -202,6 +209,13 @@ async function copyShareLink(link?: string) {
               @click="resetInboundTraffic(ib)"
             >
               重置流量
+            </button>
+            <button
+              type="button"
+              class="px-2.5 py-1 rounded-md border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+              @click="emit('clone', ib)"
+            >
+              克隆
             </button>
             <button
               type="button"

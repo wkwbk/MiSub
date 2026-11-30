@@ -124,6 +124,12 @@ type XHTTPSettings struct {
 	Mode string `json:"mode,omitempty"` // auto | packet-up | stream-up | stream-one
 }
 
+// HTTPUpgradeSettings configures HTTPUpgrade transport.
+type HTTPUpgradeSettings struct {
+	Path string `json:"path,omitempty"`
+	Host string `json:"host,omitempty"`
+}
+
 // TLSSettings configures TLS security layer.
 type TLSSettings struct {
 	ServerName    string   `json:"serverName,omitempty"`
@@ -161,13 +167,14 @@ type RealitySettings struct {
 
 // StreamSettings configures transport network and security layer.
 type StreamSettings struct {
-	Network         string           `json:"network"`  // tcp | ws | grpc | xhttp
-	Security        string           `json:"security"` // none | tls | reality
-	WSSettings      *WSSettings      `json:"wsSettings,omitempty"`
-	GRPCSettings    *GRPCSettings    `json:"grpcSettings,omitempty"`
-	XHTTPSettings   *XHTTPSettings   `json:"xhttpSettings,omitempty"`
-	TLSSettings     *TLSSettings     `json:"tlsSettings,omitempty"`
-	RealitySettings *RealitySettings `json:"realitySettings,omitempty"`
+	Network             string               `json:"network"`  // tcp | ws | grpc | xhttp | httpupgrade
+	Security            string               `json:"security"` // none | tls | reality
+	WSSettings          *WSSettings          `json:"wsSettings,omitempty"`
+	GRPCSettings        *GRPCSettings        `json:"grpcSettings,omitempty"`
+	XHTTPSettings       *XHTTPSettings       `json:"xhttpSettings,omitempty"`
+	HTTPUpgradeSettings *HTTPUpgradeSettings `json:"httpupgradeSettings,omitempty"`
+	TLSSettings         *TLSSettings         `json:"tlsSettings,omitempty"`
+	RealitySettings     *RealitySettings     `json:"realitySettings,omitempty"`
 }
 
 // SniffingSettings configures Xray sniffing.
@@ -183,24 +190,27 @@ type InboundSpec struct {
 	Tag               string             `json:"tag"`
 	Remark            string             `json:"remark"`
 	Protocol          string             `json:"protocol"` // vless | vmess | trojan | shadowsocks | hysteria2 | tuic
-	Listen            string             `json:"listen"`
-	Port              int                `json:"port"`
-	Enabled           bool               `json:"enabled"`
-	Method            string             `json:"method,omitempty"`   // Shadowsocks cipher method
-	Password          string             `json:"password,omitempty"` // Shadowsocks server password (required for SS2022 multi-user)
-	TotalGB           int64              `json:"totalGB,omitempty"`  // Inbound-level quota in bytes (0 = unlimited)
-	ExpiryTime        int64              `json:"expiryTime,omitempty"` // Inbound-level expiry Unix ms (0 = never)
-	StreamSettings    StreamSettings     `json:"streamSettings"`
-	Sniffing          SniffingSettings   `json:"sniffing"`
-	Hysteria2Settings *Hysteria2Settings `json:"hysteria2Settings,omitempty"`
-	TuicSettings      *TuicSettings      `json:"tuicSettings,omitempty"`
-	Clients           []ClientSpec       `json:"clients"`
-	Up                int64              `json:"up"`   // Accumulated inbound uplink bytes
-	Down              int64              `json:"down"` // Accumulated inbound downlink bytes
-	ShareLink           string `json:"shareLink,omitempty"`           // Primary (first enabled) client's shareLink for quick display
-	RelayTargetWorkerID string `json:"relayTargetWorkerId,omitempty"` // Optional multi-machine relay landing worker
-	CreatedAt           string `json:"createdAt"`
-	UpdatedAt           string `json:"updatedAt,omitempty"`
+	Listen                string             `json:"listen"`
+	Port                  int                `json:"port"`
+	ShareHost             string             `json:"shareHost,omitempty"`
+	SharePort             int                `json:"sharePort,omitempty"`
+	Enabled               bool               `json:"enabled"`
+	Method                string             `json:"method,omitempty"`   // Shadowsocks cipher method
+	Password              string             `json:"password,omitempty"` // Shadowsocks server password (required for SS2022 multi-user)
+	TotalGB               int64              `json:"totalGB,omitempty"`  // Inbound-level quota in bytes (0 = unlimited)
+	ExpiryTime            int64              `json:"expiryTime,omitempty"` // Inbound-level expiry Unix ms (0 = never)
+	StreamSettings        StreamSettings     `json:"streamSettings"`
+	Sniffing              SniffingSettings   `json:"sniffing"`
+	Hysteria2Settings     *Hysteria2Settings `json:"hysteria2Settings,omitempty"`
+	TuicSettings          *TuicSettings      `json:"tuicSettings,omitempty"`
+	Clients               []ClientSpec       `json:"clients"`
+	Up                    int64              `json:"up"`   // Accumulated inbound uplink bytes
+	Down                  int64              `json:"down"` // Accumulated inbound downlink bytes
+	ShareLink             string             `json:"shareLink,omitempty"`             // Primary (first enabled) client's shareLink for quick display
+	RelayTargetWorkerID   string             `json:"relayTargetWorkerId,omitempty"`   // Optional multi-machine relay landing worker
+	RelayLandingInboundID string             `json:"relayLandingInboundId,omitempty"` // Referenced landing inbound ID on target worker
+	CreatedAt             string             `json:"createdAt"`
+	UpdatedAt             string             `json:"updatedAt,omitempty"`
 }
 
 // OutboundSpec represents a full 3x-ui-aligned Xray outbound (direct/blackhole/chain proxy/wireguard).
@@ -236,6 +246,8 @@ type UpsertInboundRequest struct {
 	Protocol            string             `json:"protocol"` // vless | vmess | trojan | shadowsocks | hysteria2 | tuic
 	Port                int                `json:"port"`
 	Listen              string             `json:"listen,omitempty"`
+	ShareHost           string             `json:"shareHost,omitempty"`
+	SharePort           int                `json:"sharePort,omitempty"`
 	Enabled             *bool              `json:"enabled,omitempty"`
 	Method              string             `json:"method,omitempty"`
 	Password            string             `json:"password,omitempty"`

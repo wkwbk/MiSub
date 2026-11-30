@@ -131,6 +131,30 @@ export const NETWORK_OPTIONS = [
   { value: 'ws', label: 'WebSocket (WS)' },
   { value: 'grpc', label: 'gRPC' },
   { value: 'xhttp', label: 'XHTTP' },
+  { value: 'httpupgrade', label: 'HTTPUpgrade (轻量 CDN)' },
+];
+
+export const ROUTING_QUICK_DOMAINS = [
+  'geosite:openai',
+  'geosite:anthropic',
+  'geosite:google',
+  'geosite:youtube',
+  'geosite:netflix',
+  'geosite:disney',
+  'geosite:tiktok',
+  'geosite:telegram',
+  'geosite:cn',
+  'geosite:geolocation-!cn',
+  'geosite:category-ads-all',
+];
+
+export const ROUTING_QUICK_IPS = [
+  'geoip:cn',
+  'geoip:private',
+  'geoip:telegram',
+  'geoip:netflix',
+  'geoip:us',
+  'geoip:jp',
 ];
 
 export const SECURITY_OPTIONS = [

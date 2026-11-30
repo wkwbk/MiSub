@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -91,10 +93,19 @@ func ActiveClients(ib protocol.InboundSpec, nowMs int64) []protocol.ClientSpec {
 
 // BuildClientShareLink generates a client URI for a specific client inside an inbound.
 func BuildClientShareLink(ib protocol.InboundSpec, client protocol.ClientSpec, publicHost string) string {
-	host := strings.TrimSpace(publicHost)
+	host := strings.TrimSpace(ib.ShareHost)
+	if host == "" {
+		host = strings.TrimSpace(publicHost)
+	}
 	if host == "" {
 		host = "127.0.0.1"
 	}
+	port := ib.SharePort
+	if port <= 0 {
+		port = ib.Port
+	}
+	hostPort := net.JoinHostPort(host, strconv.Itoa(port))
+
 	remark := strings.TrimSpace(client.Email)
 	if remark == "" {
 		remark = strings.TrimSpace(ib.Remark)
@@ -123,23 +134,23 @@ func BuildClientShareLink(ib protocol.InboundSpec, client protocol.ClientSpec, p
 		if client.Flow != "" && netType == "tcp" && (sec == "reality" || sec == "tls") {
 			q.Set("flow", client.Flow)
 		}
-		return fmt.Sprintf("vless://%s@%s:%d?%s#%s",
-			client.UUID, host, ib.Port, q.Encode(), url.PathEscape(remark))
+		return fmt.Sprintf("vless://%s@%s?%s#%s",
+			client.UUID, hostPort, q.Encode(), url.PathEscape(remark))
 
 	case "trojan":
 		q := url.Values{}
 		q.Set("type", netType)
 		appendTransportQuery(q, netType, ib.StreamSettings)
 		appendSecurityQuery(q, sec, ib.StreamSettings)
-		return fmt.Sprintf("trojan://%s@%s:%d?%s#%s",
-			url.PathEscape(client.Password), host, ib.Port, q.Encode(), url.PathEscape(remark))
+		return fmt.Sprintf("trojan://%s@%s?%s#%s",
+			url.PathEscape(client.Password), hostPort, q.Encode(), url.PathEscape(remark))
 
 	case "vmess":
 		payload := map[string]any{
 			"v":    "2",
 			"ps":   remark,
 			"add":  host,
-			"port": fmt.Sprintf("%d", ib.Port),
+			"port": strconv.Itoa(port),
 			"id":   client.UUID,
 			"aid":  "0",
 			"scy":  "auto",
@@ -171,6 +182,11 @@ func BuildClientShareLink(ib protocol.InboundSpec, client protocol.ClientSpec, p
 				if ib.StreamSettings.XHTTPSettings.Mode != "" {
 					payload["type"] = ib.StreamSettings.XHTTPSettings.Mode
 				}
+			}
+		case "httpupgrade":
+			if ib.StreamSettings.HTTPUpgradeSettings != nil {
+				payload["path"] = ib.StreamSettings.HTTPUpgradeSettings.Path
+				payload["host"] = ib.StreamSettings.HTTPUpgradeSettings.Host
 			}
 		}
 		if sec == "tls" {
@@ -204,7 +220,7 @@ func BuildClientShareLink(ib protocol.InboundSpec, client protocol.ClientSpec, p
 			credPass = strings.TrimSpace(ib.Password)
 		}
 		userInfo := base64.RawURLEncoding.EncodeToString([]byte(method + ":" + credPass))
-		return fmt.Sprintf("ss://%s@%s:%d#%s", userInfo, host, ib.Port, url.PathEscape(remark))
+		return fmt.Sprintf("ss://%s@%s#%s", userInfo, hostPort, url.PathEscape(remark))
 
 	default:
 		return ""
@@ -243,6 +259,15 @@ func appendTransportQuery(q url.Values, netType string, stream protocol.StreamSe
 			}
 			if stream.XHTTPSettings.Mode != "" {
 				q.Set("mode", stream.XHTTPSettings.Mode)
+			}
+		}
+	case "httpupgrade":
+		if stream.HTTPUpgradeSettings != nil {
+			if stream.HTTPUpgradeSettings.Path != "" {
+				q.Set("path", stream.HTTPUpgradeSettings.Path)
+			}
+			if stream.HTTPUpgradeSettings.Host != "" {
+				q.Set("host", stream.HTTPUpgradeSettings.Host)
 			}
 		}
 	}
@@ -635,6 +660,20 @@ func buildStreamSettings(stream protocol.StreamSettings) map[string]any {
 			}
 		}
 		out["xhttpSettings"] = xhttp
+
+	case "httpupgrade":
+		hu := map[string]any{
+			"path": "/",
+		}
+		if stream.HTTPUpgradeSettings != nil {
+			if stream.HTTPUpgradeSettings.Path != "" {
+				hu["path"] = stream.HTTPUpgradeSettings.Path
+			}
+			if stream.HTTPUpgradeSettings.Host != "" {
+				hu["host"] = stream.HTTPUpgradeSettings.Host
+			}
+		}
+		out["httpupgradeSettings"] = hu
 	}
 
 	switch sec {

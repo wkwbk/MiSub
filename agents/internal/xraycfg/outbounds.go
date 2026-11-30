@@ -89,6 +89,11 @@ func ImportOutboundFromURI(rawURI, customTag, customRemark string) (*protocol.Ou
 			Host: q.Get("host"),
 			Mode: defaultIfEmpty(q.Get("mode"), "auto"),
 		}
+	case "httpupgrade":
+		stream.HTTPUpgradeSettings = &protocol.HTTPUpgradeSettings{
+			Path: defaultIfEmpty(q.Get("path"), "/"),
+			Host: q.Get("host"),
+		}
 	}
 
 	switch sec {
@@ -258,6 +263,11 @@ func importVMessOutbound(rawURI, customTag, customRemark string) (*protocol.Outb
 			Path: defaultIfEmpty(obj.Path, "/"),
 			Host: obj.Host,
 		}
+	} else if netType == "httpupgrade" {
+		stream.HTTPUpgradeSettings = &protocol.HTTPUpgradeSettings{
+			Path: defaultIfEmpty(obj.Path, "/"),
+			Host: obj.Host,
+		}
 	}
 	if sec == "tls" {
 		stream.TLSSettings = &protocol.TLSSettings{
@@ -399,6 +409,18 @@ func BuildOutboundStreamSettings(stream *protocol.StreamSettings) map[string]any
 			}
 		}
 		out["xhttpSettings"] = xhttp
+
+	case "httpupgrade":
+		hu := map[string]any{"path": "/"}
+		if stream.HTTPUpgradeSettings != nil {
+			if stream.HTTPUpgradeSettings.Path != "" {
+				hu["path"] = stream.HTTPUpgradeSettings.Path
+			}
+			if stream.HTTPUpgradeSettings.Host != "" {
+				hu["host"] = stream.HTTPUpgradeSettings.Host
+			}
+		}
+		out["httpupgradeSettings"] = hu
 	}
 
 	switch sec {
