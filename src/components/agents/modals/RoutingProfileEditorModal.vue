@@ -11,7 +11,7 @@ import {
   formatPublicHost,
   splitCommaList,
 } from '../constants.js';
-import type { GlobalOutboundSpec, RoutingProfileSpec, RoutingRuleSpec, WorkerInfo } from '../types.js';
+import type { BalancerSpec, GlobalOutboundSpec, RoutingProfileSpec, RoutingRuleSpec, WorkerInfo } from '../types.js';
 
 const props = defineProps<{
   show: boolean;
@@ -19,6 +19,7 @@ const props = defineProps<{
   cloningProfile?: RoutingProfileSpec | null;
   workers: WorkerInfo[];
   globalOutbounds: GlobalOutboundSpec[];
+  balancers?: BalancerSpec[];
   hideIp?: boolean;
 }>();
 
@@ -46,8 +47,10 @@ const draftRule = reactive({
   inboundTag: '',
   domain: '',
   ip: '',
+  port: '',
+  network: '',
   protocol: '',
-  outboundTag: 'blocked',
+  target: 'blocked',
 });
 
 const outboundTagOptions = computed(() => {
@@ -55,6 +58,12 @@ const outboundTagOptions = computed(() => {
     { value: 'direct', label: '→ direct (直连)' },
     { value: 'blocked', label: '→ blocked (黑洞拦截)' },
   ];
+  for (const b of props.balancers || []) {
+    opts.push({
+      value: `balancer:${b.tag}`,
+      label: `⚖ balancer:${b.tag} (${b.strategy}${b.remark ? ` · ${b.remark}` : ''})`,
+    });
+  }
   for (const gob of props.globalOutbounds) {
     opts.push({
       value: gob.tag,
@@ -80,8 +89,10 @@ function initForm() {
   draftRule.inboundTag = '';
   draftRule.domain = '';
   draftRule.ip = '';
+  draftRule.port = '';
+  draftRule.network = '';
   draftRule.protocol = '';
-  draftRule.outboundTag = 'blocked';
+  draftRule.target = 'blocked';
 
   const src = props.editingProfile || props.cloningProfile;
   if (src) {
@@ -140,10 +151,21 @@ function addDraftRule() {
   const ips = splitCommaList(draftRule.ip);
   const inboundTags = splitCommaList(draftRule.inboundTag);
   const protocols = splitCommaList(draftRule.protocol);
-  if (domains.length === 0 && ips.length === 0 && inboundTags.length === 0 && protocols.length === 0) {
-    emit('flash', '请至少填写一项匹配条件（Domain / IP / InboundTag / Protocol）', true);
+  const portExpr = draftRule.port.trim();
+  const netExpr = draftRule.network.trim();
+  if (
+    domains.length === 0 &&
+    ips.length === 0 &&
+    inboundTags.length === 0 &&
+    protocols.length === 0 &&
+    !portExpr &&
+    !netExpr
+  ) {
+    emit('flash', '请至少填写一项匹配条件（Domain / IP / Port / Network / InboundTag / Protocol）', true);
     return;
   }
+  const rawTarget = draftRule.target || 'direct';
+  const isBalancer = rawTarget.startsWith('balancer:');
   form.rules.push({
     id: `rt-${Date.now().toString(36)}-${form.rules.length + 1}`,
     remark: draftRule.remark.trim() || `规则 #${form.rules.length + 1}`,
@@ -152,13 +174,18 @@ function addDraftRule() {
     inboundTag: inboundTags,
     domain: domains,
     ip: ips,
+    port: portExpr || undefined,
+    network: netExpr || undefined,
     protocol: protocols,
-    outboundTag: draftRule.outboundTag || 'direct',
+    outboundTag: isBalancer ? '' : rawTarget,
+    balancerTag: isBalancer ? rawTarget.slice('balancer:'.length) : undefined,
   });
   draftRule.remark = '';
   draftRule.inboundTag = '';
   draftRule.domain = '';
   draftRule.ip = '';
+  draftRule.port = '';
+  draftRule.network = '';
   draftRule.protocol = '';
 }
 
@@ -377,7 +404,7 @@ async function submitProfile() {
               <input v-model="draftRule.domain" type="text" placeholder="domain (逗号分隔)" class="h-8 px-2.5 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
               <input v-model="draftRule.ip" type="text" placeholder="ip (逗号分隔)" class="h-8 px-2.5 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
               <input v-model="draftRule.protocol" type="text" placeholder="proto (如 bittorrent)" class="h-8 px-2.5 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
-              <Select v-model="draftRule.outboundTag" :options="outboundTagOptions" size="sm" />
+              <Select v-model="draftRule.target" :options="outboundTagOptions" size="sm" />
               <button
                 type="button"
                 class="inline-flex h-8 px-3 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors"
@@ -386,6 +413,11 @@ async function submitProfile() {
                 <Plus class="h-3.5 w-3.5" />
                 加入规则
               </button>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input v-model="draftRule.port" type="text" placeholder="端口范围 (可选，如 443,8000-9000)" class="h-8 px-2.5 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
+              <input v-model="draftRule.network" type="text" placeholder="网络协议 (可选，tcp / udp / tcp,udp)" class="h-8 px-2.5 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
+              <input v-model="draftRule.inboundTag" type="text" placeholder="入站 Tag (可选，逗号分隔)" class="h-8 px-2.5 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
             </div>
             <div class="space-y-1.5 pt-1">
               <div class="flex flex-wrap items-center gap-1">
@@ -454,9 +486,13 @@ async function submitProfile() {
                     <span v-if="r.inboundTag?.length">in:[{{ r.inboundTag.join(',') }}]</span>
                     <span v-if="r.domain?.length">domain:[{{ r.domain.join(',') }}]</span>
                     <span v-if="r.ip?.length">ip:[{{ r.ip.join(',') }}]</span>
+                    <span v-if="r.port">port:[{{ r.port }}]</span>
+                    <span v-if="r.network">net:[{{ r.network }}]</span>
                     <span v-if="r.protocol?.length">proto:[{{ r.protocol.join(',') }}]</span>
                   </td>
-                  <td class="py-2 px-3 font-mono font-medium text-fg">{{ r.outboundTag }}</td>
+                  <td class="py-2 px-3 font-mono font-medium text-fg">
+                    {{ r.balancerTag ? `balancer:${r.balancerTag}` : r.outboundTag }}
+                  </td>
                   <td class="py-2 px-3 text-right whitespace-nowrap space-x-1">
                     <button
                       type="button"

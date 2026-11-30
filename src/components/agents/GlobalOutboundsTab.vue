@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { Globe2, Pencil, Plus, Search, Trash2 } from '@lucide/vue';
+import { Activity, Globe2, Pencil, Plus, Search, Trash2, Zap } from '@lucide/vue';
 import { request } from '@/lib/http.js';
 import Switch from '@/components/ui/Switch.vue';
-import { formatIPStrategyLabel } from './constants.js';
-import type { GlobalOutboundSpec, WorkerInfo } from './types.js';
+import { countryCodeToFlag, formatIPStrategyLabel, formatLatencyBadgeClass } from './constants.js';
+import type { GlobalOutboundSpec, OutboundTestResult, WorkerInfo } from './types.js';
 
 const props = defineProps<{
   outbounds: GlobalOutboundSpec[];
@@ -20,6 +20,46 @@ const emit = defineEmits<{
 
 const searchQuery = ref('');
 const togglingId = ref('');
+const testingId = ref('');
+const testingAll = ref(false);
+const localTests = ref<Record<string, OutboundTestResult>>({});
+
+function getTestResult(ob: GlobalOutboundSpec): OutboundTestResult | undefined {
+  return localTests.value[ob.id] || ob.lastTest;
+}
+
+async function testGlobalOutbounds(ids?: string[]) {
+  if (ids?.length === 1) {
+    testingId.value = ids[0];
+  } else {
+    testingAll.value = true;
+  }
+  try {
+    const res = await request<{ success: boolean; results?: OutboundTestResult[]; error?: string }>(
+      '/api/agent/outbounds/test',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ids: ids || [] }),
+      },
+    );
+    if (!res.success) {
+      emit('flash', res.error || '出站测速失败', true);
+      return;
+    }
+    const next = { ...localTests.value };
+    for (const r of res.results || []) {
+      if (r.id) next[r.id] = r;
+    }
+    localTests.value = next;
+    const okCount = (res.results || []).filter((r) => r.ok).length;
+    emit('flash', `出站检测完成：${okCount}/${(res.results || []).length} 个可用`);
+  } catch (err) {
+    emit('flash', err instanceof Error ? err.message : String(err), true);
+  } finally {
+    testingId.value = '';
+    testingAll.value = false;
+  }
+}
 
 const filteredOutbounds = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
@@ -86,14 +126,26 @@ async function deleteOutbound(ob: GlobalOutboundSpec) {
           class="w-full h-8 pl-8 pr-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
         />
       </div>
-      <button
-        type="button"
-        class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors"
-        @click="emit('create')"
-      >
-        <Plus class="h-3.5 w-3.5" />
-        新建 / 导入全局出站
-      </button>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          v-if="outbounds.length > 0"
+          type="button"
+          :disabled="testingAll"
+          class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+          @click="testGlobalOutbounds()"
+        >
+          <Activity class="h-3.5 w-3.5" :class="testingAll ? 'animate-pulse text-emerald-500' : ''" />
+          {{ testingAll ? '测速中...' : '批量测速与落地' }}
+        </button>
+        <button
+          type="button"
+          class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors"
+          @click="emit('create')"
+        >
+          <Plus class="h-3.5 w-3.5" />
+          新建 / 导入全局出站
+        </button>
+      </div>
     </div>
 
     <!-- Empty State -->
@@ -132,6 +184,7 @@ async function deleteOutbound(ob: GlobalOutboundSpec) {
               <th class="py-2.5 px-3 font-medium whitespace-nowrap">Tag</th>
               <th class="py-2.5 px-3 font-medium whitespace-nowrap">协议</th>
               <th class="py-2.5 px-3 font-medium">备注 / 策略</th>
+              <th class="py-2.5 px-3 font-medium whitespace-nowrap">延迟 / 落地国家</th>
               <th class="py-2.5 px-3 font-medium">生效主机</th>
               <th class="w-16 py-2.5 px-3 font-medium whitespace-nowrap">启用</th>
               <th class="py-2.5 px-3 font-medium text-right whitespace-nowrap">操作</th>
@@ -160,6 +213,44 @@ async function deleteOutbound(ob: GlobalOutboundSpec) {
                 >
                   {{ formatIPStrategyLabel(ob.domainStrategy) }}
                 </span>
+              </td>
+              <td class="py-2.5 px-3 whitespace-nowrap">
+                <template v-if="getTestResult(ob)">
+                  <div
+                    class="inline-flex items-center gap-1.5"
+                    :title="
+                      [
+                        getTestResult(ob)?.exitIp ? `IP: ${getTestResult(ob)?.exitIp}` : '',
+                        getTestResult(ob)?.org ? `Org: ${getTestResult(ob)?.org}` : '',
+                        getTestResult(ob)?.probeMode ? `Mode: ${getTestResult(ob)?.probeMode}` : '',
+                        getTestResult(ob)?.error ? `Err: ${getTestResult(ob)?.error}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                    "
+                  >
+                    <span
+                      class="inline-flex items-center px-1.5 py-0.5 rounded border font-mono text-[11px]"
+                      :class="formatLatencyBadgeClass(getTestResult(ob)!.latencyMs, getTestResult(ob)!.ok)"
+                    >
+                      {{
+                        getTestResult(ob)!.probeMode === 'skipped'
+                          ? '跳过'
+                          : getTestResult(ob)!.ok
+                            ? `${getTestResult(ob)!.latencyMs}ms`
+                            : '失败'
+                      }}
+                    </span>
+                    <span
+                      v-if="getTestResult(ob)?.country"
+                      class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-line bg-inset text-[11px] text-fg"
+                    >
+                      <span>{{ countryCodeToFlag(getTestResult(ob)!.country) }}</span>
+                      <span class="font-mono">{{ getTestResult(ob)!.country }}</span>
+                    </span>
+                  </div>
+                </template>
+                <span v-else class="text-fg-subtle">未测速</span>
               </td>
               <td class="py-2.5 px-3">
                 <span
@@ -190,6 +281,16 @@ async function deleteOutbound(ob: GlobalOutboundSpec) {
                 </div>
               </td>
               <td class="py-2.5 px-3 text-right whitespace-nowrap space-x-1.5">
+                <button
+                  type="button"
+                  :disabled="testingId === ob.id || testingAll"
+                  class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+                  title="测速与落地国家检测"
+                  @click="testGlobalOutbounds([ob.id])"
+                >
+                  <Zap class="h-3 w-3" :class="testingId === ob.id ? 'animate-pulse text-emerald-500' : ''" />
+                  {{ testingId === ob.id ? '测速中' : '测速' }}
+                </button>
                 <button
                   type="button"
                   class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"

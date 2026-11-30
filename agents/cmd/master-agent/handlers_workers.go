@@ -27,8 +27,10 @@ func (s *MasterServer) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	}
 	totalInbounds := len(s.state.Inbounds)
 	totalUsers := len(s.state.Users)
+	totalHosts := len(s.state.Hosts)
 	totalGlobalOutbounds := len(s.state.GlobalOutbounds)
 	totalRoutingProfiles := len(s.state.RoutingProfiles)
+	totalBalancers := len(s.state.Balancers)
 	s.mu.RUnlock()
 
 	core := probe.DetectCore(s.probeCoreBin)
@@ -41,8 +43,10 @@ func (s *MasterServer) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"workersOnline":        onlineWorkers,
 		"inboundsTotal":        totalInbounds,
 		"usersTotal":           totalUsers,
+		"hostsTotal":           totalHosts,
 		"globalOutboundsTotal": totalGlobalOutbounds,
 		"routingProfilesTotal": totalRoutingProfiles,
+		"balancersTotal":       totalBalancers,
 		"probeCore":            core.Engine,
 		"probeCorePath":        core.Path,
 		"timestamp":            time.Now().UTC().Format(time.RFC3339),
@@ -109,6 +113,7 @@ func (s *MasterServer) handleWorkerDelete(w http.ResponseWriter, _ *http.Request
 	}
 	sort.Strings(deletedInboundIDs)
 	s.pruneInboundsFromUsersLocked(deletedInboundIDs)
+	s.pruneInboundsFromHostsLocked(deletedInboundIDs)
 	s.pruneWorkerFromGlobalResourcesLocked(workerID)
 
 	delete(s.state.Workers, workerID)
@@ -319,18 +324,24 @@ func (s *MasterServer) handleWorkerConfigPreview(w http.ResponseWriter, r *http.
 	}
 	sort.Slice(inbounds, func(i, j int) bool { return inbounds[i].Port < inbounds[j].Port })
 	outbounds := s.compileWorkerOutboundsLocked(workerID)
-	rules := s.compileWorkerRoutingRulesLocked(workerID, outbounds)
+	balancers := s.compileWorkerBalancersLocked(workerID, outbounds)
+	rules := s.compileWorkerRoutingRulesLocked(workerID, outbounds, balancers)
+	var obsCopy *protocol.ObservatoryConfig
+	if s.state.Observatory != nil {
+		c := *s.state.Observatory
+		obsCopy = &c
+	}
 	ver := s.state.Versions[workerID]
 	workerName := wk.Name
 	s.mu.Unlock()
 
 	effectiveInbounds, _ := planWorkerSniMux(inbounds)
-	xrayCfg, err := xraycfg.RenderXrayConfig(effectiveInbounds, outbounds, rules)
+	xrayCfg, err := xraycfg.RenderXrayConfigFull(effectiveInbounds, outbounds, rules, balancers, obsCopy, now.UnixMilli())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	sbCfg, err := singboxcfg.RenderSingboxConfigWithRouting(effectiveInbounds, outbounds, rules)
+	sbCfg, err := singboxcfg.RenderSingboxConfigFull(effectiveInbounds, outbounds, rules, balancers, obsCopy)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -358,10 +369,67 @@ func (s *MasterServer) handleWorkerOutbounds(w http.ResponseWriter, r *http.Requ
 	switch r.Method {
 	case http.MethodGet:
 		compiled := s.compileWorkerOutboundsLocked(workerID)
+		for i := range compiled {
+			if cached, ok := s.outboundTests["worker:"+workerID+":"+compiled[i].Tag]; ok {
+				tCopy := cached
+				compiled[i].LastTest = &tCopy
+			} else if compiled[i].ID != "" {
+				if cached, ok := s.outboundTests["global:"+compiled[i].ID]; ok {
+					tCopy := cached
+					compiled[i].LastTest = &tCopy
+				}
+			}
+		}
 		s.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "outbounds": compiled})
 
 	case http.MethodPost:
+		if outboundID == "test" {
+			var req struct {
+				Tags      []string `json:"tags"`
+				TimeoutMs int      `json:"timeoutMs"`
+				TestURL   string   `json:"testUrl"`
+			}
+			_ = decodeOptionalJSON(r, &req)
+			filterSet := make(map[string]bool, len(req.Tags))
+			for _, t := range req.Tags {
+				if clean := strings.TrimSpace(t); clean != "" {
+					filterSet[clean] = true
+				}
+			}
+			compiled := s.compileWorkerOutboundsLocked(workerID)
+			s.mu.Unlock()
+
+			targets := make([]protocol.OutboundSpec, 0, len(compiled))
+			for _, ob := range compiled {
+				if len(filterSet) > 0 && !filterSet[ob.Tag] && !filterSet[ob.ID] {
+					continue
+				}
+				targets = append(targets, ob)
+			}
+			core := probe.DetectCore(s.probeCoreBin)
+			results := probe.TestOutbounds(r.Context(), s.probeCoreBin, targets, probe.Options{
+				CoreBin: s.probeCoreBin,
+				TestURL: req.TestURL,
+				Timeout: time.Duration(req.TimeoutMs) * time.Millisecond,
+			})
+
+			s.mu.Lock()
+			if s.outboundTests == nil {
+				s.outboundTests = make(map[string]protocol.OutboundTestResult)
+			}
+			for _, res := range results {
+				s.outboundTests["worker:"+workerID+":"+res.Tag] = res
+			}
+			s.mu.Unlock()
+
+			writeJSON(w, http.StatusOK, map[string]any{
+				"success":   true,
+				"probeCore": core.Engine,
+				"results":   results,
+			})
+			return
+		}
 		var req struct {
 			Tag            string                   `json:"tag"`
 			Remark         string                   `json:"remark"`
@@ -622,7 +690,9 @@ func (s *MasterServer) handleWorkerRouting(w http.ResponseWriter, r *http.Reques
 
 	switch r.Method {
 	case http.MethodGet:
-		compiled := s.compileWorkerRoutingRulesLocked(workerID, s.compileWorkerOutboundsLocked(workerID))
+		compiledOutbounds := s.compileWorkerOutboundsLocked(workerID)
+		compiledBalancers := s.compileWorkerBalancersLocked(workerID, compiledOutbounds)
+		compiled := s.compileWorkerRoutingRulesLocked(workerID, compiledOutbounds, compiledBalancers)
 		s.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "rules": compiled})
 
@@ -634,8 +704,11 @@ func (s *MasterServer) handleWorkerRouting(w http.ResponseWriter, r *http.Reques
 			InboundTag  []string `json:"inboundTag"`
 			Domain      []string `json:"domain"`
 			IP          []string `json:"ip"`
+			Port        string   `json:"port"`
+			Network     string   `json:"network"`
 			Protocol    []string `json:"protocol"`
 			OutboundTag string   `json:"outboundTag"`
+			BalancerTag string   `json:"balancerTag"`
 		}
 		if !decodeJSONLocked(w, r, &req, &s.mu) {
 			return
@@ -684,10 +757,15 @@ func (s *MasterServer) handleWorkerRouting(w http.ResponseWriter, r *http.Reques
 				OutboundTag: outTag,
 			})
 		case "":
-			if strings.TrimSpace(req.OutboundTag) == "" {
+			outTag := strings.TrimSpace(req.OutboundTag)
+			bTag := strings.TrimSpace(req.BalancerTag)
+			if outTag == "" && bTag == "" {
 				s.mu.Unlock()
-				writeError(w, http.StatusBadRequest, "outboundTag is required")
+				writeError(w, http.StatusBadRequest, "outboundTag or balancerTag is required")
 				return
+			}
+			if bTag != "" {
+				outTag = ""
 			}
 			enabled := true
 			if req.Enabled != nil {
@@ -701,8 +779,11 @@ func (s *MasterServer) handleWorkerRouting(w http.ResponseWriter, r *http.Reques
 				InboundTag:  req.InboundTag,
 				Domain:      req.Domain,
 				IP:          req.IP,
+				Port:        strings.TrimSpace(req.Port),
+				Network:     strings.TrimSpace(req.Network),
 				Protocol:    req.Protocol,
-				OutboundTag: strings.TrimSpace(req.OutboundTag),
+				OutboundTag: outTag,
+				BalancerTag: bTag,
 			})
 		default:
 			s.mu.Unlock()
@@ -1151,8 +1232,14 @@ func (s *MasterServer) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 		effectiveInbounds, muxConfigs := planWorkerSniMux(inbounds)
 		sniMuxConfigs = muxConfigs
 		outbounds := s.compileWorkerOutboundsLocked(req.ID)
-		rules := s.compileWorkerRoutingRulesLocked(req.ID, outbounds)
-		cfg, err := xraycfg.RenderXrayConfig(effectiveInbounds, outbounds, rules)
+		balancers := s.compileWorkerBalancersLocked(req.ID, outbounds)
+		rules := s.compileWorkerRoutingRulesLocked(req.ID, outbounds, balancers)
+		var obsCopy *protocol.ObservatoryConfig
+		if s.state.Observatory != nil {
+			c := *s.state.Observatory
+			obsCopy = &c
+		}
+		cfg, err := xraycfg.RenderXrayConfigFull(effectiveInbounds, outbounds, rules, balancers, obsCopy, nowMs)
 		if err != nil {
 			s.mu.Unlock()
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
@@ -1160,7 +1247,7 @@ func (s *MasterServer) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 		}
 		renderedConfig = cfg
 
-		sbCfg, err := singboxcfg.RenderSingboxConfigWithRouting(effectiveInbounds, outbounds, rules)
+		sbCfg, err := singboxcfg.RenderSingboxConfigFull(effectiveInbounds, outbounds, rules, balancers, obsCopy)
 		if err != nil {
 			s.mu.Unlock()
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})

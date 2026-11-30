@@ -304,6 +304,22 @@ const copyCronHint = async (): Promise<void> => {
           <p class="callout-warning">
             {{ t('settings.webdavSecurityHint') }}
           </p>
+          <div class="setting-switch-card">
+            <div class="space-y-0.5 pr-4">
+              <span class="block text-xs font-medium text-fg">
+                {{ t('settings.webdavIncludeAgentState') }}
+              </span>
+              <span class="block text-xs text-fg-muted leading-relaxed">
+                {{ t('settings.webdavIncludeAgentStateDesc') }}
+              </span>
+            </div>
+            <Switch
+              :aria-label="t('settings.webdavIncludeAgentState')"
+              :model-value="Boolean(webdavConfig.includeAgentState)"
+              size="sm"
+              @update:model-value="updateWebdav({ includeAgentState: Boolean($event) })"
+            />
+          </div>
         </div>
 
         <div class="space-y-3 pt-6 border-t border-line">

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/misub/agents/internal/probe"
 	"github.com/misub/agents/internal/protocol"
 	"github.com/misub/agents/internal/xraycfg"
 )
@@ -97,6 +98,18 @@ func (s *MasterServer) pruneWorkerFromGlobalResourcesLocked(workerID string) {
 			}
 		}
 		u.AllowedWorkerIDs = filtered
+	}
+	for _, b := range s.state.Balancers {
+		if b == nil || len(b.WorkerIDs) == 0 {
+			continue
+		}
+		filtered := make([]string, 0, len(b.WorkerIDs))
+		for _, id := range b.WorkerIDs {
+			if id != workerID {
+				filtered = append(filtered, id)
+			}
+		}
+		b.WorkerIDs = filtered
 	}
 }
 
@@ -237,6 +250,10 @@ func (s *MasterServer) handleGlobalOutbounds(w http.ResponseWriter, r *http.Requ
 			if gob != nil {
 				cp := *gob
 				cp.WorkerIDs = append([]string(nil), gob.WorkerIDs...)
+				if cached, ok := s.outboundTests["global:"+gob.ID]; ok {
+					tCopy := cached
+					cp.LastTest = &tCopy
+				}
 				list = append(list, cp)
 			}
 		}
@@ -290,6 +307,73 @@ func (s *MasterServer) handleGlobalOutboundSubroutes(w http.ResponseWriter, r *h
 		return
 	}
 	outboundID := parts[0]
+
+	if len(parts) == 1 && outboundID == "test" {
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			IDs       []string `json:"ids"`
+			TimeoutMs int      `json:"timeoutMs"`
+			TestURL   string   `json:"testUrl"`
+		}
+		_ = decodeOptionalJSON(r, &req)
+		filterSet := make(map[string]bool, len(req.IDs))
+		for _, id := range req.IDs {
+			if t := strings.TrimSpace(id); t != "" {
+				filterSet[t] = true
+			}
+		}
+
+		s.mu.RLock()
+		specs := make([]protocol.OutboundSpec, 0, len(s.state.GlobalOutbounds))
+		for _, gob := range s.state.GlobalOutbounds {
+			if gob == nil {
+				continue
+			}
+			if len(filterSet) > 0 && !filterSet[gob.ID] && !filterSet[gob.Tag] {
+				continue
+			}
+			specs = append(specs, protocol.OutboundSpec{
+				ID:             gob.ID,
+				Tag:            gob.Tag,
+				Remark:         gob.Remark,
+				Protocol:       gob.Protocol,
+				DomainStrategy: gob.DomainStrategy,
+				SourceURI:      gob.SourceURI,
+				Settings:       gob.Settings,
+				StreamSettings: gob.StreamSettings,
+			})
+		}
+		s.mu.RUnlock()
+
+		sort.Slice(specs, func(i, j int) bool { return specs[i].Tag < specs[j].Tag })
+		core := probe.DetectCore(s.probeCoreBin)
+		results := probe.TestOutbounds(r.Context(), s.probeCoreBin, specs, probe.Options{
+			CoreBin: s.probeCoreBin,
+			TestURL: req.TestURL,
+			Timeout: time.Duration(req.TimeoutMs) * time.Millisecond,
+		})
+
+		s.mu.Lock()
+		if s.outboundTests == nil {
+			s.outboundTests = make(map[string]protocol.OutboundTestResult)
+		}
+		for _, res := range results {
+			if res.ID != "" {
+				s.outboundTests["global:"+res.ID] = res
+			}
+		}
+		s.mu.Unlock()
+
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success":   true,
+			"probeCore": core.Engine,
+			"results":   results,
+		})
+		return
+	}
 
 	if len(parts) == 2 && parts[1] == "toggle" {
 		if r.Method != http.MethodPost {
@@ -497,8 +581,12 @@ func (s *MasterServer) normalizeRoutingProfileSpecLocked(
 			}
 		}
 		outTag := strings.TrimSpace(r.OutboundTag)
-		if outTag == "" {
-			return nil, fmt.Errorf("每条路由规则都必须指定目标出站 (outboundTag)")
+		bTag := strings.TrimSpace(r.BalancerTag)
+		if outTag == "" && bTag == "" {
+			return nil, fmt.Errorf("每条路由规则都必须指定目标出站 (outboundTag) 或负载均衡器 (balancerTag)")
+		}
+		if bTag != "" {
+			outTag = ""
 		}
 		ruleType := strings.TrimSpace(r.Type)
 		if ruleType == "" {
@@ -511,9 +599,12 @@ func (s *MasterServer) normalizeRoutingProfileSpecLocked(
 			Type:        ruleType,
 			Domain:      append([]string(nil), r.Domain...),
 			IP:          append([]string(nil), r.IP...),
+			Port:        strings.TrimSpace(r.Port),
+			Network:     strings.TrimSpace(r.Network),
 			InboundTag:  append([]string(nil), r.InboundTag...),
 			Protocol:    append([]string(nil), r.Protocol...),
 			OutboundTag: outTag,
+			BalancerTag: bTag,
 		})
 	}
 

@@ -39,6 +39,7 @@ import { normalizeAdvancedBaseConfig, normalizeCustomVisualRules } from '@misub/
 import { syncTelegramPushBot } from './handlers/telegram/client.js';
 import { type AccessControlConfig, enforcePublicApiAccess, isPublicPageEnabled } from './access-control.js';
 import { getPublicTurnstileConfig } from './turnstile.js';
+import { redactTwoFactorStatus } from './handlers/totp-handler.js';
 
 type EnvLike = Env | null | undefined;
 type ProfileLike = Partial<ProfileConfig> & Record<string, unknown>;
@@ -331,6 +332,7 @@ const DATA_SCOPE_OMITTED_SETTINGS_KEYS = [
   'nodeTransformPresets',
   'defaultOperators',
   'tokenAutoRotate',
+  'twoFactor',
 ] as const;
 
 /**
@@ -470,6 +472,7 @@ function redactSettingsForResponse(
     webdavBackup,
     shortLink,
     turnstile,
+    twoFactor: redactTwoFactorStatus(cleaned.twoFactor, env),
     ...(telegramPushConfig !== undefined ? { telegramPushConfig } : {}),
   };
 }
@@ -599,6 +602,7 @@ export async function handleSettingsSave(
       hasBotToken: _omitHasBotToken,
       hasCronSecret: _omitHasCronSecret,
       hasEnvCronSecret: _omitHasEnvCronSecret,
+      twoFactor: _omitTwoFactor,
       ...incomingSettings
     } = newSettings;
 

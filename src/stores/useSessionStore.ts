@@ -122,8 +122,8 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
-  async function login(password: string, turnstileToken = ''): Promise<void> {
-    const result = await apiLogin(password, turnstileToken);
+  async function login(password: string, turnstileToken = '', totpCode = '', preAuthToken = ''): Promise<void> {
+    const result = await apiLogin(password, turnstileToken, totpCode, preAuthToken);
     if (result.success) {
       const authenticated = await handleLoginSuccess();
       if (!authenticated) {
@@ -137,7 +137,17 @@ export const useSessionStore = defineStore('session', () => {
       );
       await router.push(target);
     } else {
-      throw new Error(result.error || t('settings.loginFailed'));
+      const err = new Error(result.error || t('settings.loginFailed')) as Error & {
+        code?: string;
+        requires2FA?: boolean;
+        preAuthToken?: string;
+      };
+      const rawData =
+        result.data && typeof result.data === 'object' ? (result.data as Record<string, unknown>) : {};
+      if (result.code) err.code = result.code;
+      if (rawData.requires2FA) err.requires2FA = true;
+      if (typeof rawData.preAuthToken === 'string') err.preAuthToken = rawData.preAuthToken;
+      throw err;
     }
   }
 

@@ -231,7 +231,7 @@ func RenderSingboxConfigWithRouting(
 	outbounds []protocol.OutboundSpec,
 	rules []protocol.RoutingRuleSpec,
 ) (string, error) {
-	return RenderSingboxConfigWithRoutingAt(inbounds, outbounds, rules, time.Now().UnixMilli())
+	return RenderSingboxConfigFullAt(inbounds, outbounds, rules, nil, nil, time.Now().UnixMilli())
 }
 
 // RenderSingboxConfigWithRoutingAt builds sing-box server JSON with outbounds/routing evaluated at nowMs.
@@ -239,6 +239,29 @@ func RenderSingboxConfigWithRoutingAt(
 	inbounds []protocol.InboundSpec,
 	outbounds []protocol.OutboundSpec,
 	rules []protocol.RoutingRuleSpec,
+	nowMs int64,
+) (string, error) {
+	return RenderSingboxConfigFullAt(inbounds, outbounds, rules, nil, nil, nowMs)
+}
+
+// RenderSingboxConfigFull builds sing-box server JSON with balancers and observatory settings.
+func RenderSingboxConfigFull(
+	inbounds []protocol.InboundSpec,
+	outbounds []protocol.OutboundSpec,
+	rules []protocol.RoutingRuleSpec,
+	balancers []protocol.BalancerSpec,
+	observatory *protocol.ObservatoryConfig,
+) (string, error) {
+	return RenderSingboxConfigFullAt(inbounds, outbounds, rules, balancers, observatory, time.Now().UnixMilli())
+}
+
+// RenderSingboxConfigFullAt builds sing-box server JSON with balancers/routing evaluated at nowMs.
+func RenderSingboxConfigFullAt(
+	inbounds []protocol.InboundSpec,
+	outbounds []protocol.OutboundSpec,
+	rules []protocol.RoutingRuleSpec,
+	balancers []protocol.BalancerSpec,
+	observatory *protocol.ObservatoryConfig,
 	nowMs int64,
 ) (string, error) {
 	sbInbounds := make([]map[string]any, 0)
@@ -397,6 +420,57 @@ func RenderSingboxConfigWithRoutingAt(
 			"tag":  "direct",
 		}}, sbOutbounds...)
 		validTargets["direct"] = true
+	}
+
+	probeURL := "https://www.gstatic.com/generate_204"
+	probeInterval := "1m"
+	if observatory != nil {
+		if strings.TrimSpace(observatory.ProbeURL) != "" {
+			probeURL = strings.TrimSpace(observatory.ProbeURL)
+		}
+		if strings.TrimSpace(observatory.ProbeInterval) != "" {
+			probeInterval = strings.TrimSpace(observatory.ProbeInterval)
+		}
+	}
+	for _, b := range balancers {
+		if !b.Enabled || strings.TrimSpace(b.Tag) == "" || len(b.Selector) == 0 || validTargets[b.Tag] {
+			continue
+		}
+		var memberTags []string
+		for _, ob := range outbounds {
+			tag := strings.TrimSpace(ob.Tag)
+			if !validTargets[tag] {
+				continue
+			}
+			for _, rawSel := range b.Selector {
+				sel := strings.TrimSpace(rawSel)
+				if sel != "" && strings.HasPrefix(tag, sel) {
+					memberTags = append(memberTags, tag)
+					break
+				}
+			}
+		}
+		if len(memberTags) == 0 {
+			continue
+		}
+		strategy := strings.TrimSpace(b.Strategy)
+		if strategy == "leastPing" || strategy == "leastLoad" {
+			sbOutbounds = append(sbOutbounds, map[string]any{
+				"type":      "urltest",
+				"tag":       b.Tag,
+				"outbounds": memberTags,
+				"url":       probeURL,
+				"interval":  probeInterval,
+			})
+		} else {
+			sbOutbounds = append(sbOutbounds, map[string]any{
+				"type":      "selector",
+				"tag":       b.Tag,
+				"outbounds": memberTags,
+				"default":   memberTags[0],
+			})
+		}
+		validTargets[b.Tag] = true
 	}
 
 	finalTag := "direct"
@@ -707,7 +781,8 @@ func translateSingboxRule(
 	blockedTags map[string]bool,
 ) (map[string]any, bool) {
 	ruleObj := map[string]any{}
-	hadMatchers := len(r.InboundTag) > 0 || len(r.Domain) > 0 || len(r.IP) > 0 || len(r.Protocol) > 0
+	hadMatchers := len(r.InboundTag) > 0 || len(r.Domain) > 0 || len(r.IP) > 0 || len(r.Protocol) > 0 ||
+		strings.TrimSpace(r.Port) != "" || strings.TrimSpace(r.Network) != ""
 	matchedAny := false
 
 	if len(r.InboundTag) > 0 {
@@ -806,15 +881,64 @@ func translateSingboxRule(
 		matchedAny = true
 	}
 
+	if netExpr := strings.TrimSpace(r.Network); netExpr != "" {
+		var nets []string
+		for _, part := range strings.Split(netExpr, ",") {
+			n := strings.ToLower(strings.TrimSpace(part))
+			if n == "tcp" || n == "udp" {
+				nets = append(nets, n)
+			}
+		}
+		if len(nets) == 1 {
+			ruleObj["network"] = nets[0]
+			matchedAny = true
+		} else if len(nets) > 1 {
+			ruleObj["network"] = nets
+			matchedAny = true
+		}
+	}
+
+	if portExpr := strings.TrimSpace(r.Port); portExpr != "" {
+		var singlePorts []int
+		var portRanges []string
+		for _, part := range strings.Split(portExpr, ",") {
+			p := strings.TrimSpace(part)
+			if p == "" {
+				continue
+			}
+			if strings.Contains(p, "-") {
+				bounds := strings.SplitN(p, "-", 2)
+				s, e1 := strconv.Atoi(strings.TrimSpace(bounds[0]))
+				e, e2 := strconv.Atoi(strings.TrimSpace(bounds[1]))
+				if e1 == nil && e2 == nil && s >= 1 && e <= 65535 && s <= e {
+					portRanges = append(portRanges, fmt.Sprintf("%d:%d", s, e))
+				}
+			} else if v, err := strconv.Atoi(p); err == nil && v >= 1 && v <= 65535 {
+				singlePorts = append(singlePorts, v)
+			}
+		}
+		if len(singlePorts) > 0 {
+			ruleObj["port"] = singlePorts
+			matchedAny = true
+		}
+		if len(portRanges) > 0 {
+			ruleObj["port_range"] = portRanges
+			matchedAny = true
+		}
+	}
+
 	if hadMatchers && !matchedAny {
 		return nil, false
 	}
 
-	outTag := strings.TrimSpace(r.OutboundTag)
-	if blockedTags[outTag] {
+	targetTag := strings.TrimSpace(r.BalancerTag)
+	if targetTag == "" {
+		targetTag = strings.TrimSpace(r.OutboundTag)
+	}
+	if blockedTags[targetTag] {
 		ruleObj["action"] = "reject"
-	} else if validTargets[outTag] {
-		ruleObj["outbound"] = outTag
+	} else if validTargets[targetTag] {
+		ruleObj["outbound"] = targetTag
 	} else {
 		return nil, false
 	}

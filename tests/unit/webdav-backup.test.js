@@ -233,4 +233,90 @@ describe('WebDAV backup payload and restore', () => {
       'backup-2026-08-11-00-30-45-2026-08-11.json',
     );
   });
+
+  it('includes Master Agent state snapshot when includeAgentState=true and strips 2FA/agent token from settings', async () => {
+    const masterSnapshot = {
+      version: 1,
+      hosts: [{ id: 'h-1', remark: 'CF', addresses: ['104.16.0.1'] }],
+      balancers: [{ id: 'b-1', tag: 'pool', selector: ['hk-'], strategy: 'leastPing' }],
+      observatory: { enabled: true, mode: 'observatory' },
+    };
+    const fetchMock = vi.fn(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url === 'http://master.internal:9090/api/v1/state/export') {
+        expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer agent-token-xyz');
+        return new Response(JSON.stringify(masterSnapshot), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === 'http://master.internal:9090/api/v1/state/import' && init?.method === 'POST') {
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { buildBackupPayload, restoreBackupPayload } = await import(
+      '../../functions/modules/handlers/webdav-backup-handler.js'
+    );
+    const env = createEnv({
+      fileName: 'WithAgent',
+      twoFactor: {
+        enabled: true,
+        secret: 'JBSWY3DPEHPK3PXP',
+        recoveryCodeHashes: ['hash-1'],
+      },
+      agentHub: {
+        enabled: true,
+        endpoint: 'http://master.internal:9090',
+        token: 'agent-token-xyz',
+      },
+    });
+
+    const payload = await buildBackupPayload(env, {
+      scope: 'dataAndSettings',
+      includeAgentState: true,
+    });
+
+    expect(payload.data.settings.twoFactor).toBeUndefined();
+    expect(payload.data.settings.agentHub?.token).toBe('');
+    expect(payload.data.agentMasterState).toEqual(masterSnapshot);
+
+    const restoreResult = await restoreBackupPayload(env, payload, {
+      createSnapshot: false,
+      restoreAgentState: true,
+    });
+    expect(restoreResult.success).toBe(true);
+    expect(restoreResult.restored.agentMasterState).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://master.internal:9090/api/v1/state/import',
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
+  it('keeps D1 backup succeeding with agentStateWarning when Master Agent export fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response('bad gateway', { status: 502 })),
+    );
+    const { buildBackupPayload } = await import('../../functions/modules/handlers/webdav-backup-handler.js');
+    const env = createEnv({
+      agentHub: {
+        enabled: true,
+        endpoint: 'http://master.internal:9090',
+        token: 'agent-token-xyz',
+      },
+    });
+
+    const payload = await buildBackupPayload(env, {
+      scope: 'dataOnly',
+      includeAgentState: true,
+    });
+    expect(payload.data.agentMasterState).toBeUndefined();
+    expect(payload.agentBackupStatus).toMatch(/failed|502/i);
+  });
 });

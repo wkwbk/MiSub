@@ -357,6 +357,7 @@ func (s *MasterServer) handleInboundSubroutes(w http.ResponseWriter, r *http.Req
 		deletedClients := append([]protocol.ClientSpec(nil), ib.Clients...)
 		delete(s.state.Inbounds, inboundID)
 		s.pruneInboundsFromUsersLocked([]string{inboundID})
+		s.pruneInboundsFromHostsLocked([]string{inboundID})
 		s.removeRelayRuleLocked(ib.WorkerID, inboundID)
 		s.state.Versions[ib.WorkerID]++
 		ver := s.state.Versions[ib.WorkerID]
@@ -799,6 +800,7 @@ func (s *MasterServer) handleInboundsBatch(w http.ResponseWriter, r *http.Reques
 			}
 			delete(s.state.Inbounds, id)
 			s.pruneInboundsFromUsersLocked([]string{id})
+			s.pruneInboundsFromHostsLocked([]string{id})
 			s.removeRelayRuleLocked(ib.WorkerID, id)
 			affectedWorkers[ib.WorkerID] = true
 			deletedIDs = append(deletedIDs, id)

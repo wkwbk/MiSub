@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import {
+  Compass,
   Copy,
+  GitFork,
   Pencil,
   Plus,
   Route,
@@ -13,21 +15,29 @@ import { request } from '@/lib/http.js';
 import Modal from '@/components/ui/Modal.vue';
 import Switch from '@/components/ui/Switch.vue';
 import MoreActionsMenu from '@/components/shared/MoreActionsMenu.vue';
-import type { RoutingProfileSpec, WorkerInfo } from './types.js';
+import BalancersPanel from './BalancersPanel.vue';
+import RouteTesterPanel from './RouteTesterPanel.vue';
+import type { BalancerSpec, InboundSpec, ObservatoryConfig, RoutingProfileSpec, WorkerInfo } from './types.js';
 
 const props = defineProps<{
   profiles: RoutingProfileSpec[];
   workers: WorkerInfo[];
+  inbounds?: InboundSpec[];
+  balancers?: BalancerSpec[];
+  observatory?: ObservatoryConfig;
 }>();
 
 const emit = defineEmits<{
   create: [];
   edit: [profile: RoutingProfileSpec];
   clone: [profile: RoutingProfileSpec];
+  'create-balancer': [];
+  'edit-balancer': [balancer: BalancerSpec];
   refresh: [];
   flash: [message: string, isError?: boolean];
 }>();
 
+const subTab = ref<'profiles' | 'balancers' | 'tester'>('profiles');
 const searchQuery = ref('');
 const rulesModalProfileId = ref('');
 const togglingId = ref('');
@@ -119,7 +129,63 @@ async function deleteProfile(rp: RoutingProfileSpec) {
 
 <template>
   <div class="space-y-3 text-xs">
-    <!-- Top Filter + Preset Bar -->
+    <!-- Sub-tab Switcher: Profiles | Balancers & Observatory | Route Tester -->
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
+      <div class="inline-flex items-center gap-1 rounded-md border border-line bg-inset p-0.5">
+        <button
+          type="button"
+          class="inline-flex h-7 px-3 items-center gap-1.5 rounded-sm text-xs font-medium transition-colors"
+          :class="subTab === 'profiles' ? 'bg-surface text-fg font-semibold shadow-xs' : 'text-fg-muted hover:text-fg'"
+          @click="subTab = 'profiles'"
+        >
+          <Route class="h-3.5 w-3.5" /> 路由策略集 ({{ profiles.length }})
+        </button>
+        <button
+          type="button"
+          class="inline-flex h-7 px-3 items-center gap-1.5 rounded-sm text-xs font-medium transition-colors"
+          :class="subTab === 'balancers' ? 'bg-surface text-fg font-semibold shadow-xs' : 'text-fg-muted hover:text-fg'"
+          @click="subTab = 'balancers'"
+        >
+          <GitFork class="h-3.5 w-3.5" /> 负载均衡 & 观测器 ({{ (balancers || []).length }})
+        </button>
+        <button
+          type="button"
+          class="inline-flex h-7 px-3 items-center gap-1.5 rounded-sm text-xs font-medium transition-colors"
+          :class="subTab === 'tester' ? 'bg-surface text-fg font-semibold shadow-xs' : 'text-fg-muted hover:text-fg'"
+          @click="subTab = 'tester'"
+        >
+          <Compass class="h-3.5 w-3.5" /> 路由测试器
+        </button>
+      </div>
+    </div>
+
+    <BalancersPanel
+      v-if="subTab === 'balancers'"
+      :balancers="balancers || []"
+      :observatory="
+        observatory || {
+          enabled: false,
+          probeUrl: 'https://www.gstatic.com/generate_204',
+          probeInterval: '1m',
+          enableConcurrency: false,
+        }
+      "
+      :workers="workers"
+      @create="emit('create-balancer')"
+      @edit="(b: BalancerSpec) => emit('edit-balancer', b)"
+      @refresh="emit('refresh')"
+      @flash="(m: string, e?: boolean) => emit('flash', m, e)"
+    />
+
+    <RouteTesterPanel
+      v-else-if="subTab === 'tester'"
+      :workers="workers"
+      :inbounds="inbounds || []"
+      @flash="(m: string, e?: boolean) => emit('flash', m, e)"
+    />
+
+    <template v-else>
+      <!-- Top Filter + Preset Bar -->
     <div class="flex flex-wrap items-center justify-between gap-2.5">
       <div class="flex flex-wrap items-center gap-2 flex-1 min-w-0">
         <div class="relative w-full sm:w-60">
@@ -395,9 +461,13 @@ async function deleteProfile(rp: RoutingProfileSpec) {
                       <span v-if="r.inboundTag?.length">in:[{{ r.inboundTag.join(',') }}]</span>
                       <span v-if="r.domain?.length">domain:[{{ r.domain.join(',') }}]</span>
                       <span v-if="r.ip?.length">ip:[{{ r.ip.join(',') }}]</span>
+                      <span v-if="r.port">port:[{{ r.port }}]</span>
+                      <span v-if="r.network">net:[{{ r.network }}]</span>
                       <span v-if="r.protocol?.length">proto:[{{ r.protocol.join(',') }}]</span>
                     </td>
-                    <td class="py-2 px-3 font-mono font-medium text-fg">{{ r.outboundTag }}</td>
+                    <td class="py-2 px-3 font-mono font-medium text-fg">
+                      {{ r.balancerTag ? `balancer:${r.balancerTag}` : r.outboundTag }}
+                    </td>
                     <td class="py-2 px-3 whitespace-nowrap">
                       <span
                         class="inline-flex items-center px-2 py-0.5 rounded-md border text-[11px]"
@@ -418,5 +488,6 @@ async function deleteProfile(rp: RoutingProfileSpec) {
         </div>
       </template>
     </Modal>
+    </template>
   </div>
 </template>

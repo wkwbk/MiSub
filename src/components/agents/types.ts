@@ -12,8 +12,10 @@ export interface HealthInfo {
   workersOnline?: number;
   inboundsTotal?: number;
   usersTotal?: number;
+  hostsTotal?: number;
   globalOutboundsTotal?: number;
   routingProfilesTotal?: number;
+  balancersTotal?: number;
   probeCore?: string;
   probeCorePath?: string;
   error?: string;
@@ -124,6 +126,15 @@ export interface WorkerInfo {
   netDiag?: NetDiagReport;
 }
 
+export interface ClientHostLink {
+  hostId: string;
+  remark: string;
+  address: string;
+  port: number;
+  tags?: string[];
+  shareLink: string;
+}
+
 export interface ClientSpec {
   id?: string;
   email: string;
@@ -141,6 +152,7 @@ export interface ClientSpec {
   down?: number;
   subSync: boolean;
   shareLink?: string;
+  hostLinks?: ClientHostLink[];
 }
 
 export interface StreamSettings {
@@ -150,7 +162,14 @@ export interface StreamSettings {
   grpcSettings?: { serviceName: string; multiMode: boolean };
   xhttpSettings?: { path: string; host: string; mode: 'auto' | 'packet-up' | 'stream-up' | 'stream-one' };
   httpupgradeSettings?: { path: string; host: string };
-  tlsSettings?: { serverName: string; alpn: string[]; certFile: string; keyFile: string; allowInsecure?: boolean };
+  tlsSettings?: {
+    serverName: string;
+    alpn: string[];
+    certFile: string;
+    keyFile: string;
+    fingerprint?: string;
+    allowInsecure?: boolean;
+  };
   realitySettings?: {
     dest: string;
     serverNames: string[];
@@ -187,6 +206,9 @@ export interface UserInboundLink {
   protocol: ProtocolName | string;
   port: number;
   enabled: boolean;
+  hostOverrideId?: string;
+  hostRemark?: string;
+  tags?: string[];
   shareLink?: string;
 }
 
@@ -220,6 +242,22 @@ export interface UserSpec {
   updatedAt?: string;
 }
 
+export interface OutboundTestResult {
+  id?: string;
+  tag: string;
+  protocol: string;
+  ok: boolean;
+  latencyMs: number;
+  probeMode?: 'core' | 'direct' | 'tcp-fallback' | 'skipped' | string;
+  coreEngine?: string;
+  exitIp?: string;
+  country?: string;
+  asn?: string;
+  org?: string;
+  error?: string;
+  testedAt: string;
+}
+
 export interface GlobalOutboundSpec {
   id: string;
   tag: string;
@@ -232,8 +270,90 @@ export interface GlobalOutboundSpec {
   enabled: boolean;
   applyAllWorkers: boolean;
   workerIds?: string[];
+  lastTest?: OutboundTestResult;
   createdAt: string;
   updatedAt?: string;
+}
+
+export interface HostOverrideSpec {
+  id: string;
+  remark: string;
+  enabled: boolean;
+  inboundIds: string[];
+  address: string;
+  port?: number;
+  security?: '' | 'same' | 'tls' | 'reality' | 'none';
+  sni?: string;
+  host?: string;
+  path?: string;
+  alpn?: string[];
+  fingerprint?: string;
+  allowInsecure?: boolean;
+  tags?: string[];
+  sortOrder?: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface BalancerSpec {
+  id: string;
+  tag: string;
+  remark?: string;
+  selector: string[];
+  strategy: 'random' | 'leastPing' | 'roundRobin' | 'leastLoad' | string;
+  fallbackTag?: string;
+  enabled: boolean;
+  applyAllWorkers: boolean;
+  workerIds?: string[];
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ObservatoryConfig {
+  enabled: boolean;
+  subjectSelector?: string[];
+  probeUrl: string;
+  probeInterval: string;
+  enableConcurrency: boolean;
+}
+
+export interface RouteTestRequest {
+  workerId: string;
+  domain?: string;
+  ip?: string;
+  port?: number;
+  protocol?: string;
+  network?: string;
+  inboundTag?: string;
+}
+
+export interface RouteTestTraceItem {
+  index: number;
+  ruleId?: string;
+  remark?: string;
+  source?: string;
+  target: string;
+  matched: boolean;
+  matchedConditions?: string[];
+  reason?: string;
+}
+
+export interface RouteTestResponse {
+  workerId: string;
+  matched: boolean;
+  matchedRuleId?: string;
+  matchedRuleRemark?: string;
+  matchedSource?: string;
+  matchedConditions?: string[];
+  actionType: 'outbound' | 'balancer' | 'default' | string;
+  finalOutboundTag?: string;
+  finalBalancerTag?: string;
+  balancerStrategy?: string;
+  balancerCandidates?: string[];
+  defaultOutboundTag: string;
+  notes?: string[];
+  evaluatedCount: number;
+  trace?: RouteTestTraceItem[];
 }
 
 export interface RoutingProfileSpec {
@@ -301,6 +421,7 @@ export interface OutboundSpec {
   domainStrategy?: string;
   sourceUri?: string;
   settings?: Record<string, unknown>;
+  lastTest?: OutboundTestResult;
   createdAt?: string;
 }
 
@@ -312,8 +433,11 @@ export interface RoutingRuleSpec {
   inboundTag?: string[];
   domain?: string[];
   ip?: string[];
+  port?: string;
+  network?: string;
   protocol?: string[];
   outboundTag: string;
+  balancerTag?: string;
 }
 
 export interface ProbeResult {

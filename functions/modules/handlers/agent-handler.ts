@@ -34,6 +34,15 @@ interface UpstreamResult {
   data: Record<string, unknown>;
 }
 
+interface UpstreamHostLink {
+  hostId?: string;
+  remark?: string;
+  address?: string;
+  port?: number;
+  tags?: string[];
+  shareLink?: string;
+}
+
 interface UpstreamClient {
   id?: string;
   email?: string;
@@ -41,6 +50,7 @@ interface UpstreamClient {
   expiryTime?: number;
   subSync?: boolean;
   shareLink?: string;
+  hostLinks?: UpstreamHostLink[];
 }
 
 interface UpstreamInbound {
@@ -284,6 +294,34 @@ async function syncInboundClientsToMiSub(
     };
     await repos.nodes.save(nodeItem);
     syncedCount++;
+
+    const hostLinks = Array.isArray(client.hostLinks) ? client.hostLinks : [];
+    for (let idx = 0; idx < hostLinks.length; idx++) {
+      const hl = hostLinks[idx];
+      if (!hl || typeof hl.shareLink !== 'string' || !hl.shareLink.trim()) continue;
+      const hostNodeId = `${prefix}${client.id}:h:${hl.hostId || idx}:${idx}`;
+      activeIds.add(hostNodeId);
+      const hostRemark = typeof hl.remark === 'string' ? hl.remark.trim() : '';
+      const hostNodeName =
+        hostRemark && clientName && hostRemark !== clientName
+          ? `${hostRemark} · ${clientName}`
+          : hostRemark || nodeName;
+      const extraTags = Array.isArray(hl.tags)
+        ? hl.tags.map((t) => String(t || '').trim()).filter(Boolean)
+        : [];
+      const mergedTags = Array.from(new Set(['Agent', protoTag, 'Host', ...extraTags]));
+      await repos.nodes.save({
+        id: hostNodeId,
+        name: hostNodeName,
+        url: hl.shareLink.trim(),
+        enabled: true,
+        tags: mergedTags,
+        source: 'agent',
+        protocol: inbound.protocol || 'vless',
+        notes: `Worker: ${inbound.workerId || ''} · Inbound: ${inbound.remark || inbound.id} · Host: ${hl.address || ''}`,
+      });
+      syncedCount++;
+    }
   }
 
   let removedCount = 0;
@@ -1106,4 +1144,220 @@ export async function handleAgentMasterCertPush(
     },
     timeoutMs: 20000,
   });
+}
+
+export async function handleAgentHosts(
+  request: Request,
+  env: Env,
+  hostId?: string,
+  context: BoundRequestContext | null = null,
+): Promise<Response> {
+  const basePath = '/api/v1/hosts';
+  const targetPath = hostId ? `${basePath}/${encodeURIComponent(hostId.trim())}` : basePath;
+
+  if (request.method === 'GET' && !hostId) {
+    return proxyToMasterAgent(env, targetPath, {
+      extra: { configured: true },
+      unconfiguredResponse: createJsonResponse({ success: true, hosts: [], configured: false }),
+    });
+  }
+
+  let body: Record<string, unknown> | undefined;
+  if (request.method === 'POST' || request.method === 'PUT') {
+    const parsed = await readJsonObject(request).catch(() => null);
+    if (!parsed) {
+      return createErrorResponse('Invalid JSON payload', 400);
+    }
+    body = parsed;
+  }
+
+  return proxyToMasterAgent(env, targetPath, {
+    method: request.method,
+    body,
+    successStatus: request.method === 'POST' ? 201 : undefined,
+    onSuccess: request.method !== 'GET' ? affectedInboundsSyncHook(env, context) : undefined,
+  });
+}
+
+export async function handleAgentHostToggle(
+  request: Request,
+  env: Env,
+  hostId: string,
+  context: BoundRequestContext | null = null,
+): Promise<Response> {
+  const rawBody = (await readJsonObject(request).catch(() => null)) || {};
+  return proxyToMasterAgent(env, `/api/v1/hosts/${encodeURIComponent(hostId.trim())}/toggle`, {
+    method: 'POST',
+    body: rawBody,
+    onSuccess: affectedInboundsSyncHook(env, context),
+  });
+}
+
+export async function handleAgentGlobalOutboundsTest(request: Request, env: Env): Promise<Response> {
+  const rawBody = (await readJsonObject(request).catch(() => null)) || {};
+  return proxyToMasterAgent(env, '/api/v1/outbounds/test', {
+    method: 'POST',
+    body: rawBody,
+    timeoutMs: 45000,
+  });
+}
+
+export async function handleAgentWorkerOutboundsTest(
+  request: Request,
+  env: Env,
+  workerId: string,
+): Promise<Response> {
+  const rawBody = (await readJsonObject(request).catch(() => null)) || {};
+  return proxyToMasterAgent(env, `/api/v1/workers/${encodeURIComponent(workerId.trim())}/outbounds/test`, {
+    method: 'POST',
+    body: rawBody,
+    timeoutMs: 45000,
+  });
+}
+
+export async function handleAgentBalancers(
+  request: Request,
+  env: Env,
+  balancerId?: string,
+): Promise<Response> {
+  const basePath = '/api/v1/balancers';
+  const targetPath = balancerId ? `${basePath}/${encodeURIComponent(balancerId.trim())}` : basePath;
+
+  if (request.method === 'GET' && !balancerId) {
+    return proxyToMasterAgent(env, targetPath, {
+      extra: { configured: true },
+      unconfiguredResponse: createJsonResponse({ success: true, balancers: [], configured: false }),
+    });
+  }
+
+  let body: Record<string, unknown> | undefined;
+  if (request.method === 'POST' || request.method === 'PUT') {
+    const parsed = await readJsonObject(request).catch(() => null);
+    if (!parsed) {
+      return createErrorResponse('Invalid JSON payload', 400);
+    }
+    body = parsed;
+  }
+
+  return proxyToMasterAgent(env, targetPath, {
+    method: request.method,
+    body,
+    successStatus: request.method === 'POST' ? 201 : undefined,
+  });
+}
+
+export async function handleAgentBalancerToggle(
+  request: Request,
+  env: Env,
+  balancerId: string,
+): Promise<Response> {
+  const rawBody = (await readJsonObject(request).catch(() => null)) || {};
+  return proxyToMasterAgent(env, `/api/v1/balancers/${encodeURIComponent(balancerId.trim())}/toggle`, {
+    method: 'POST',
+    body: rawBody,
+  });
+}
+
+export async function handleAgentObservatory(request: Request, env: Env): Promise<Response> {
+  if (request.method === 'GET') {
+    return proxyToMasterAgent(env, '/api/v1/observatory', {
+      extra: { configured: true },
+      unconfiguredResponse: createJsonResponse({
+        success: true,
+        observatory: {
+          enabled: false,
+          probeUrl: 'https://www.gstatic.com/generate_204',
+          probeInterval: '1m',
+          enableConcurrency: false,
+        },
+        configured: false,
+      }),
+    });
+  }
+  const parsed = await readJsonObject(request).catch(() => null);
+  if (!parsed) {
+    return createErrorResponse('Invalid JSON payload', 400);
+  }
+  return proxyToMasterAgent(env, '/api/v1/observatory', {
+    method: 'POST',
+    body: parsed,
+  });
+}
+
+export async function handleAgentRoutingTest(request: Request, env: Env): Promise<Response> {
+  const parsed = await readJsonObject(request).catch(() => null);
+  if (!parsed || typeof parsed.workerId !== 'string' || !parsed.workerId.trim()) {
+    return createErrorResponse('请选择目标主机', 400);
+  }
+  return proxyToMasterAgent(env, '/api/v1/routing/test', {
+    method: 'POST',
+    body: parsed,
+    timeoutMs: 12000,
+  });
+}
+
+export async function exportMasterAgentStateSnapshot(env: Env): Promise<{
+  configured: boolean;
+  ok: boolean;
+  snapshot?: Record<string, unknown>;
+  error?: string;
+}> {
+  try {
+    const { config } = await loadAgentConfig(env);
+    if (!config.endpoint) {
+      return { configured: false, ok: false };
+    }
+    const result = await fetchMasterAgent(config.endpoint, config.token, '/api/v1/state/export', { method: 'GET' }, 20000);
+    if (!result.ok) {
+      return {
+        configured: true,
+        ok: false,
+        error: typeof result.data.error === 'string' ? result.data.error : `HTTP ${result.status}`,
+      };
+    }
+    return {
+      configured: true,
+      ok: true,
+      snapshot: result.data,
+    };
+  } catch (error) {
+    return {
+      configured: true,
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+export async function importMasterAgentStateSnapshot(
+  env: Env,
+  snapshot: Record<string, unknown>,
+): Promise<{ configured: boolean; ok: boolean; error?: string }> {
+  try {
+    const { config } = await loadAgentConfig(env);
+    if (!config.endpoint) {
+      return { configured: false, ok: false, error: UNCONFIGURED_ENDPOINT_MSG };
+    }
+    const result = await fetchMasterAgent(
+      config.endpoint,
+      config.token,
+      '/api/v1/state/import',
+      { method: 'POST', body: JSON.stringify(snapshot) },
+      25000,
+    );
+    if (!result.ok) {
+      return {
+        configured: true,
+        ok: false,
+        error: typeof result.data.error === 'string' ? result.data.error : `HTTP ${result.status}`,
+      };
+    }
+    return { configured: true, ok: true };
+  } catch (error) {
+    return {
+      configured: true,
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
 }

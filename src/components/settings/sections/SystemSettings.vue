@@ -6,6 +6,7 @@ import { useToastStore } from '@/stores/useToastStore.js';
 import Input from '@/components/ui/Input.vue';
 import Switch from '@/components/ui/Switch.vue';
 import SettingCard from '@/components/settings/SettingCard.vue';
+import TwoFactorSettingsCard from '@/components/settings/sections/TwoFactorSettingsCard.vue';
 import { useI18n } from '@/i18n/index.js';
 import { copyTextToClipboard } from '@/utils/clipboard.js';
 import type { AppSettingsConfig } from '@/queries/useAppDataQueries.js';
@@ -96,6 +97,9 @@ const handleCopyExternalApiToken = async (): Promise<void> => {
 
 <template>
   <div class="space-y-4">
+    <!-- 两步验证 (2FA TOTP) -->
+    <TwoFactorSettingsCard />
+
     <!-- 外部管理 API -->
     <SettingCard :description="t('systemSettings.externalApiDesc')" :title="t('systemSettings.externalApiTitle')">
       <template #icon>

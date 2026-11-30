@@ -275,11 +275,26 @@ export async function fetchInitialData(): Promise<ApiResult<Record<string, unkno
 export async function login(
   password: string,
   turnstileToken = '',
+  totpCode = '',
+  preAuthToken = '',
 ): Promise<ApiResult<Record<string, unknown>>> {
   try {
-    const payload: { password: string; turnstileToken?: string } = { password };
+    const payload: {
+      password?: string;
+      turnstileToken?: string;
+      totpCode?: string;
+      preAuthToken?: string;
+    } = {};
+    if (preAuthToken) {
+      payload.preAuthToken = preAuthToken;
+    } else {
+      payload.password = password;
+    }
     if (turnstileToken) {
       payload.turnstileToken = turnstileToken;
+    }
+    if (totpCode) {
+      payload.totpCode = totpCode;
     }
     const data = await api.post<Record<string, unknown>>(API_ENDPOINTS.LOGIN, payload);
     return { success: true, data };
@@ -293,6 +308,7 @@ export async function login(
           t('settings.loginFailed'),
         errorType: error.status === 401 ? 'auth' : 'validation',
         code: typeof error.data?.code === 'string' ? error.data.code : undefined,
+        data: error.data,
       };
     }
     return handleApiError(error, 'login');

@@ -416,6 +416,7 @@ export const WebdavBackupConfigSchema = z
     remotePath: z.string().default('/MiSub'),
     filenameTemplate: z.string().default('misub-backup-{datetime}.json'),
     backupScope: z.enum(['dataOnly', 'dataAndSettings']).default('dataOnly'),
+    includeAgentState: z.boolean().default(false),
     autoBackup: z.boolean().default(false),
     interval: z.enum(['hourly', 'daily', 'weekly', 'monthly']).default('daily'),
     retentionCount: z.number().int().min(1).max(100).default(7),

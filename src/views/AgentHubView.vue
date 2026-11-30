@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { Activity, Bell, Download, Globe, Globe2, Layers, RefreshCw, Route, Server, Settings, Upload, Users } from '@lucide/vue';
+import { Activity, Bell, Download, Globe, Globe2, Layers, Network, RefreshCw, Route, Server, Settings, Upload, Users } from '@lucide/vue';
 import { request } from '@/lib/http.js';
 import Modal from '@/components/ui/Modal.vue';
 import MoreActionsMenu from '@/components/shared/MoreActionsMenu.vue';
@@ -10,13 +10,16 @@ import HostTelemetryBar from '@/components/agents/HostTelemetryBar.vue';
 import HostOverviewCard from '@/components/agents/HostOverviewCard.vue';
 import InboundListTab from '@/components/agents/InboundListTab.vue';
 import UserListTab from '@/components/agents/UserListTab.vue';
+import HostOverridesTab from '@/components/agents/HostOverridesTab.vue';
 import GlobalOutboundsTab from '@/components/agents/GlobalOutboundsTab.vue';
 import RoutingProfilesTab from '@/components/agents/RoutingProfilesTab.vue';
 import InboundEditorModal from '@/components/agents/modals/InboundEditorModal.vue';
 import InboundTemplateModal from '@/components/agents/modals/InboundTemplateModal.vue';
 import UserEditorModal from '@/components/agents/modals/UserEditorModal.vue';
+import HostOverrideModal from '@/components/agents/modals/HostOverrideModal.vue';
 import GlobalOutboundModal from '@/components/agents/modals/GlobalOutboundModal.vue';
 import RoutingProfileEditorModal from '@/components/agents/modals/RoutingProfileEditorModal.vue';
+import BalancerEditorModal from '@/components/agents/modals/BalancerEditorModal.vue';
 import DiagnosticsModal from '@/components/agents/modals/DiagnosticsModal.vue';
 import OnboardHostModal from '@/components/agents/modals/OnboardHostModal.vue';
 import WorkerLogsModal from '@/components/agents/modals/WorkerLogsModal.vue';
@@ -29,9 +32,12 @@ import { readRawPreference, writeRawPreference } from '@/utils/local-preference.
 import { useToastStore } from '@/stores/useToastStore.js';
 import type {
   AgentConfig,
+  BalancerSpec,
   GlobalOutboundSpec,
   HealthInfo,
+  HostOverrideSpec,
   InboundSpec,
+  ObservatoryConfig,
   OutboundSpec,
   RoutingProfileSpec,
   UserInboundLink,
@@ -49,11 +55,19 @@ const loadingData = ref(false);
 const health = ref<HealthInfo | null>(null);
 const workers = ref<WorkerInfo[]>([]);
 const selectedWorkerId = ref('');
-const activeMainTab = ref<'hosts' | 'inbounds' | 'users' | 'outbounds' | 'routing'>('hosts');
+const activeMainTab = ref<'hosts' | 'inbounds' | 'users' | 'endpoints' | 'outbounds' | 'routing'>('hosts');
 const inbounds = ref<InboundSpec[]>([]);
 const users = ref<UserSpec[]>([]);
+const hostOverrides = ref<HostOverrideSpec[]>([]);
 const globalOutbounds = ref<GlobalOutboundSpec[]>([]);
 const routingProfiles = ref<RoutingProfileSpec[]>([]);
+const balancers = ref<BalancerSpec[]>([]);
+const observatory = ref<ObservatoryConfig>({
+  enabled: false,
+  probeUrl: 'https://www.gstatic.com/generate_204',
+  probeInterval: '1m',
+  enableConcurrency: false,
+});
 const outbounds = ref<OutboundSpec[]>([]);
 const inboundFilterWorkerId = ref('');
 const userFilterInboundId = ref('');
@@ -62,6 +76,7 @@ const mainTabs = computed(() => [
   { id: 'hosts' as const, label: '主机', icon: Server, count: workers.value.length },
   { id: 'inbounds' as const, label: '入站', icon: Layers, count: inbounds.value.length },
   { id: 'users' as const, label: '用户', icon: Users, count: users.value.length },
+  { id: 'endpoints' as const, label: '端点覆写', icon: Network, count: hostOverrides.value.length },
   { id: 'outbounds' as const, label: '出站', icon: Globe2, count: globalOutbounds.value.length },
   { id: 'routing' as const, label: '路由策略', icon: Route, count: routingProfiles.value.length },
 ]);
@@ -79,11 +94,15 @@ const templateDefaultWorkerIds = ref<string[]>([]);
 const userModalOpen = ref(false);
 const editingUser = ref<UserSpec | null>(null);
 const userModalInitialTab = ref<'basic' | 'inbounds'>('basic');
+const hostOverrideModalOpen = ref(false);
+const editingHostOverride = ref<HostOverrideSpec | null>(null);
 const globalOutboundModalOpen = ref(false);
 const editingGlobalOutbound = ref<GlobalOutboundSpec | null>(null);
 const routingProfileModalOpen = ref(false);
 const editingRoutingProfile = ref<RoutingProfileSpec | null>(null);
 const cloningRoutingProfile = ref<RoutingProfileSpec | null>(null);
+const balancerModalOpen = ref(false);
+const editingBalancer = ref<BalancerSpec | null>(null);
 const configPreviewModalOpen = ref(false);
 const configPreviewWorker = ref<WorkerInfo | null>(null);
 const commandBusyWorker = ref('');
@@ -128,8 +147,10 @@ const anyModalOpen = computed(
     inboundModalOpen.value ||
     templateModalOpen.value ||
     userModalOpen.value ||
+    hostOverrideModalOpen.value ||
     globalOutboundModalOpen.value ||
     routingProfileModalOpen.value ||
+    balancerModalOpen.value ||
     configPreviewModalOpen.value ||
     upgradeModalOpen.value ||
     logsModalOpen.value ||
@@ -187,12 +208,15 @@ async function loadWorkerNetworkConfig(workerId: string) {
 async function refreshAll() {
   loadingData.value = true;
   try {
-    const [wRes, iRes, uRes, gobRes, rpRes, hRes] = await Promise.all([
+    const [wRes, iRes, uRes, hostRes, gobRes, rpRes, balRes, obsRes, hRes] = await Promise.all([
       request<{ success: boolean; workers?: WorkerInfo[] }>('/api/agent/workers'),
       request<{ success: boolean; inbounds?: InboundSpec[] }>('/api/agent/inbounds'),
       request<{ success: boolean; users?: UserSpec[] }>('/api/agent/users').catch(() => ({ success: false, users: undefined })),
+      request<{ success: boolean; hosts?: HostOverrideSpec[] }>('/api/agent/hosts').catch(() => ({ success: false, hosts: undefined })),
       request<{ success: boolean; outbounds?: GlobalOutboundSpec[] }>('/api/agent/outbounds').catch(() => ({ success: false, outbounds: undefined })),
       request<{ success: boolean; profiles?: RoutingProfileSpec[] }>('/api/agent/routing-profiles').catch(() => ({ success: false, profiles: undefined })),
+      request<{ success: boolean; balancers?: BalancerSpec[] }>('/api/agent/balancers').catch(() => ({ success: false, balancers: undefined })),
+      request<{ success: boolean; observatory?: ObservatoryConfig }>('/api/agent/observatory').catch(() => ({ success: false, observatory: undefined })),
       request<HealthInfo>('/api/agent/health').catch(() => null),
     ]);
     if (hRes) health.value = hRes;
@@ -201,11 +225,20 @@ async function refreshAll() {
     if (Array.isArray(uRes.users)) {
       users.value = uRes.users;
     }
+    if (Array.isArray(hostRes.hosts)) {
+      hostOverrides.value = hostRes.hosts;
+    }
     if (Array.isArray(gobRes.outbounds)) {
       globalOutbounds.value = gobRes.outbounds;
     }
     if (Array.isArray(rpRes.profiles)) {
       routingProfiles.value = rpRes.profiles;
+    }
+    if (Array.isArray(balRes.balancers)) {
+      balancers.value = balRes.balancers;
+    }
+    if (obsRes.observatory) {
+      observatory.value = obsRes.observatory;
     }
     if (!selectedWorkerId.value && workers.value.length > 0) {
       selectedWorkerId.value = workers.value[0].id;
@@ -228,12 +261,14 @@ async function silentRefresh() {
   }
   silentRefreshInFlight = true;
   try {
-    const [wRes, iRes, uRes, gobRes, rpRes] = await Promise.all([
+    const [wRes, iRes, uRes, hostRes, gobRes, rpRes, balRes] = await Promise.all([
       request<{ success: boolean; workers?: WorkerInfo[] }>('/api/agent/workers'),
       request<{ success: boolean; inbounds?: InboundSpec[] }>('/api/agent/inbounds'),
       request<{ success: boolean; users?: UserSpec[] }>('/api/agent/users').catch(() => ({ success: false, users: undefined })),
+      request<{ success: boolean; hosts?: HostOverrideSpec[] }>('/api/agent/hosts').catch(() => ({ success: false, hosts: undefined })),
       request<{ success: boolean; outbounds?: GlobalOutboundSpec[] }>('/api/agent/outbounds').catch(() => ({ success: false, outbounds: undefined })),
       request<{ success: boolean; profiles?: RoutingProfileSpec[] }>('/api/agent/routing-profiles').catch(() => ({ success: false, profiles: undefined })),
+      request<{ success: boolean; balancers?: BalancerSpec[] }>('/api/agent/balancers').catch(() => ({ success: false, balancers: undefined })),
     ]);
     if (Array.isArray(wRes.workers)) {
       workers.value = wRes.workers;
@@ -253,11 +288,17 @@ async function silentRefresh() {
     if (Array.isArray(uRes.users)) {
       users.value = uRes.users;
     }
+    if (Array.isArray(hostRes.hosts)) {
+      hostOverrides.value = hostRes.hosts;
+    }
     if (Array.isArray(gobRes.outbounds)) {
       globalOutbounds.value = gobRes.outbounds;
     }
     if (Array.isArray(rpRes.profiles)) {
       routingProfiles.value = rpRes.profiles;
+    }
+    if (Array.isArray(balRes.balancers)) {
+      balancers.value = balRes.balancers;
     }
   } catch {
     // Silent background poll avoids overwriting active flash banners
@@ -369,6 +410,36 @@ async function handleTemplateDeployed(message: string) {
 function openCreateGlobalOutbound() {
   editingGlobalOutbound.value = null;
   globalOutboundModalOpen.value = true;
+}
+
+function openCreateHostOverride() {
+  editingHostOverride.value = null;
+  hostOverrideModalOpen.value = true;
+}
+
+function openEditHostOverride(h: HostOverrideSpec) {
+  editingHostOverride.value = h;
+  hostOverrideModalOpen.value = true;
+}
+
+async function handleHostOverrideSaved(message: string) {
+  setFlash(message);
+  await refreshAll();
+}
+
+function openCreateBalancer() {
+  editingBalancer.value = null;
+  balancerModalOpen.value = true;
+}
+
+function openEditBalancer(b: BalancerSpec) {
+  editingBalancer.value = b;
+  balancerModalOpen.value = true;
+}
+
+async function handleBalancerSaved(message: string) {
+  setFlash(message);
+  await refreshAll();
 }
 
 function openEditGlobalOutbound(ob: GlobalOutboundSpec) {
@@ -654,9 +725,9 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <!-- Top-Level 5-Domain Decoupled Workspace Switcher -->
+    <!-- Top-Level 6-Domain Decoupled Workspace Switcher -->
     <div
-      class="grid grid-cols-2 sm:grid-cols-5 items-center gap-1 rounded-md border border-line bg-surface p-1"
+      class="grid grid-cols-2 sm:grid-cols-6 items-center gap-1 rounded-md border border-line bg-surface p-1"
       role="tablist"
     >
       <button
@@ -762,7 +833,20 @@ onUnmounted(() => {
       />
     </section>
 
-    <!-- 4. Global Reusable Outbounds Library -->
+    <!-- 4. External Host Overrides (Endpoints) -->
+    <section v-else-if="activeMainTab === 'endpoints'" class="rounded-md border border-line bg-surface p-4 space-y-4">
+      <HostOverridesTab
+        :hosts="hostOverrides"
+        :inbounds="inbounds"
+        :workers="workers"
+        @create="openCreateHostOverride"
+        @edit="openEditHostOverride"
+        @refresh="refreshAll"
+        @flash="setFlash"
+      />
+    </section>
+
+    <!-- 5. Global Reusable Outbounds Library -->
     <section v-else-if="activeMainTab === 'outbounds'" class="rounded-md border border-line bg-surface p-4 space-y-4">
       <GlobalOutboundsTab
         :outbounds="globalOutbounds"
@@ -774,14 +858,19 @@ onUnmounted(() => {
       />
     </section>
 
-    <!-- 5. Global Routing Profiles -->
+    <!-- 6. Global Routing Profiles, Balancers & Route Tester -->
     <section v-else class="rounded-md border border-line bg-surface p-4 space-y-4">
       <RoutingProfilesTab
         :profiles="routingProfiles"
         :workers="workers"
+        :inbounds="inbounds"
+        :balancers="balancers"
+        :observatory="observatory"
         @create="openCreateRoutingProfile"
         @edit="openEditRoutingProfile"
         @clone="openCloneRoutingProfile"
+        @create-balancer="openCreateBalancer"
+        @edit-balancer="openEditBalancer"
         @refresh="refreshAll"
         @flash="setFlash"
       />
@@ -790,8 +879,10 @@ onUnmounted(() => {
     <InboundEditorModal v-model:show="inboundModalOpen" :editing-inbound="editingInbound" :cloning-inbound="cloningInbound" :workers="workers" :default-worker-id="inboundFilterWorkerId || selectedWorker?.id || ''" :inbounds-count="inbounds.length" :hide-ip="hidePublicIp" @saved="handleInboundSaved" @refresh-workers="refreshAll" @open-cloudflare-certs="inboundModalOpen = false; openCloudflareModal('certs')" @flash="setFlash" />
     <InboundTemplateModal v-model:show="templateModalOpen" :workers="workers" :default-worker-ids="templateDefaultWorkerIds" :hide-ip="hidePublicIp" @deployed="handleTemplateDeployed" @open-cloudflare-certs="templateModalOpen = false; openCloudflareModal('certs')" @flash="setFlash" />
     <UserEditorModal v-model:show="userModalOpen" :editing-user="editingUser" :initial-tab="userModalInitialTab" :workers="workers" :inbounds="inbounds" :default-inbound-ids="userFilterInboundId ? [userFilterInboundId] : []" :hide-ip="hidePublicIp" @saved="handleUserSaved" @flash="setFlash" />
+    <HostOverrideModal v-model:show="hostOverrideModalOpen" :editing-host="editingHostOverride" :inbounds="inbounds" :workers="workers" @saved="handleHostOverrideSaved" @flash="setFlash" />
     <GlobalOutboundModal v-model:show="globalOutboundModalOpen" :editing-outbound="editingGlobalOutbound" :workers="workers" :hide-ip="hidePublicIp" @saved="handleGlobalOutboundSaved" @flash="setFlash" />
-    <RoutingProfileEditorModal v-model:show="routingProfileModalOpen" :editing-profile="editingRoutingProfile" :cloning-profile="cloningRoutingProfile" :workers="workers" :global-outbounds="globalOutbounds" :hide-ip="hidePublicIp" @saved="handleRoutingProfileSaved" @flash="setFlash" />
+    <RoutingProfileEditorModal v-model:show="routingProfileModalOpen" :editing-profile="editingRoutingProfile" :cloning-profile="cloningRoutingProfile" :workers="workers" :global-outbounds="globalOutbounds" :balancers="balancers" :hide-ip="hidePublicIp" @saved="handleRoutingProfileSaved" @flash="setFlash" />
+    <BalancerEditorModal v-model:show="balancerModalOpen" :editing-balancer="editingBalancer" :workers="workers" :global-outbounds="globalOutbounds" :hide-ip="hidePublicIp" @saved="handleBalancerSaved" @flash="setFlash" />
     <CloudflareDnsModal v-model:show="cloudflareModalOpen" :workers="workers" :hide-ip="hidePublicIp" :initial-tab="cloudflareModalTab" @refresh-workers="refreshAll" @flash="setFlash" />
     <DiagnosticsModal v-model:show="diagnosticsModalOpen" :inbounds="inbounds" :default-probe-core="health?.probeCore" @flash="setFlash" />
     <OnboardHostModal v-model:show="onboardModalOpen" :endpoint="endpoint" :has-token="hasToken" :temp-token="token" @flash="setFlash" />

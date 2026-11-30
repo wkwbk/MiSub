@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue';
-import { AlertCircle, ArrowLeft, Eye, EyeOff, Globe, Lock } from '@lucide/vue';
+import { AlertCircle, ArrowLeft, Eye, EyeOff, Globe, KeyRound, Lock } from '@lucide/vue';
 import { useI18n } from '@/i18n/index.js';
 import Button from '@/components/ui/Button.vue';
 import TurnstileWidget from '@/components/ui/TurnstileWidget.vue';
@@ -11,10 +11,20 @@ interface TurnstileConfig {
   siteKey?: string;
 }
 
+interface LoginErrorShape {
+  code?: string;
+  requires2FA?: boolean;
+  preAuthToken?: string;
+}
+
 const { t } = useI18n();
 
 const password = ref('');
 const passwordInput = ref<HTMLInputElement | null>(null);
+const totpCode = ref('');
+const totpInput = ref<HTMLInputElement | null>(null);
+const requires2FA = ref(false);
+const preAuthToken = ref('');
 const isLoading = ref(false);
 const error = ref('');
 const showPassword = ref(false);
@@ -26,7 +36,12 @@ const logoFailed = ref(false);
 
 const props = withDefaults(
   defineProps<{
-    login?: (password: string, turnstileToken?: string) => Promise<unknown> | unknown;
+    login?: (
+      password: string,
+      turnstileToken?: string,
+      totpCode?: string,
+      preAuthToken?: string,
+    ) => Promise<unknown> | unknown;
     showBackHome?: boolean;
     turnstileConfig?: TurnstileConfig | null;
   }>(),
@@ -37,7 +52,9 @@ const props = withDefaults(
   },
 );
 
-const useTurnstile = computed(() => Boolean(props.turnstileConfig?.enableForLogin && props.turnstileConfig?.siteKey));
+const useTurnstile = computed(
+  () => !requires2FA.value && Boolean(props.turnstileConfig?.enableForLogin && props.turnstileConfig?.siteKey),
+);
 
 const handleTurnstileVerify = (token: string) => {
   turnstileToken.value = token || '';
@@ -58,27 +75,65 @@ const focusPasswordInput = async () => {
   passwordInput.value?.focus();
 };
 
+const focusTotpInput = async () => {
+  await nextTick();
+  totpInput.value?.focus();
+};
+
+const resetTwoFactorStep = async () => {
+  requires2FA.value = false;
+  preAuthToken.value = '';
+  totpCode.value = '';
+  error.value = '';
+  await focusPasswordInput();
+};
+
 onMounted(focusPasswordInput);
 
 const submitLogin = async () => {
-  if (!password.value) {
-    error.value = t('login.passwordRequired');
-    await focusPasswordInput();
-    return;
+  if (requires2FA.value) {
+    if (!totpCode.value.trim()) {
+      error.value = t('login.totpRequired');
+      await focusTotpInput();
+      return;
+    }
+  } else {
+    if (!password.value) {
+      error.value = t('login.passwordRequired');
+      await focusPasswordInput();
+      return;
+    }
+    if (useTurnstile.value && !turnstileToken.value) {
+      error.value = t('login.turnstileRequired');
+      return;
+    }
   }
-  if (useTurnstile.value && !turnstileToken.value) {
-    error.value = t('login.turnstileRequired');
-    return;
-  }
+
   isLoading.value = true;
   error.value = '';
   try {
-    if (useTurnstile.value) {
+    if (requires2FA.value) {
+      await props.login?.(password.value, '', totpCode.value.trim(), preAuthToken.value);
+    } else if (useTurnstile.value) {
       await props.login?.(password.value, turnstileToken.value);
     } else {
       await props.login?.(password.value);
     }
   } catch (err: unknown) {
+    const meta = (err && typeof err === 'object' ? err : {}) as LoginErrorShape;
+    if (meta.code === 'TOTP_REQUIRED' || (meta.requires2FA && meta.preAuthToken)) {
+      requires2FA.value = true;
+      preAuthToken.value = meta.preAuthToken || '';
+      totpCode.value = '';
+      error.value = '';
+      await focusTotpInput();
+      return;
+    }
+    if (meta.code === 'TOTP_SESSION_EXPIRED') {
+      requires2FA.value = false;
+      preAuthToken.value = '';
+      totpCode.value = '';
+    }
     error.value = extractErrorMessage(err, t('login.unknownError'));
     if (useTurnstile.value) {
       turnstileToken.value = '';
@@ -87,7 +142,11 @@ const submitLogin = async () => {
   } finally {
     isLoading.value = false;
     if (error.value) {
-      await focusPasswordInput();
+      if (requires2FA.value) {
+        await focusTotpInput();
+      } else {
+        await focusPasswordInput();
+      }
     }
   }
 };
@@ -106,17 +165,17 @@ const submitLogin = async () => {
 
         <div class="text-center mb-8">
           <h1 class="text-xl font-semibold text-fg mb-1.5 tracking-tight">
-            {{ t('login.welcomeBack') }}
+            {{ requires2FA ? t('login.totpTitle') : t('login.welcomeBack') }}
           </h1>
           <p class="text-xs text-fg-muted">
-            {{ t('login.verifyIdentity') }}
+            {{ requires2FA ? t('login.totpSubtitle') : t('login.verifyIdentity') }}
           </p>
         </div>
       </div>
 
       <form class="space-y-5 relative z-10 w-full mb-2" @submit.prevent="submitLogin">
         <div :class="{ 'animate-shake': error }" class="w-full">
-          <div class="relative w-full group">
+          <div v-if="!requires2FA" class="relative w-full group">
             <div
               :class="error ? 'text-red-400' : 'text-fg-subtle group-focus-within:text-fg'"
               class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none transition-colors"
@@ -152,6 +211,46 @@ const submitLogin = async () => {
               <Eye v-else class="h-4 w-4" />
             </button>
           </div>
+
+          <div v-else class="space-y-2.5">
+            <div class="relative w-full group">
+              <div
+                :class="error ? 'text-red-400' : 'text-fg-subtle group-focus-within:text-fg'"
+                class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none transition-colors"
+              >
+                <KeyRound v-if="!error" class="h-4 w-4" />
+                <AlertCircle v-else class="h-4 w-4" />
+              </div>
+              <input
+                ref="totpInput"
+                v-model="totpCode"
+                :aria-invalid="Boolean(error)"
+                :aria-label="t('login.totpPlaceholder')"
+                :class="[
+                  error
+                    ? 'border-red-500 text-red-400 placeholder-red-400/60 focus:border-red-500'
+                    : 'border-line text-fg placeholder:text-fg-subtle focus:border-line-strong',
+                ]"
+                :disabled="isLoading"
+                :placeholder="t('login.totpPlaceholder')"
+                type="text"
+                inputmode="text"
+                autocomplete="one-time-code"
+                class="w-full bg-inset border rounded-md py-2.5 pl-10 pr-3.5 text-sm font-mono tracking-wider outline-none transition-colors disabled:opacity-50"
+                @input="error = ''"
+              />
+            </div>
+            <div class="flex justify-end">
+              <button
+                type="button"
+                class="text-[11px] text-fg-muted hover:text-fg hover:underline"
+                @click="resetTwoFactorStep"
+              >
+                {{ t('login.totpBackToPassword') }}
+              </button>
+            </div>
+          </div>
+
           <transition name="fade">
             <p v-if="error" class="mt-2 text-center text-xs text-red-400 font-medium break-words" role="alert">
               {{ error }}
@@ -172,7 +271,7 @@ const submitLogin = async () => {
 
         <Button :loading="isLoading" class="w-full relative overflow-hidden" size="md" type="submit" variant="primary">
           <template v-if="!isLoading">
-            <span class="relative z-10">{{ t('login.authorizeLogin') }}</span>
+            <span class="relative z-10">{{ requires2FA ? t('login.totpVerifySubmit') : t('login.authorizeLogin') }}</span>
           </template>
           <template v-else>
             <span>{{ t('login.verifying') }}</span>

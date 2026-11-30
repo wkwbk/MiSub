@@ -110,6 +110,7 @@ export const DEFAULT_SHARED_SETTINGS = {
     remotePath: '/MiSub',
     filenameTemplate: 'misub-backup-{datetime}.json',
     backupScope: 'dataOnly' as 'dataOnly' | 'dataAndSettings',
+    includeAgentState: false,
     autoBackup: false,
     interval: 'daily' as 'hourly' | 'daily' | 'weekly' | 'monthly',
     retentionCount: 7,

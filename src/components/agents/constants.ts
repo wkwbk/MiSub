@@ -37,6 +37,39 @@ export const OUTBOUND_IP_STRATEGY_OPTIONS = [
   { value: 'ipv6_only', label: '仅 IPv6' },
 ];
 
+export const HOST_SECURITY_OPTIONS = [
+  { value: 'same', label: '沿用入站原配置' },
+  { value: 'tls', label: 'TLS (套 CDN / 中转常用)' },
+  { value: 'reality', label: 'REALITY' },
+  { value: 'none', label: 'None (明文)' },
+];
+
+export const BALANCER_STRATEGY_OPTIONS = [
+  { value: 'random', label: 'random（随机分配）' },
+  { value: 'roundRobin', label: 'roundRobin（轮询分配）' },
+  { value: 'leastPing', label: 'leastPing（最低延迟优先 · 需 Observatory）' },
+  { value: 'leastLoad', label: 'leastLoad（最低负载优先 · BurstObservatory）' },
+];
+
+export function countryCodeToFlag(code?: string): string {
+  const cc = (code || '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(cc)) return '🌐';
+  return String.fromCodePoint(...Array.from(cc).map((ch) => 127397 + ch.charCodeAt(0)));
+}
+
+export function formatLatencyBadgeClass(ms: number, ok: boolean): string {
+  if (!ok) {
+    return 'border-status-danger-border bg-status-danger-bg text-status-danger';
+  }
+  if (ms <= 150) {
+    return 'border-status-success-border bg-status-success-bg text-status-success';
+  }
+  if (ms <= 400) {
+    return 'border-status-warning-border bg-status-warning-bg text-status-warning';
+  }
+  return 'border-status-danger-border bg-status-danger-bg text-status-danger';
+}
+
 export function formatIPStrategyLabel(strategy?: string): string {
   const key = (strategy || 'auto').trim();
   const matched = OUTBOUND_IP_STRATEGY_OPTIONS.find((opt) => opt.value === key);

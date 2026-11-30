@@ -13,6 +13,8 @@ import {
 } from './config.js';
 import { StorageFactory } from '../storage-adapter.js';
 import { resolveTurnstileConfig, type TurnstileRawSettings, verifyTurnstileToken } from './turnstile.js';
+import { verifyAndConsumeRecoveryCode, verifyTotpCode } from './totp.js';
+import { isTwoFactorDisabledByEnv, normalizeTwoFactorConfig } from './handlers/totp-handler.js';
 import {
   AdminPasswordMissingError,
   getAdminPassword,
@@ -426,6 +428,8 @@ export async function authMiddleware(request: Request, env: EnvLike): Promise<bo
 export const LOGIN_RATE_LIMIT_MAX_ATTEMPTS = 5;
 const LOGIN_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_RATE_LIMIT_LOCKOUT_MS = 15 * 60 * 1000;
+const TOTP_PREAUTH_TTL_MS = 5 * 60 * 1000;
+const TOTP_PREAUTH_PREFIX = 'totp-pending:';
 
 function getLoginClientIp(request: Request | null | undefined): string {
   const raw =
@@ -477,6 +481,8 @@ export async function handleLogin(request: Request, env: EnvLike): Promise<Respo
       payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Record<string, unknown>) : {};
     const password = payloadObj.password;
     const turnstileToken = payloadObj.turnstileToken;
+    const totpCode = typeof payloadObj.totpCode === 'string' ? payloadObj.totpCode.trim() : '';
+    const preAuthToken = typeof payloadObj.preAuthToken === 'string' ? payloadObj.preAuthToken.trim() : '';
 
     let storageAdapter: StorageAdapter | null = null;
     try {
@@ -515,56 +521,18 @@ export async function handleLogin(request: Request, env: EnvLike): Promise<Respo
       }
     }
 
-    let savedSettings: TurnstileRawSettings = {};
+    let savedSettings: (TurnstileRawSettings & Record<string, unknown>) = {};
     if (storageAdapter && hasPersistentStorage) {
       try {
-        savedSettings = (await storageAdapter.get<TurnstileRawSettings>(STORAGE_KEY_SETTINGS)) || {};
+        savedSettings = ((await storageAdapter.get<Record<string, unknown>>(STORAGE_KEY_SETTINGS, 'json', { fresh: true })) ||
+          {}) as TurnstileRawSettings & Record<string, unknown>;
       } catch (settingsError) {
         console.warn('[API /login] Failed to load settings for Turnstile check:', getErrorMessage(settingsError));
       }
     }
 
-    const turnstileConfig = resolveTurnstileConfig({ ...DEFAULT_SETTINGS, ...savedSettings }, env);
-    if (turnstileConfig.enableForLogin) {
-      const verification = await verifyTurnstileToken(turnstileToken, request, {
-        secretKey: turnstileConfig.secretKey,
-      });
-      if (!verification.success) {
-        return new Response(
-          JSON.stringify({
-            error: verification.error,
-            code: verification.code || 'turnstile_failed',
-          }),
-          {
-            status: 400,
-            headers: { 'Content-Type': 'application/json' },
-          },
-        );
-      }
-    }
-
-    const inputPassword = normalizeSecret(password);
-    const currentPassword = normalizeSecret(await getAdminPassword(env));
-    const isPasswordMatched = await timingSafeStringEqual(inputPassword, currentPassword);
-
-    if (isPasswordMatched) {
-      if (storageAdapter && hasPersistentStorage && rateKey) {
-        await storageAdapter.delete(rateKey).catch(() => {});
-      }
-      const secret = await getSessionSigningSecret(env);
-      const token = await createSignedToken(secret, String(Date.now()));
-      const isSecure = request.url.startsWith('https');
-      const cookieString = `${COOKIE_NAME}=${token}; Path=/; HttpOnly; ${isSecure ? 'Secure;' : ''} SameSite=Lax; Max-Age=${SESSION_DURATION / 1000}`;
-      const response = new Response(JSON.stringify({ success: true }), {
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      });
-      response.headers.append('Set-Cookie', cookieString);
-      return response;
-    }
-
-    if (storageAdapter && hasPersistentStorage && rateKey) {
+    const recordLoginFailure = async () => {
+      if (!storageAdapter || !hasPersistentStorage || !rateKey) return;
       const prevWindowStart = existingRateRecord?.windowStart;
       const withinWindow =
         existingRateRecord &&
@@ -583,7 +551,131 @@ export async function handleLogin(request: Request, env: EnvLike): Promise<Respo
           expiresAt,
         })
         .catch(() => {});
+    };
+
+    const secret = await getSessionSigningSecret(env);
+    let primaryVerified = false;
+
+    if (preAuthToken) {
+      const verifiedPreAuth = await verifySignedToken(secret, preAuthToken);
+      if (verifiedPreAuth && verifiedPreAuth.startsWith(TOTP_PREAUTH_PREFIX)) {
+        const issuedAt = parseInt(verifiedPreAuth.slice(TOTP_PREAUTH_PREFIX.length), 10);
+        if (Number.isFinite(issuedAt) && now - issuedAt >= 0 && now - issuedAt <= TOTP_PREAUTH_TTL_MS) {
+          primaryVerified = true;
+        }
+      }
+      if (!primaryVerified) {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            error: '两步验证会话已过期，请重新输入密码登录',
+            code: 'TOTP_SESSION_EXPIRED',
+          }),
+          {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
+      }
+    } else {
+      const turnstileConfig = resolveTurnstileConfig({ ...DEFAULT_SETTINGS, ...savedSettings }, env);
+      if (turnstileConfig.enableForLogin) {
+        const verification = await verifyTurnstileToken(turnstileToken, request, {
+          secretKey: turnstileConfig.secretKey,
+        });
+        if (!verification.success) {
+          return new Response(
+            JSON.stringify({
+              error: verification.error,
+              code: verification.code || 'turnstile_failed',
+            }),
+            {
+              status: 400,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          );
+        }
+      }
+
+      const inputPassword = normalizeSecret(password);
+      const currentPassword = normalizeSecret(await getAdminPassword(env));
+      primaryVerified = await timingSafeStringEqual(inputPassword, currentPassword);
     }
+
+    if (primaryVerified) {
+      const twoFactor = normalizeTwoFactorConfig(savedSettings.twoFactor);
+      const twoFactorActive = twoFactor.enabled && Boolean(twoFactor.secret) && !isTwoFactorDisabledByEnv(env);
+      if (twoFactorActive) {
+        if (!totpCode) {
+          const nextPreAuthToken = await createSignedToken(secret, `${TOTP_PREAUTH_PREFIX}${now}`);
+          return new Response(
+            JSON.stringify({
+              success: false,
+              requires2FA: true,
+              code: 'TOTP_REQUIRED',
+              preAuthToken: nextPreAuthToken,
+              error: '请输入两步验证码 (2FA)',
+            }),
+            {
+              status: 401,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          );
+        }
+
+        const totpOk = await verifyTotpCode(twoFactor.secret, totpCode);
+        let recoveryMatched = false;
+        let remainingHashes = twoFactor.recoveryCodeHashes || [];
+        if (!totpOk) {
+          const recResult = await verifyAndConsumeRecoveryCode(twoFactor.recoveryCodeHashes, totpCode);
+          recoveryMatched = recResult.matched;
+          remainingHashes = recResult.remainingHashes;
+        }
+        if (!totpOk && !recoveryMatched) {
+          await recordLoginFailure();
+          return new Response(
+            JSON.stringify({
+              success: false,
+              requires2FA: true,
+              code: 'TOTP_INVALID',
+              error: '两步验证码或恢复码无效，请重试',
+            }),
+            {
+              status: 401,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          );
+        }
+
+        if (recoveryMatched && storageAdapter && hasPersistentStorage) {
+          await storageAdapter
+            .put(STORAGE_KEY_SETTINGS, {
+              ...savedSettings,
+              twoFactor: {
+                ...twoFactor,
+                recoveryCodeHashes: remainingHashes,
+              },
+            })
+            .catch(() => {});
+        }
+      }
+
+      if (storageAdapter && hasPersistentStorage && rateKey) {
+        await storageAdapter.delete(rateKey).catch(() => {});
+      }
+      const token = await createSignedToken(secret, String(Date.now()));
+      const isSecure = request.url.startsWith('https');
+      const cookieString = `${COOKIE_NAME}=${token}; Path=/; HttpOnly; ${isSecure ? 'Secure;' : ''} SameSite=Lax; Max-Age=${SESSION_DURATION / 1000}`;
+      const response = new Response(JSON.stringify({ success: true }), {
+        headers: {
+          'Content-Type': 'application/json',
+        },
+      });
+      response.headers.append('Set-Cookie', cookieString);
+      return response;
+    }
+
+    await recordLoginFailure();
 
     return new Response(JSON.stringify({ error: '密码错误' }), {
       status: 401,

@@ -38,8 +38,11 @@ type persistedState struct {
 	Workers               map[string]*protocol.WorkerInfo           `json:"workers"`
 	Inbounds              map[string]*protocol.InboundSpec          `json:"inbounds"`
 	Users                 map[string]*protocol.UserSpec             `json:"users,omitempty"`
+	Hosts                 map[string]*protocol.HostOverrideSpec     `json:"hosts,omitempty"`
 	GlobalOutbounds       map[string]*protocol.GlobalOutboundSpec   `json:"globalOutbounds,omitempty"`
 	RoutingProfiles       map[string]*protocol.RoutingProfileSpec   `json:"routingProfiles,omitempty"`
+	Balancers             map[string]*protocol.BalancerSpec         `json:"balancers,omitempty"`
+	Observatory           *protocol.ObservatoryConfig               `json:"observatory,omitempty"`
 	WorkerDefaultOutbound map[string]string                         `json:"workerDefaultOutbound,omitempty"`
 	Versions              map[string]int64                          `json:"versions"`
 	Outbounds             map[string][]protocol.OutboundSpec        `json:"outbounds,omitempty"`
@@ -65,13 +68,14 @@ type MasterServer struct {
 	certMgr             *certmgr.Manager
 	notifier            *notify.Notifier
 	state               persistedState
-	activeSnapshot      map[string]string                   // workerID -> active client signature for expiry detection
-	workerLogs          map[string][]string                 // workerID -> latest up to 50 log lines
-	pendingCommands     map[string][]protocol.WorkerCommand // workerID -> queued remote commands
-	workerOnlineUsers   map[string]map[string]int           // workerID -> user email -> active conn count
-	workerOnlineUserIPs map[string]map[string][]string      // workerID -> user email -> active source IPs
+	activeSnapshot      map[string]string                     // workerID -> active client signature for expiry detection
+	workerLogs          map[string][]string                   // workerID -> latest up to 50 log lines
+	pendingCommands     map[string][]protocol.WorkerCommand   // workerID -> queued remote commands
+	workerOnlineUsers   map[string]map[string]int             // workerID -> user email -> active conn count
+	workerOnlineUserIPs map[string]map[string][]string        // workerID -> user email -> active source IPs
 	workerWasOnline     map[string]bool
 	ipLimitStrikes      map[string]int
+	outboundTests       map[string]protocol.OutboundTestResult // "global:<id>" or "worker:<wid>:<tag>"
 }
 
 func NewMasterServer(adminToken, workerToken, probeCoreBin, dataDir string) (*MasterServer, error) {
@@ -96,12 +100,15 @@ func NewMasterServer(adminToken, workerToken, probeCoreBin, dataDir string) (*Ma
 		workerOnlineUserIPs: make(map[string]map[string][]string),
 		workerWasOnline:     make(map[string]bool),
 		ipLimitStrikes:      make(map[string]int),
+		outboundTests:       make(map[string]protocol.OutboundTestResult),
 		state: persistedState{
 			Workers:               make(map[string]*protocol.WorkerInfo),
 			Inbounds:              make(map[string]*protocol.InboundSpec),
 			Users:                 make(map[string]*protocol.UserSpec),
+			Hosts:                 make(map[string]*protocol.HostOverrideSpec),
 			GlobalOutbounds:       make(map[string]*protocol.GlobalOutboundSpec),
 			RoutingProfiles:       make(map[string]*protocol.RoutingProfileSpec),
+			Balancers:             make(map[string]*protocol.BalancerSpec),
 			WorkerDefaultOutbound: make(map[string]string),
 			Versions:              make(map[string]int64),
 			Outbounds:             make(map[string][]protocol.OutboundSpec),
@@ -136,11 +143,20 @@ func (s *MasterServer) loadState() {
 	if loaded.Users != nil {
 		s.state.Users = loaded.Users
 	}
+	if loaded.Hosts != nil {
+		s.state.Hosts = loaded.Hosts
+	}
 	if loaded.GlobalOutbounds != nil {
 		s.state.GlobalOutbounds = loaded.GlobalOutbounds
 	}
 	if loaded.RoutingProfiles != nil {
 		s.state.RoutingProfiles = loaded.RoutingProfiles
+	}
+	if loaded.Balancers != nil {
+		s.state.Balancers = loaded.Balancers
+	}
+	if loaded.Observatory != nil {
+		s.state.Observatory = loaded.Observatory
 	}
 	if loaded.WorkerDefaultOutbound != nil {
 		s.state.WorkerDefaultOutbound = loaded.WorkerDefaultOutbound
@@ -402,6 +418,28 @@ func (s *MasterServer) hydrateUserLocked(u *protocol.UserSpec, now time.Time) pr
 			Enabled:    ib.Enabled,
 			ShareLink:  link,
 		})
+		for _, h := range s.matchingHostsForInboundLocked(ib.ID) {
+			addrs := expandHostAddresses(h.Address)
+			for idx, addr := range addrs {
+				hLink, hRemark, effPort := buildOverriddenClientShareLink(*ib, cs, publicHost, h, addr, idx, len(addrs))
+				if strings.TrimSpace(hLink) == "" {
+					continue
+				}
+				links = append(links, protocol.UserInboundLink{
+					InboundID:      ib.ID,
+					WorkerID:       ib.WorkerID,
+					WorkerName:     workerName,
+					Remark:         ib.Remark,
+					Protocol:       ib.Protocol,
+					Port:           effPort,
+					Enabled:        ib.Enabled,
+					HostOverrideID: h.ID,
+					HostRemark:     hRemark,
+					Tags:           append([]string(nil), h.Tags...),
+					ShareLink:      hLink,
+				})
+			}
+		}
 	}
 	sort.Slice(links, func(i, j int) bool {
 		if links[i].WorkerName != links[j].WorkerName {
@@ -632,18 +670,44 @@ func (s *MasterServer) compileWorkerOutboundsLocked(workerID string) []protocol.
 	return out
 }
 
-func (s *MasterServer) compileWorkerRoutingRulesLocked(workerID string, compiledOutbounds []protocol.OutboundSpec) []protocol.RoutingRuleSpec {
+func (s *MasterServer) compileWorkerRoutingRulesLocked(
+	workerID string,
+	compiledOutbounds []protocol.OutboundSpec,
+	compiledBalancers []protocol.BalancerSpec,
+) []protocol.RoutingRuleSpec {
+	sourced := s.compileWorkerRoutingRulesWithSourceLocked(workerID, compiledOutbounds, compiledBalancers)
+	out := make([]protocol.RoutingRuleSpec, 0, len(sourced))
+	for _, item := range sourced {
+		out = append(out, item.Rule)
+	}
+	return out
+}
+
+func (s *MasterServer) compileWorkerRoutingRulesWithSourceLocked(
+	workerID string,
+	compiledOutbounds []protocol.OutboundSpec,
+	compiledBalancers []protocol.BalancerSpec,
+) []xraycfg.RouteRuleWithSource {
 	validTags := make(map[string]bool, len(compiledOutbounds))
 	for _, ob := range compiledOutbounds {
 		if strings.TrimSpace(ob.Tag) != "" {
 			validTags[ob.Tag] = true
 		}
 	}
+	validBalancers := make(map[string]bool, len(compiledBalancers))
+	for _, b := range compiledBalancers {
+		if b.Enabled && strings.TrimSpace(b.Tag) != "" {
+			validBalancers[b.Tag] = true
+		}
+	}
 
 	localRules := s.state.Rules[workerID]
-	out := make([]protocol.RoutingRuleSpec, 0, len(localRules))
+	out := make([]xraycfg.RouteRuleWithSource, 0, len(localRules))
 	for _, r := range localRules {
-		out = append(out, r)
+		out = append(out, xraycfg.RouteRuleWithSource{
+			Rule:   r,
+			Source: "本机规则",
+		})
 	}
 
 	profiles := make([]*protocol.RoutingProfileSpec, 0)
@@ -667,7 +731,11 @@ func (s *MasterServer) compileWorkerRoutingRulesLocked(workerID string, compiled
 			if !r.Enabled {
 				continue
 			}
-			if strings.TrimSpace(r.OutboundTag) != "" && !validTags[r.OutboundTag] {
+			if bTag := strings.TrimSpace(r.BalancerTag); bTag != "" {
+				if !validBalancers[bTag] {
+					continue
+				}
+			} else if strings.TrimSpace(r.OutboundTag) != "" && !validTags[r.OutboundTag] {
 				continue
 			}
 			cp := r
@@ -675,7 +743,10 @@ func (s *MasterServer) compileWorkerRoutingRulesLocked(workerID string, compiled
 			cp.IP = append([]string(nil), r.IP...)
 			cp.InboundTag = append([]string(nil), r.InboundTag...)
 			cp.Protocol = append([]string(nil), r.Protocol...)
-			out = append(out, cp)
+			out = append(out, xraycfg.RouteRuleWithSource{
+				Rule:   cp,
+				Source: rp.Name,
+			})
 		}
 	}
 	return out
@@ -991,6 +1062,7 @@ func (s *MasterServer) hydrateShareLinksLocked(ib *protocol.InboundSpec) {
 	if wk, ok := s.state.Workers[ib.WorkerID]; ok && strings.TrimSpace(wk.PublicHost) != "" {
 		publicHost = wk.PublicHost
 	}
+	hosts := s.matchingHostsForInboundLocked(ib.ID)
 	firstLink := ""
 	useSingbox := singboxcfg.IsSingboxProtocol(ib.Protocol)
 	for i := range ib.Clients {
@@ -998,6 +1070,29 @@ func (s *MasterServer) hydrateShareLinksLocked(ib *protocol.InboundSpec) {
 			ib.Clients[i].ShareLink = singboxcfg.BuildClientShareLink(*ib, ib.Clients[i], publicHost)
 		} else {
 			ib.Clients[i].ShareLink = xraycfg.BuildClientShareLink(*ib, ib.Clients[i], publicHost)
+		}
+		if len(hosts) > 0 {
+			hostLinks := make([]protocol.ClientHostLink, 0, len(hosts))
+			for _, h := range hosts {
+				addrs := expandHostAddresses(h.Address)
+				for idx, addr := range addrs {
+					hLink, hRemark, effPort := buildOverriddenClientShareLink(*ib, ib.Clients[i], publicHost, h, addr, idx, len(addrs))
+					if strings.TrimSpace(hLink) == "" {
+						continue
+					}
+					hostLinks = append(hostLinks, protocol.ClientHostLink{
+						HostID:    h.ID,
+						Remark:    hRemark,
+						Address:   addr,
+						Port:      effPort,
+						Tags:      append([]string(nil), h.Tags...),
+						ShareLink: hLink,
+					})
+				}
+			}
+			ib.Clients[i].HostLinks = hostLinks
+		} else {
+			ib.Clients[i].HostLinks = nil
 		}
 		if firstLink == "" && ib.Clients[i].Enable && ib.Clients[i].ShareLink != "" {
 			firstLink = ib.Clients[i].ShareLink
@@ -1433,11 +1528,17 @@ func (s *MasterServer) handleStateExport(w http.ResponseWriter, r *http.Request)
 	if snapshot.Users == nil {
 		snapshot.Users = make(map[string]*protocol.UserSpec)
 	}
+	if snapshot.Hosts == nil {
+		snapshot.Hosts = make(map[string]*protocol.HostOverrideSpec)
+	}
 	if snapshot.GlobalOutbounds == nil {
 		snapshot.GlobalOutbounds = make(map[string]*protocol.GlobalOutboundSpec)
 	}
 	if snapshot.RoutingProfiles == nil {
 		snapshot.RoutingProfiles = make(map[string]*protocol.RoutingProfileSpec)
+	}
+	if snapshot.Balancers == nil {
+		snapshot.Balancers = make(map[string]*protocol.BalancerSpec)
 	}
 	if snapshot.WorkerDefaultOutbound == nil {
 		snapshot.WorkerDefaultOutbound = make(map[string]string)
@@ -1482,8 +1583,11 @@ func (s *MasterServer) handleStateImport(w http.ResponseWriter, r *http.Request)
 		Workers               map[string]*protocol.WorkerInfo         `json:"workers"`
 		Inbounds              map[string]*protocol.InboundSpec        `json:"inbounds"`
 		Users                 map[string]*protocol.UserSpec           `json:"users"`
+		Hosts                 map[string]*protocol.HostOverrideSpec   `json:"hosts"`
 		GlobalOutbounds       map[string]*protocol.GlobalOutboundSpec `json:"globalOutbounds"`
 		RoutingProfiles       map[string]*protocol.RoutingProfileSpec `json:"routingProfiles"`
+		Balancers             map[string]*protocol.BalancerSpec       `json:"balancers"`
+		Observatory           *protocol.ObservatoryConfig             `json:"observatory"`
 		WorkerDefaultOutbound map[string]string                       `json:"workerDefaultOutbound"`
 		Versions              map[string]int64                        `json:"versions"`
 		Outbounds             map[string][]protocol.OutboundSpec      `json:"outbounds"`
@@ -1501,8 +1605,11 @@ func (s *MasterServer) handleStateImport(w http.ResponseWriter, r *http.Request)
 			Workers:               payload.Workers,
 			Inbounds:              payload.Inbounds,
 			Users:                 payload.Users,
+			Hosts:                 payload.Hosts,
 			GlobalOutbounds:       payload.GlobalOutbounds,
 			RoutingProfiles:       payload.RoutingProfiles,
+			Balancers:             payload.Balancers,
+			Observatory:           payload.Observatory,
 			WorkerDefaultOutbound: payload.WorkerDefaultOutbound,
 			Versions:              payload.Versions,
 			Outbounds:             payload.Outbounds,
@@ -1511,8 +1618,8 @@ func (s *MasterServer) handleStateImport(w http.ResponseWriter, r *http.Request)
 	}
 
 	if imported.Workers == nil && imported.Inbounds == nil && imported.Users == nil &&
-		imported.GlobalOutbounds == nil && imported.RoutingProfiles == nil &&
-		imported.Outbounds == nil && imported.Rules == nil {
+		imported.Hosts == nil && imported.GlobalOutbounds == nil && imported.RoutingProfiles == nil &&
+		imported.Balancers == nil && imported.Outbounds == nil && imported.Rules == nil {
 		writeError(w, http.StatusBadRequest, "invalid backup JSON: missing state fields")
 		return
 	}
@@ -1526,11 +1633,17 @@ func (s *MasterServer) handleStateImport(w http.ResponseWriter, r *http.Request)
 	if imported.Users == nil {
 		imported.Users = make(map[string]*protocol.UserSpec)
 	}
+	if imported.Hosts == nil {
+		imported.Hosts = make(map[string]*protocol.HostOverrideSpec)
+	}
 	if imported.GlobalOutbounds == nil {
 		imported.GlobalOutbounds = make(map[string]*protocol.GlobalOutboundSpec)
 	}
 	if imported.RoutingProfiles == nil {
 		imported.RoutingProfiles = make(map[string]*protocol.RoutingProfileSpec)
+	}
+	if imported.Balancers == nil {
+		imported.Balancers = make(map[string]*protocol.BalancerSpec)
 	}
 	if imported.WorkerDefaultOutbound == nil {
 		imported.WorkerDefaultOutbound = make(map[string]string)

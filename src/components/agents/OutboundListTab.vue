@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { reactive, ref } from 'vue';
+import { Activity, Zap } from '@lucide/vue';
 import { request } from '@/lib/http.js';
 import Select from '@/components/ui/Select.vue';
 import Switch from '@/components/ui/Switch.vue';
 import {
   OUTBOUND_IP_STRATEGY_OPTIONS,
   OUTBOUND_PROTOCOL_OPTIONS,
+  countryCodeToFlag,
   formatIPStrategyLabel,
+  formatLatencyBadgeClass,
   splitCommaList,
 } from './constants.js';
-import type { OutboundSpec, WorkerInfo } from './types.js';
+import type { OutboundSpec, OutboundTestResult, WorkerInfo } from './types.js';
 
 const props = defineProps<{
   worker: WorkerInfo | null;
@@ -27,6 +30,45 @@ const importOutboundRemark = ref('');
 const importOutboundDefault = ref(false);
 const savingOutbound = ref(false);
 const showManualOutboundForm = ref(false);
+const testingTag = ref('');
+const testingAll = ref(false);
+const localTests = ref<Record<string, OutboundTestResult>>({});
+
+function getWorkerOutboundTest(ob: OutboundSpec): OutboundTestResult | undefined {
+  return localTests.value[ob.tag] || ob.lastTest;
+}
+
+async function testWorkerOutbounds(tags?: string[]) {
+  const wk = props.worker;
+  if (!wk) return;
+  if (tags?.length === 1) {
+    testingTag.value = tags[0];
+  } else {
+    testingAll.value = true;
+  }
+  try {
+    const res = await request<{ success: boolean; results?: OutboundTestResult[]; error?: string }>(
+      `/api/agent/workers/${encodeURIComponent(wk.id)}/outbounds/test`,
+      { method: 'POST', body: JSON.stringify({ tags: tags || [] }) },
+    );
+    if (!res.success) {
+      emit('flash', res.error || '出站测速失败', true);
+      return;
+    }
+    const next = { ...localTests.value };
+    for (const r of res.results || []) {
+      next[r.tag] = r;
+    }
+    localTests.value = next;
+    const okCount = (res.results || []).filter((r) => r.ok).length;
+    emit('flash', `主机 ${wk.name} 出站检测完成：${okCount}/${(res.results || []).length} 可用`);
+  } catch (err) {
+    emit('flash', err instanceof Error ? err.message : String(err), true);
+  } finally {
+    testingTag.value = '';
+    testingAll.value = false;
+  }
+}
 
 const manualOutbound = reactive({
   protocol: 'socks' as 'socks' | 'wireguard' | 'freedom' | 'blackhole',
@@ -182,13 +224,25 @@ async function deleteOutbound(ob: OutboundSpec) {
       <div class="rounded-md border border-line bg-elevated-card p-3.5 space-y-2.5">
         <div class="flex items-center justify-between gap-2">
           <span class="font-semibold text-fg">一键导入落地节点为链式 Outbound（中转 → 落地）</span>
-          <button
-            type="button"
-            class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
-            @click="showManualOutboundForm = !showManualOutboundForm"
-          >
-            {{ showManualOutboundForm ? '收起手动/WARP表单' : '+ 手动添加 / WARP' }}
-          </button>
+          <div class="flex items-center gap-2">
+            <button
+              v-if="outbounds.length > 0"
+              type="button"
+              :disabled="testingAll"
+              class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+              @click="testWorkerOutbounds()"
+            >
+              <Activity class="h-3.5 w-3.5" :class="testingAll ? 'animate-pulse text-emerald-500' : ''" />
+              {{ testingAll ? '测速中...' : '批量检测延迟/落地' }}
+            </button>
+            <button
+              type="button"
+              class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+              @click="showManualOutboundForm = !showManualOutboundForm"
+            >
+              {{ showManualOutboundForm ? '收起手动/WARP表单' : '+ 手动添加 / WARP' }}
+            </button>
+          </div>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5">
           <input
@@ -289,6 +343,7 @@ async function deleteOutbound(ob: OutboundSpec) {
               <th class="py-2 px-3 font-medium">Tag</th>
               <th class="py-2 px-3 font-medium">协议</th>
               <th class="py-2 px-3 font-medium">备注</th>
+              <th class="py-2 px-3 font-medium whitespace-nowrap">延迟 / 落地</th>
               <th class="py-2 px-3 font-medium">状态</th>
               <th class="py-2 px-3 font-medium text-right">操作</th>
             </tr>
@@ -306,6 +361,43 @@ async function deleteOutbound(ob: OutboundSpec) {
                   {{ formatIPStrategyLabel(ob.domainStrategy) }}
                 </span>
               </td>
+              <td class="py-2.5 px-3 whitespace-nowrap">
+                <template v-if="getWorkerOutboundTest(ob)">
+                  <div
+                    class="inline-flex items-center gap-1.5"
+                    :title="
+                      [
+                        getWorkerOutboundTest(ob)?.exitIp ? `IP: ${getWorkerOutboundTest(ob)?.exitIp}` : '',
+                        getWorkerOutboundTest(ob)?.org ? `Org: ${getWorkerOutboundTest(ob)?.org}` : '',
+                        getWorkerOutboundTest(ob)?.error ? `Err: ${getWorkerOutboundTest(ob)?.error}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                    "
+                  >
+                    <span
+                      class="inline-flex items-center px-1.5 py-0.5 rounded border font-mono text-[11px]"
+                      :class="formatLatencyBadgeClass(getWorkerOutboundTest(ob)!.latencyMs, getWorkerOutboundTest(ob)!.ok)"
+                    >
+                      {{
+                        getWorkerOutboundTest(ob)!.probeMode === 'skipped'
+                          ? '跳过'
+                          : getWorkerOutboundTest(ob)!.ok
+                            ? `${getWorkerOutboundTest(ob)!.latencyMs}ms`
+                            : '失败'
+                      }}
+                    </span>
+                    <span
+                      v-if="getWorkerOutboundTest(ob)?.country"
+                      class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-line bg-inset text-[11px] text-fg"
+                    >
+                      <span>{{ countryCodeToFlag(getWorkerOutboundTest(ob)!.country) }}</span>
+                      <span class="font-mono">{{ getWorkerOutboundTest(ob)!.country }}</span>
+                    </span>
+                  </div>
+                </template>
+                <span v-else class="text-fg-subtle">-</span>
+              </td>
               <td class="py-2.5 px-3">
                 <span
                   v-if="ob.isDefault"
@@ -316,6 +408,15 @@ async function deleteOutbound(ob: OutboundSpec) {
                 <span v-else class="text-fg-muted">备用</span>
               </td>
               <td class="py-2.5 px-3 text-right whitespace-nowrap space-x-1.5">
+                <button
+                  type="button"
+                  :disabled="testingTag === ob.tag || testingAll"
+                  class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+                  @click="testWorkerOutbounds([ob.tag])"
+                >
+                  <Zap class="h-3 w-3" :class="testingTag === ob.tag ? 'animate-pulse text-emerald-500' : ''" />
+                  {{ testingTag === ob.tag ? '测速中' : '测速' }}
+                </button>
                 <button
                   v-if="!ob.isDefault"
                   type="button"

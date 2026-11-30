@@ -7,6 +7,10 @@ export const API_ENDPOINTS = {
   // 认证相关
   LOGIN: '/api/login',
   LOGOUT: '/api/logout',
+  AUTH_2FA_STATUS: '/api/auth/2fa/status',
+  AUTH_2FA_SETUP: '/api/auth/2fa/setup',
+  AUTH_2FA_ENABLE: '/api/auth/2fa/enable',
+  AUTH_2FA_DISABLE: '/api/auth/2fa/disable',
 
   // 数据与设置相关
   DATA: '/api/data',

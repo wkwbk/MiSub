@@ -5,6 +5,7 @@ import { StorageFactory } from '../../storage-adapter.js';
 import { SETTINGS_KEYS } from '../../storage/d1-schema.js';
 import { STORAGE_KEY_SETTINGS } from '../config.js';
 import { listRuleTemplates, STORAGE_KEY_RULE_TEMPLATES, type RuleTemplateItem } from './rule-template-handler.js';
+import { exportMasterAgentStateSnapshot, importMasterAgentStateSnapshot } from './agent-handler.js';
 import { createErrorResponse, createJsonResponse, JSON_BODY_LIMITS, readJsonWithLimit } from '../utils.js';
 
 const BACKUP_TYPE = 'misub-backup';
@@ -24,6 +25,7 @@ interface WebdavBackupConfig {
   remotePath: string;
   filenameTemplate: string;
   backupScope: string;
+  includeAgentState?: boolean;
   autoBackup: boolean;
   interval: string;
   retentionCount: number;
@@ -43,6 +45,7 @@ interface BackupDataSection {
   clients?: unknown;
   publicCores?: unknown;
   publicLinks?: unknown;
+  agentMasterState?: Record<string, unknown> | null;
 }
 
 export interface BackupPayload {
@@ -70,6 +73,7 @@ const DEFAULT_WEBDAV_CONFIG: WebdavBackupConfig = {
   remotePath: '/MiSub',
   filenameTemplate: 'misub-backup-{datetime}.json',
   backupScope: BACKUP_SCOPES.DATA_ONLY,
+  includeAgentState: false,
   autoBackup: false,
   interval: 'daily',
   retentionCount: 7,
@@ -122,6 +126,13 @@ function sanitizeRuntimeSecrets(settings: Record<string, unknown> = {}): Record<
   delete sanitized.lastBackupFile;
   delete sanitized.publicLinks;
   delete sanitized.publicCores;
+  delete sanitized.twoFactor;
+  if (isRecord(sanitized.agentHub)) {
+    sanitized.agentHub = {
+      ...sanitized.agentHub,
+      token: '',
+    };
+  }
   return sanitized;
 }
 
@@ -166,13 +177,15 @@ function stripEntityConfigVersion<T>(items: T[]): T[] {
 
 export async function buildBackupPayload(
   env: Env,
-  options: { scope?: unknown; trigger?: string } = {},
+  options: { scope?: unknown; trigger?: string; includeAgentState?: boolean } = {},
 ): Promise<BackupPayload> {
   const { storageAdapter, storageType } = await getStorage(env);
   const loadedSettings = await storageAdapter.get<Record<string, unknown>>(STORAGE_KEY_SETTINGS);
   const settings = isRecord(loadedSettings) ? loadedSettings : {};
   const backupConfig = normalizeWebdavConfig(settings);
   const scope = normalizeScope(options.scope || backupConfig.backupScope);
+  const includeAgentState =
+    options.includeAgentState !== undefined ? options.includeAgentState : Boolean(backupConfig.includeAgentState);
   const businessData = await readBusinessData(storageAdapter);
 
   const payload: BackupPayload = {
@@ -208,6 +221,18 @@ export async function buildBackupPayload(
     }
     if (publicLinks && typeof publicLinks === 'object') {
       payload.data.publicLinks = cloneJson(publicLinks);
+    }
+  }
+
+  if (includeAgentState) {
+    const agentExport = await exportMasterAgentStateSnapshot(env);
+    if (agentExport.configured) {
+      if (agentExport.ok && agentExport.snapshot) {
+        payload.data.agentMasterState = agentExport.snapshot;
+        payload.agentBackupStatus = 'included';
+      } else {
+        payload.agentBackupStatus = `failed: ${agentExport.error || 'unknown error'}`;
+      }
     }
   }
 
@@ -250,6 +275,7 @@ function normalizeBackupPayload(raw: unknown): BackupPayload {
         publicLinks:
           (rawData.publicLinks && typeof rawData.publicLinks === 'object' ? rawData.publicLinks : null) ||
           (rawSettings && isRecord(rawSettings.publicLinks) ? rawSettings.publicLinks : null),
+        agentMasterState: isRecord(rawData.agentMasterState) ? rawData.agentMasterState : null,
       },
     };
   }
@@ -351,7 +377,7 @@ async function createPreRestoreSnapshot(
 export async function restoreBackupPayload(
   env: Env,
   rawPayload: unknown,
-  options: { scope?: unknown; createSnapshot?: boolean } = {},
+  options: { scope?: unknown; createSnapshot?: boolean; restoreAgentState?: boolean } = {},
 ) {
   const payload = normalizeBackupPayload(rawPayload);
   const scope = normalizeScope(options.scope || payload.scope);
@@ -391,15 +417,27 @@ export async function restoreBackupPayload(
     }
   }
 
+  let agentRestored = false;
+  let agentRestoreWarning = '';
+  if (options.restoreAgentState !== false && isRecord(payload.data.agentMasterState)) {
+    const agentResult = await importMasterAgentStateSnapshot(env, payload.data.agentMasterState);
+    agentRestored = agentResult.ok;
+    if (!agentResult.ok && agentResult.error) {
+      agentRestoreWarning = agentResult.error;
+    }
+  }
+
   return {
     success: true,
-    message: '备份已恢复',
+    message: agentRestoreWarning ? `备份已恢复（Master Agent 恢复提示: ${agentRestoreWarning}）` : '备份已恢复',
     scope,
     restored: {
       subscriptions: payload.data.subscriptions.length,
       profiles: payload.data.profiles.length,
       ruleTemplates: payload.data.ruleTemplates.length,
       settings: scope === BACKUP_SCOPES.DATA_AND_SETTINGS && !!payload.data.settings,
+      agentMasterState: agentRestored,
+      ...(agentRestoreWarning ? { agentRestoreWarning } : {}),
     },
   };
 }
@@ -546,20 +584,28 @@ export async function performWebdavBackup(env: Env, options: { scope?: unknown; 
       }
     }
 
+    const backupMsg =
+      payload.agentBackupStatus === 'included'
+        ? '备份成功（含 Master 状态）'
+        : typeof payload.agentBackupStatus === 'string' && payload.agentBackupStatus.startsWith('failed:')
+          ? `备份成功（Master 状态跳过: ${payload.agentBackupStatus.slice(8)}）`
+          : '备份成功';
+
     await updateBackupStatus(env, {
       lastBackupAt: payload.exportedAt,
       lastBackupStatus: 'success',
-      lastBackupMessage: '备份成功',
+      lastBackupMessage: backupMsg,
       lastBackupFile: remotePath,
     });
 
     return {
       success: true,
-      message: '备份成功',
+      message: backupMsg,
       file: remotePath,
       size: body.length,
       scope: payload.scope,
       timestamp: payload.exportedAt,
+      agentBackupStatus: payload.agentBackupStatus,
     };
   } catch (error: unknown) {
     await updateBackupStatus(env, {

@@ -60,6 +60,8 @@ import { handleAppStoreReleaseRequest, handleGithubReleaseRequest } from './hand
 import { handleParseSubscription } from './handlers/parse-subscription-handler.js';
 import { handleShortLinkCreate, handleShortLinkTest } from './handlers/shortlink-handler.js';
 import {
+  handleAgentBalancers,
+  handleAgentBalancerToggle,
   handleAgentCloudflareConfig,
   handleAgentCloudflareDns,
   handleAgentCloudflareZones,
@@ -67,7 +69,10 @@ import {
   handleAgentConfigSave,
   handleAgentGlobalOutboundToggle,
   handleAgentGlobalOutbounds,
+  handleAgentGlobalOutboundsTest,
   handleAgentHealth,
+  handleAgentHostToggle,
+  handleAgentHosts,
   handleAgentInboundClientOp,
   handleAgentInboundCreate,
   handleAgentInboundDelete,
@@ -80,11 +85,13 @@ import {
   handleAgentMasterCerts,
   handleAgentNotifyConfig,
   handleAgentNotifyTest,
+  handleAgentObservatory,
   handleAgentProbe,
   handleAgentRealityKeyPair,
   handleAgentResetTraffic,
   handleAgentRoutingProfileToggle,
   handleAgentRoutingProfiles,
+  handleAgentRoutingTest,
   handleAgentStateExport,
   handleAgentStateImport,
   handleAgentUUID,
@@ -102,9 +109,16 @@ import {
   handleAgentWorkerLogs,
   handleAgentWorkerNetDiag,
   handleAgentWorkerOutbounds,
+  handleAgentWorkerOutboundsTest,
   handleAgentWorkerRouting,
   handleAgentWorkers,
 } from './handlers/agent-handler.js';
+import {
+  handleTwoFactorDisable,
+  handleTwoFactorEnable,
+  handleTwoFactorSetup,
+  handleTwoFactorStatus,
+} from './handlers/totp-handler.js';
 import {
   handleNodeCreate,
   handleNodeDelete,
@@ -330,6 +344,11 @@ function createApiRouter() {
   // --- 以下为管理员会话保护路由 ---
   apiApp.use('*', adminAuthMiddleware);
 
+  apiApp.get('/auth/2fa/status', (c) => handleTwoFactorStatus(c.env));
+  apiApp.post('/auth/2fa/setup', (c) => handleTwoFactorSetup(c.req.raw, c.env));
+  apiApp.post('/auth/2fa/enable', (c) => handleTwoFactorEnable(c.req.raw, c.env));
+  apiApp.post('/auth/2fa/disable', (c) => handleTwoFactorDisable(c.req.raw, c.env));
+
   apiApp.all('/clients', (c) => handleClientRequest(c.req.raw, c.env));
   apiApp.all('/clients/*', (c) => handleClientRequest(c.req.raw, c.env));
   apiApp.all('/public_cores', (c) => handlePublicCoresRequest(c.req.raw, c.env));
@@ -506,6 +525,9 @@ function createApiRouter() {
   apiApp.get('/agent/workers/:workerId/outbounds', (c) =>
     handleAgentWorkerOutbounds(c.req.raw, c.env, c.req.param('workerId')),
   );
+  apiApp.post('/agent/workers/:workerId/outbounds/test', (c) =>
+    handleAgentWorkerOutboundsTest(c.req.raw, c.env, c.req.param('workerId')),
+  );
   apiApp.post('/agent/workers/:workerId/outbounds', (c) =>
     handleAgentWorkerOutbounds(c.req.raw, c.env, c.req.param('workerId')),
   );
@@ -598,7 +620,23 @@ function createApiRouter() {
   apiApp.post('/agent/users/:id/reset-traffic', (c) =>
     handleAgentUserResetTraffic(c.req.raw, c.env, c.req.param('id'), getBoundContext(c.req.raw, c.env)),
   );
+  apiApp.get('/agent/hosts', (c) =>
+    handleAgentHosts(c.req.raw, c.env, undefined, getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.post('/agent/hosts', (c) =>
+    handleAgentHosts(c.req.raw, c.env, undefined, getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.put('/agent/hosts/:id', (c) =>
+    handleAgentHosts(c.req.raw, c.env, c.req.param('id'), getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.delete('/agent/hosts/:id', (c) =>
+    handleAgentHosts(c.req.raw, c.env, c.req.param('id'), getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.post('/agent/hosts/:id/toggle', (c) =>
+    handleAgentHostToggle(c.req.raw, c.env, c.req.param('id'), getBoundContext(c.req.raw, c.env)),
+  );
   apiApp.get('/agent/outbounds', (c) => handleAgentGlobalOutbounds(c.req.raw, c.env));
+  apiApp.post('/agent/outbounds/test', (c) => handleAgentGlobalOutboundsTest(c.req.raw, c.env));
   apiApp.post('/agent/outbounds', (c) => handleAgentGlobalOutbounds(c.req.raw, c.env));
   apiApp.put('/agent/outbounds/:id', (c) =>
     handleAgentGlobalOutbounds(c.req.raw, c.env, c.req.param('id')),
@@ -620,6 +658,20 @@ function createApiRouter() {
   apiApp.post('/agent/routing-profiles/:id/toggle', (c) =>
     handleAgentRoutingProfileToggle(c.req.raw, c.env, c.req.param('id')),
   );
+  apiApp.get('/agent/balancers', (c) => handleAgentBalancers(c.req.raw, c.env));
+  apiApp.post('/agent/balancers', (c) => handleAgentBalancers(c.req.raw, c.env));
+  apiApp.put('/agent/balancers/:id', (c) =>
+    handleAgentBalancers(c.req.raw, c.env, c.req.param('id')),
+  );
+  apiApp.delete('/agent/balancers/:id', (c) =>
+    handleAgentBalancers(c.req.raw, c.env, c.req.param('id')),
+  );
+  apiApp.post('/agent/balancers/:id/toggle', (c) =>
+    handleAgentBalancerToggle(c.req.raw, c.env, c.req.param('id')),
+  );
+  apiApp.get('/agent/observatory', (c) => handleAgentObservatory(c.req.raw, c.env));
+  apiApp.post('/agent/observatory', (c) => handleAgentObservatory(c.req.raw, c.env));
+  apiApp.post('/agent/routing/test', (c) => handleAgentRoutingTest(c.req.raw, c.env));
   apiApp.post('/agent/xray/reality-keypair', (c) => handleAgentRealityKeyPair(c.env));
   apiApp.get('/agent/xray/uuid', (c) => handleAgentUUID(c.env));
   apiApp.post('/agent/probe', (c) => handleAgentProbe(c.req.raw, c.env));

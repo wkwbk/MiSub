@@ -313,6 +313,9 @@ func appendSecurityQuery(q url.Values, sec string, stream protocol.StreamSetting
 			if len(stream.TLSSettings.ALPN) > 0 {
 				q.Set("alpn", strings.Join(stream.TLSSettings.ALPN, ","))
 			}
+			if strings.TrimSpace(stream.TLSSettings.Fingerprint) != "" {
+				q.Set("fp", strings.TrimSpace(stream.TLSSettings.Fingerprint))
+			}
 		}
 	case "reality":
 		if stream.RealitySettings != nil {
@@ -344,7 +347,7 @@ func RenderXrayConfig(
 	outbounds []protocol.OutboundSpec,
 	rules []protocol.RoutingRuleSpec,
 ) (string, error) {
-	return RenderXrayConfigAt(inbounds, outbounds, rules, time.Now().UnixMilli())
+	return RenderXrayConfigFull(inbounds, outbounds, rules, nil, nil, time.Now().UnixMilli())
 }
 
 // RenderXrayConfigAt produces a complete Xray-core JSON configuration evaluated at nowMs,
@@ -353,6 +356,18 @@ func RenderXrayConfigAt(
 	inbounds []protocol.InboundSpec,
 	outbounds []protocol.OutboundSpec,
 	rules []protocol.RoutingRuleSpec,
+	nowMs int64,
+) (string, error) {
+	return RenderXrayConfigFull(inbounds, outbounds, rules, nil, nil, nowMs)
+}
+
+// RenderXrayConfigFull produces a complete Xray-core JSON configuration including balancers and observatory settings.
+func RenderXrayConfigFull(
+	inbounds []protocol.InboundSpec,
+	outbounds []protocol.OutboundSpec,
+	rules []protocol.RoutingRuleSpec,
+	balancers []protocol.BalancerSpec,
+	observatory *protocol.ObservatoryConfig,
 	nowMs int64,
 ) (string, error) {
 	// Always include local dokodemo-door API inbound on 127.0.0.1:10085 for stats/handler gRPC
@@ -504,6 +519,44 @@ func RenderXrayConfigAt(
 		renderedOutbounds = append(renderedOutbounds, entry)
 	}
 
+	validBalancerTags := make(map[string]bool)
+	renderedBalancers := make([]map[string]any, 0, len(balancers))
+	var balancerSelectors []string
+	selectorSeen := make(map[string]bool)
+	hasLeastPing := false
+	hasLeastLoad := false
+	for _, b := range balancers {
+		if !b.Enabled || strings.TrimSpace(b.Tag) == "" || len(b.Selector) == 0 {
+			continue
+		}
+		strategy := strings.TrimSpace(b.Strategy)
+		if strategy == "" {
+			strategy = "random"
+		}
+		if strategy == "leastPing" {
+			hasLeastPing = true
+		} else if strategy == "leastLoad" {
+			hasLeastLoad = true
+		}
+		validBalancerTags[b.Tag] = true
+		item := map[string]any{
+			"tag":      b.Tag,
+			"selector": b.Selector,
+			"strategy": map[string]any{"type": strategy},
+		}
+		if fb := strings.TrimSpace(b.FallbackTag); fb != "" && fb != b.Tag {
+			item["fallbackTag"] = fb
+		}
+		renderedBalancers = append(renderedBalancers, item)
+		for _, sel := range b.Selector {
+			s := strings.TrimSpace(sel)
+			if s != "" && !selectorSeen[s] {
+				selectorSeen[s] = true
+				balancerSelectors = append(balancerSelectors, s)
+			}
+		}
+	}
+
 	// API routing rule must come first so 127.0.0.1:10085 routes to Xray API service
 	renderedRules := make([]map[string]any, 0, len(rules)+2)
 	renderedRules = append(renderedRules, map[string]any{
@@ -527,14 +580,26 @@ func RenderXrayConfigAt(
 				ruleType = "field"
 			}
 			entry := map[string]any{
-				"type":        ruleType,
-				"outboundTag": r.OutboundTag,
+				"type": ruleType,
+			}
+			if bTag := strings.TrimSpace(r.BalancerTag); bTag != "" && validBalancerTags[bTag] {
+				entry["balancerTag"] = bTag
+			} else if strings.TrimSpace(r.OutboundTag) != "" {
+				entry["outboundTag"] = strings.TrimSpace(r.OutboundTag)
+			} else {
+				continue
 			}
 			if len(r.Domain) > 0 {
 				entry["domain"] = r.Domain
 			}
 			if len(r.IP) > 0 {
 				entry["ip"] = r.IP
+			}
+			if strings.TrimSpace(r.Port) != "" {
+				entry["port"] = strings.TrimSpace(r.Port)
+			}
+			if strings.TrimSpace(r.Network) != "" {
+				entry["network"] = strings.TrimSpace(r.Network)
 			}
 			if len(r.InboundTag) > 0 {
 				entry["inboundTag"] = r.InboundTag
@@ -544,6 +609,14 @@ func RenderXrayConfigAt(
 			}
 			renderedRules = append(renderedRules, entry)
 		}
+	}
+
+	routingCfg := map[string]any{
+		"domainStrategy": "AsIs",
+		"rules":          renderedRules,
+	}
+	if len(renderedBalancers) > 0 {
+		routingCfg["balancers"] = renderedBalancers
 	}
 
 	cfg := map[string]any{
@@ -572,10 +645,42 @@ func RenderXrayConfigAt(
 		},
 		"inbounds":  renderedInbounds,
 		"outbounds": renderedOutbounds,
-		"routing": map[string]any{
-			"domainStrategy": "AsIs",
-			"rules":          renderedRules,
-		},
+		"routing":   routingCfg,
+	}
+
+	subjects := balancerSelectors
+	if observatory != nil && len(observatory.SubjectSelector) > 0 {
+		subjects = observatory.SubjectSelector
+	}
+	probeURL := "https://www.gstatic.com/generate_204"
+	probeInterval := "1m"
+	enableConcurrency := false
+	if observatory != nil {
+		if strings.TrimSpace(observatory.ProbeURL) != "" {
+			probeURL = strings.TrimSpace(observatory.ProbeURL)
+		}
+		if strings.TrimSpace(observatory.ProbeInterval) != "" {
+			probeInterval = strings.TrimSpace(observatory.ProbeInterval)
+		}
+		enableConcurrency = observatory.EnableConcurrency
+	}
+	if hasLeastLoad && len(subjects) > 0 {
+		cfg["burstObservatory"] = map[string]any{
+			"subjectSelector": subjects,
+			"pingConfig": map[string]any{
+				"destination": probeURL,
+				"interval":    probeInterval,
+				"sampling":    3,
+				"timeout":     "5s",
+			},
+		}
+	} else if ((observatory != nil && observatory.Enabled) || hasLeastPing) && len(subjects) > 0 {
+		cfg["observatory"] = map[string]any{
+			"subjectSelector":   subjects,
+			"probeUrl":          probeURL,
+			"probeInterval":     probeInterval,
+			"enableConcurrency": enableConcurrency,
+		}
 	}
 
 	data, err := json.MarshalIndent(cfg, "", "  ")
