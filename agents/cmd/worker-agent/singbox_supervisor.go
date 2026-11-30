@@ -123,7 +123,7 @@ func (s *SingboxSupervisor) ApplyConfig(configJSON string) error {
 		s.lastError = err.Error()
 		return err
 	}
-	tmp := s.configPath + ".tmp"
+	tmp := candidateTempPath(s.configPath)
 	if err := os.WriteFile(tmp, []byte(resolved), 0o600); err != nil {
 		s.lastError = err.Error()
 		return err

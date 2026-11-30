@@ -50,6 +50,11 @@ func TestHelperCoreProcess(t *testing.T) {
 		}
 	}
 
+	if !strings.HasSuffix(strings.ToLower(cfgPath), ".json") {
+		fmt.Fprintf(os.Stderr, "core: Failed to get format of %s\n", cfgPath)
+		os.Exit(23)
+	}
+
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to open config %s: %v\n", cfgPath, err)

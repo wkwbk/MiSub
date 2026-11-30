@@ -119,7 +119,6 @@ function submitUpgrade() {
                 ({{ formatCoreVersion(logsMeta.singboxVersion) }})
               </span>
             </span>
-            <span v-if="logsMeta.lastError" class="text-status-danger"> · {{ logsMeta.lastError }}</span>
           </p>
         </div>
         <div class="flex items-center gap-2 shrink-0">
@@ -144,6 +143,9 @@ function submitUpgrade() {
     </template>
     <template #body>
       <div class="space-y-2.5 text-xs">
+        <div v-if="logsMeta.lastError" class="callout-danger font-mono break-words">
+          最近异常: {{ logsMeta.lastError }}
+        </div>
         <div
           v-if="logsMeta.lastCommandResult"
           :class="logsMeta.lastCommandResult.ok ? 'callout-success font-mono' : 'callout-danger font-mono'"

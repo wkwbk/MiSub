@@ -83,6 +83,14 @@ func (s *XraySupervisor) lastGoodPath() string {
 	return s.configPath + ".last-good"
 }
 
+func candidateTempPath(configPath string) string {
+	ext := filepath.Ext(configPath)
+	if ext != "" {
+		return strings.TrimSuffix(configPath, ext) + ".tmp" + ext
+	}
+	return configPath + ".tmp.json"
+}
+
 func (s *XraySupervisor) newCommand(ctx context.Context, binPath string, args ...string) *exec.Cmd {
 	if s.commandFn != nil {
 		return s.commandFn(ctx, binPath, args...)
@@ -138,7 +146,7 @@ func (s *XraySupervisor) ApplyConfig(configJSON string) error {
 		s.lastError = err.Error()
 		return err
 	}
-	tmp := s.configPath + ".tmp"
+	tmp := candidateTempPath(s.configPath)
 	if err := os.WriteFile(tmp, []byte(configJSON), 0o600); err != nil {
 		s.lastError = err.Error()
 		return err
