@@ -129,11 +129,11 @@ async function deleteOutbound(ob: GlobalOutboundSpec) {
         <table class="w-full text-left text-xs border-collapse">
           <thead>
             <tr class="border-b border-line bg-inset/60 text-[11px] text-fg-muted">
-              <th class="w-16 py-2.5 px-3 font-medium whitespace-nowrap">状态</th>
               <th class="py-2.5 px-3 font-medium whitespace-nowrap">Tag</th>
               <th class="py-2.5 px-3 font-medium whitespace-nowrap">协议</th>
               <th class="py-2.5 px-3 font-medium">备注 / 策略</th>
               <th class="py-2.5 px-3 font-medium">生效主机</th>
+              <th class="w-16 py-2.5 px-3 font-medium whitespace-nowrap">启用</th>
               <th class="py-2.5 px-3 font-medium text-right whitespace-nowrap">操作</th>
             </tr>
           </thead>
@@ -144,14 +144,6 @@ async function deleteOutbound(ob: GlobalOutboundSpec) {
               class="border-b border-line/60 last:border-b-0 hover:bg-hover/40 transition-colors"
               :class="ob.enabled ? '' : 'opacity-65'"
             >
-              <td class="py-2.5 px-3 whitespace-nowrap">
-                <Switch
-                  :model-value="ob.enabled"
-                  :disabled="togglingId === ob.id"
-                  :aria-label="`切换全局出站 ${ob.tag} 状态`"
-                  @update:model-value="toggleOutbound(ob)"
-                />
-              </td>
               <td class="py-2.5 px-3 font-mono font-semibold text-fg whitespace-nowrap">
                 {{ ob.tag }}
               </td>
@@ -186,6 +178,16 @@ async function deleteOutbound(ob: GlobalOutboundSpec) {
                   </span>
                 </div>
                 <span v-else class="text-fg-muted">未挂载任何主机</span>
+              </td>
+              <td class="py-2.5 px-3 whitespace-nowrap align-middle">
+                <div class="flex items-center h-7">
+                  <Switch
+                    :model-value="ob.enabled"
+                    :disabled="togglingId === ob.id"
+                    :aria-label="`切换全局出站 ${ob.tag} 状态`"
+                    @update:model-value="toggleOutbound(ob)"
+                  />
+                </div>
               </td>
               <td class="py-2.5 px-3 text-right whitespace-nowrap space-x-1.5">
                 <button

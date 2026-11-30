@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import {
-  ChevronDown,
-  ChevronRight,
+  Check,
   Copy,
   Layers,
+  Link2,
+  Minus,
   Pencil,
   Plus,
   QrCode,
@@ -17,6 +18,7 @@ import {
 import { formatBytes } from '@misub/core/utils/format-utils.js';
 import { request } from '@/lib/http.js';
 import { copyTextToClipboard } from '@/utils/clipboard.js';
+import Modal from '@/components/ui/Modal.vue';
 import Select from '@/components/ui/Select.vue';
 import Switch from '@/components/ui/Switch.vue';
 import MoreActionsMenu from '@/components/shared/MoreActionsMenu.vue';
@@ -42,10 +44,12 @@ const emit = defineEmits<{
 
 const searchQuery = ref('');
 const statusFilter = ref<'all' | 'active' | 'disabled' | 'expired' | 'quota'>('all');
-const expandedIds = ref<Record<string, boolean>>({});
+const linksModalUserId = ref('');
 const selectedIds = ref<string[]>([]);
 const togglingUserId = ref('');
 const batchBusy = ref(false);
+
+const linksModalUser = computed(() => props.users.find((u) => u.id === linksModalUserId.value) || null);
 
 const STATUS_FILTER_OPTIONS = [
   { value: 'all', label: '全部状态' },
@@ -103,6 +107,9 @@ watch(
 const allSelected = computed(
   () => filteredUsers.value.length > 0 && filteredUsers.value.every((u) => selectedIds.value.includes(u.id)),
 );
+const someSelected = computed(
+  () => filteredUsers.value.some((u) => selectedIds.value.includes(u.id)) && !allSelected.value,
+);
 
 function toggleSelectAll() {
   if (allSelected.value) {
@@ -123,8 +130,8 @@ function toggleSelectId(id: string) {
   }
 }
 
-function toggleExpand(id: string) {
-  expandedIds.value[id] = !expandedIds.value[id];
+function openLinksModal(user: UserSpec) {
+  linksModalUserId.value = user.id;
 }
 
 async function toggleUserEnable(user: UserSpec) {
@@ -370,351 +377,399 @@ async function copyAllLinks(user: UserSpec) {
         </div>
       </div>
 
-      <!-- Expandable Global Users Table -->
+      <!-- Global Users Table -->
       <div class="rounded-md border border-line bg-elevated-card overflow-hidden">
         <div class="overflow-x-auto">
           <table class="w-full text-left text-xs border-collapse">
             <thead>
               <tr class="border-b border-line bg-inset/60 text-[11px] text-fg-muted">
-                <th class="w-16 py-2.5 px-3 font-medium whitespace-nowrap">
-                  <input
-                    type="checkbox"
-                    :checked="allSelected"
+                <th class="w-10 py-2.5 px-3 font-medium whitespace-nowrap">
+                  <button
+                    type="button"
+                    role="checkbox"
+                    :aria-checked="allSelected ? 'true' : someSelected ? 'mixed' : 'false'"
                     aria-label="全选用户"
-                    class="h-3.5 w-3.5 rounded border-line bg-inset accent-emerald-500 align-middle cursor-pointer"
-                    @change="toggleSelectAll"
-                  />
+                    class="inline-flex h-4 w-4 items-center justify-center rounded-[4px] border align-middle transition-colors"
+                    :class="
+                      allSelected || someSelected
+                        ? 'border-accent bg-accent text-accent-fg'
+                        : 'border-line-strong bg-inset hover:border-fg-muted'
+                    "
+                    @click="toggleSelectAll"
+                  >
+                    <Check v-if="allSelected" class="h-3 w-3 stroke-[2.5]" />
+                    <Minus v-else-if="someSelected" class="h-3 w-3 stroke-[2.5]" />
+                  </button>
                 </th>
-                <th class="py-2.5 px-2 font-medium whitespace-nowrap">状态</th>
                 <th class="py-2.5 px-3 font-medium">用户</th>
                 <th class="py-2.5 px-3 font-medium whitespace-nowrap">授权入站</th>
                 <th class="py-2.5 px-3 font-medium min-w-[200px]">共享流量 / 配额</th>
                 <th class="py-2.5 px-3 font-medium whitespace-nowrap">到期</th>
                 <th class="py-2.5 px-3 font-medium whitespace-nowrap">订阅同步</th>
+                <th class="w-16 py-2.5 px-3 font-medium whitespace-nowrap">启用</th>
                 <th class="py-2.5 px-3 font-medium text-right whitespace-nowrap">操作</th>
               </tr>
             </thead>
             <tbody>
-              <template v-for="u in filteredUsers" :key="u.id">
-                <tr
-                  class="border-b border-line/60 last:border-b-0 hover:bg-hover/40 transition-colors"
-                  :class="u.enable ? '' : 'opacity-70'"
-                >
-                  <td class="py-2.5 px-3 whitespace-nowrap">
-                    <div class="inline-flex items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        :checked="selectedIds.includes(u.id)"
-                        :aria-label="`选择用户 ${u.email}`"
-                        class="h-3.5 w-3.5 rounded border-line bg-inset accent-emerald-500 shrink-0 cursor-pointer"
-                        @change="toggleSelectId(u.id)"
-                      />
+              <tr
+                v-for="u in filteredUsers"
+                :key="u.id"
+                class="border-b border-line/60 last:border-b-0 hover:bg-hover/40 transition-colors"
+                :class="u.enable ? '' : 'opacity-70'"
+              >
+                <td class="py-2.5 px-3 whitespace-nowrap">
+                  <button
+                    type="button"
+                    role="checkbox"
+                    :aria-checked="selectedIds.includes(u.id) ? 'true' : 'false'"
+                    :aria-label="`选择用户 ${u.email}`"
+                    class="inline-flex h-4 w-4 items-center justify-center rounded-[4px] border align-middle transition-colors"
+                    :class="
+                      selectedIds.includes(u.id)
+                        ? 'border-accent bg-accent text-accent-fg'
+                        : 'border-line-strong bg-inset hover:border-fg-muted'
+                    "
+                    @click="toggleSelectId(u.id)"
+                  >
+                    <Check v-if="selectedIds.includes(u.id)" class="h-3 w-3 stroke-[2.5]" />
+                  </button>
+                </td>
+
+                <td class="py-2.5 px-3 min-w-[160px]">
+                  <div class="flex flex-col gap-0.5">
+                    <div class="inline-flex items-center gap-1.5 flex-wrap">
                       <button
                         type="button"
-                        class="inline-flex h-6 w-6 items-center justify-center rounded border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
-                        :aria-label="`${expandedIds[u.id] ? '收起' : '展开'} ${u.email} 节点链接`"
-                        @click="toggleExpand(u.id)"
+                        class="font-semibold text-fg hover:underline text-left"
+                        title="查看节点链接与二维码"
+                        @click="openLinksModal(u)"
                       >
-                        <ChevronDown v-if="expandedIds[u.id]" class="h-3.5 w-3.5" />
-                        <ChevronRight v-else class="h-3.5 w-3.5" />
+                        {{ u.email }}
                       </button>
-                    </div>
-                  </td>
-
-                  <td class="py-2.5 px-2 whitespace-nowrap">
-                    <div class="inline-flex items-center gap-2">
-                      <Switch
-                        :model-value="u.enable"
-                        :disabled="togglingUserId === u.id"
-                        :aria-label="`切换用户 ${u.email} 启停状态`"
-                        @update:model-value="toggleUserEnable(u)"
-                      />
                       <span
-                        class="inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium"
-                        :class="
-                          isQuotaExceeded(u) || isClientExpired(u)
-                            ? 'bg-status-danger-bg text-status-danger border-status-danger-border'
-                            : u.enable
-                              ? 'bg-status-success-bg text-status-success border-status-success-border'
-                              : 'bg-hover text-fg-muted border-line'
-                        "
+                        v-if="isQuotaExceeded(u) || isClientExpired(u)"
+                        class="inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium bg-status-danger-bg text-status-danger border-status-danger-border"
                       >
-                        {{
-                          isQuotaExceeded(u)
-                            ? '超限停用'
-                            : isClientExpired(u)
-                              ? '已过期'
-                              : u.enable
-                                ? '启用中'
-                                : '已停用'
-                        }}
+                        {{ isQuotaExceeded(u) ? '超限停用' : '已过期' }}
+                      </span>
+                      <span
+                        v-if="u.online"
+                        class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-status-success-border bg-status-success-bg text-status-success text-[10px] font-medium"
+                        :title="(u.onlineWorkers || []).length > 0 ? `活跃主机: ${(u.onlineWorkers || []).join(', ')}` : '当前在线'"
+                      >
+                        <span class="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                        在线{{ (u.onlineWorkers || []).length > 1 ? ` · ${u.onlineWorkers?.length}` : '' }}
+                      </span>
+                      <span
+                        v-if="(u.maxOnlineIps || 0) > 0"
+                        class="px-1.5 py-0.5 rounded border border-line bg-hover text-fg-muted font-mono text-[10px]"
+                        :title="`全网限制同时在线 IP 数 ≤ ${u.maxOnlineIps} 个`"
+                      >
+                        ≤ {{ u.maxOnlineIps }} IP
                       </span>
                     </div>
-                  </td>
+                    <span v-if="u.note" class="text-[11px] text-fg-muted truncate max-w-[240px]">
+                      {{ u.note }}
+                    </span>
+                  </div>
+                </td>
 
-                  <td class="py-2.5 px-3 min-w-[160px]">
-                    <div class="flex flex-col gap-0.5">
-                      <div class="inline-flex items-center gap-1.5 flex-wrap">
-                        <button
-                          type="button"
-                          class="font-semibold text-fg hover:underline text-left"
-                          @click="toggleExpand(u.id)"
-                        >
-                          {{ u.email }}
-                        </button>
-                        <span
-                          v-if="u.online"
-                          class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-status-success-border bg-status-success-bg text-status-success text-[10px] font-medium"
-                          :title="(u.onlineWorkers || []).length > 0 ? `活跃主机: ${(u.onlineWorkers || []).join(', ')}` : '当前在线'"
-                        >
-                          <span class="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                          在线{{ (u.onlineWorkers || []).length > 1 ? ` · ${u.onlineWorkers?.length}` : '' }}
-                        </span>
-                        <span
-                          v-if="(u.maxOnlineIps || 0) > 0"
-                          class="px-1.5 py-0.5 rounded border border-line bg-hover text-fg-muted font-mono text-[10px]"
-                          :title="`全网限制同时在线 IP 数 ≤ ${u.maxOnlineIps} 个`"
-                        >
-                          ≤ {{ u.maxOnlineIps }} IP
-                        </span>
-                      </div>
-                      <span v-if="u.note" class="text-[11px] text-fg-muted truncate max-w-[240px]">
-                        {{ u.note }}
-                      </span>
-                    </div>
-                  </td>
+                <td class="py-2.5 px-3 whitespace-nowrap">
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-line bg-inset/60 text-xs font-mono text-fg hover:border-line-strong hover:bg-hover transition-colors"
+                    title="点击配置该用户的入站授权范围"
+                    @click="emit('edit-inbounds', u)"
+                  >
+                    <Layers class="h-3 w-3 text-fg-muted" />
+                    <span>
+                      {{
+                        u.inboundScope === 'all'
+                          ? `全部 · ${(u.links || []).length}`
+                          : u.inboundScope === 'workers'
+                            ? `按主机 · ${(u.links || []).length}`
+                            : u.inboundScope === 'protocols'
+                              ? `按协议 · ${(u.links || []).length}`
+                              : `${(u.links || []).length} 个入站`
+                      }}
+                    </span>
+                  </button>
+                </td>
 
-                  <td class="py-2.5 px-3 whitespace-nowrap">
+                <td class="py-2.5 px-3">
+                  <div class="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                    <span class="whitespace-nowrap">
+                      <span class="text-fg-muted mr-1">↑</span><span class="text-fg">{{ formatBytes(u.up || 0) }}</span>
+                      <span class="text-fg-subtle mx-1.5">/</span>
+                      <span class="text-fg-muted mr-1">↓</span><span class="text-fg">{{ formatBytes(u.down || 0) }}</span>
+                    </span>
+                    <span class="text-fg-muted">
+                      {{
+                        u.totalGB > 0
+                          ? `${formatBytes((u.up || 0) + (u.down || 0))} / ${formatBytes(u.totalGB)}`
+                          : `共 ${formatBytes((u.up || 0) + (u.down || 0))} · 不限`
+                      }}
+                    </span>
+                  </div>
+                  <div v-if="u.totalGB > 0" class="mt-1 h-1.5 w-full rounded-full bg-line overflow-hidden">
+                    <div
+                      class="h-full rounded-full transition-all"
+                      :class="
+                        getUsagePercent(u) >= 100
+                          ? 'bg-rose-500'
+                          : getUsagePercent(u) >= 80
+                            ? 'bg-amber-500'
+                            : 'bg-emerald-500'
+                      "
+                      :style="{ width: `${getUsagePercent(u)}%` }"
+                    />
+                  </div>
+                  <div v-if="(u.resetDay || 0) > 0" class="mt-1 text-[10px] text-fg-muted font-mono">
+                    每月 {{ u.resetDay }} 日重置流量
+                  </div>
+                </td>
+
+                <td class="py-2.5 px-3 whitespace-nowrap">
+                  <span
+                    :class="getExpiryBadge(u.expiryTime).cls"
+                    class="px-2 py-0.5 rounded-md text-[11px]"
+                    :title="u.expiryTime > 0 ? new Date(u.expiryTime).toLocaleString() : '永不过期'"
+                  >
+                    {{ getExpiryBadge(u.expiryTime).label }}
+                  </span>
+                </td>
+
+                <td class="py-2.5 px-3 whitespace-nowrap">
+                  <span :class="u.subSync ? 'text-fg font-medium' : 'text-fg-muted'">
+                    {{ u.subSync ? '已开启' : '未开启' }}
+                  </span>
+                </td>
+
+                <td class="py-2.5 px-3 whitespace-nowrap align-middle">
+                  <div class="flex items-center h-7">
+                    <Switch
+                      :model-value="u.enable"
+                      :disabled="togglingUserId === u.id"
+                      :aria-label="`切换用户 ${u.email} 启停状态`"
+                      @update:model-value="toggleUserEnable(u)"
+                    />
+                  </div>
+                </td>
+
+                <td class="py-2.5 px-3 text-right whitespace-nowrap">
+                  <div class="inline-flex items-center justify-end gap-1.5">
                     <button
                       type="button"
-                      class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-line bg-inset/60 text-xs font-mono text-fg hover:border-line-strong hover:bg-hover transition-colors"
-                      title="点击编辑该用户的入站授权范围"
-                      @click="emit('edit-inbounds', u)"
+                      class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+                      title="查看节点链接与二维码"
+                      @click="openLinksModal(u)"
                     >
-                      <Layers class="h-3 w-3 text-fg-muted" />
-                      <span>
-                        {{
-                          u.inboundScope === 'all'
-                            ? `全部 · ${(u.links || []).length}`
-                            : u.inboundScope === 'workers'
-                              ? `按主机 · ${(u.links || []).length}`
-                              : u.inboundScope === 'protocols'
-                                ? `按协议 · ${(u.links || []).length}`
-                                : `${(u.links || []).length} 个入站`
-                        }}
-                      </span>
+                      <Link2 class="h-3 w-3" />
+                      链接
                     </button>
-                  </td>
-
-                  <td class="py-2.5 px-3">
-                    <div class="flex items-center justify-between gap-2 text-[11px] font-mono">
-                      <span class="text-fg">
-                        ↑ {{ formatBytes(u.up || 0) }} / ↓ {{ formatBytes(u.down || 0) }}
-                      </span>
-                      <span class="text-fg-muted">
-                        {{
-                          u.totalGB > 0
-                            ? `${formatBytes((u.up || 0) + (u.down || 0))} / ${formatBytes(u.totalGB)}`
-                            : `共 ${formatBytes((u.up || 0) + (u.down || 0))} · 不限`
-                        }}
-                      </span>
-                    </div>
-                    <div v-if="u.totalGB > 0" class="mt-1 h-1.5 w-full rounded-full bg-line overflow-hidden">
-                      <div
-                        class="h-full rounded-full transition-all"
-                        :class="
-                          getUsagePercent(u) >= 100
-                            ? 'bg-rose-500'
-                            : getUsagePercent(u) >= 80
-                              ? 'bg-amber-500'
-                              : 'bg-emerald-500'
-                        "
-                        :style="{ width: `${getUsagePercent(u)}%` }"
-                      />
-                    </div>
-                    <div v-if="(u.resetDay || 0) > 0" class="mt-1 text-[10px] text-fg-muted font-mono">
-                      每月 {{ u.resetDay }} 日重置流量
-                    </div>
-                  </td>
-
-                  <td class="py-2.5 px-3 whitespace-nowrap">
-                    <span
-                      :class="getExpiryBadge(u.expiryTime).cls"
-                      class="px-2 py-0.5 rounded-md text-[11px]"
-                      :title="u.expiryTime > 0 ? new Date(u.expiryTime).toLocaleString() : '永不过期'"
+                    <button
+                      type="button"
+                      class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+                      @click="emit('edit', u)"
                     >
-                      {{ getExpiryBadge(u.expiryTime).label }}
-                    </span>
-                  </td>
-
-                  <td class="py-2.5 px-3 whitespace-nowrap">
-                    <span :class="u.subSync ? 'text-fg font-medium' : 'text-fg-muted'">
-                      {{ u.subSync ? '已开启' : '未开启' }}
-                    </span>
-                  </td>
-
-                  <td class="py-2.5 px-3 text-right whitespace-nowrap">
-                    <div class="inline-flex items-center justify-end gap-1.5">
-                      <button
-                        type="button"
-                        class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
-                        @click="emit('edit', u)"
-                      >
-                        <Pencil class="h-3 w-3" />
-                        编辑
-                      </button>
-                      <MoreActionsMenu
-                        trigger-class="h-7 w-7 border-line"
-                        menu-width-class="w-40"
-                        :aria-label="`用户 ${u.email} 更多操作`"
-                      >
-                        <template #menu="{ close }">
-                          <button
-                            type="button"
-                            class="w-full px-3 py-2 rounded text-left text-xs flex items-center gap-2 text-fg-muted hover:bg-hover hover:text-fg transition-colors"
-                            @click="
-                              close();
-                              emit('edit-inbounds', u);
-                            "
-                          >
-                            <Layers class="h-3.5 w-3.5 shrink-0" />
-                            管理授权入站
-                          </button>
-                          <button
-                            type="button"
-                            class="w-full px-3 py-2 rounded text-left text-xs flex items-center gap-2 text-fg-muted hover:bg-hover hover:text-fg transition-colors"
-                            @click="
-                              close();
-                              copyAllLinks(u);
-                            "
-                          >
-                            <Copy class="h-3.5 w-3.5 shrink-0" />
-                            复制全部链接
-                          </button>
-                          <button
-                            type="button"
-                            class="w-full px-3 py-2 rounded text-left text-xs flex items-center gap-2 text-fg-muted hover:bg-hover hover:text-fg transition-colors"
-                            @click="
-                              close();
-                              resetUserTraffic(u);
-                            "
-                          >
-                            <RotateCcw class="h-3.5 w-3.5 shrink-0" />
-                            重置用户流量
-                          </button>
-                          <div class="my-1 border-t border-line" />
-                          <button
-                            type="button"
-                            class="w-full px-3 py-2 rounded text-left text-xs flex items-center gap-2 text-status-danger hover:bg-status-danger-bg transition-colors"
-                            @click="
-                              close();
-                              deleteUser(u);
-                            "
-                          >
-                            <Trash2 class="h-3.5 w-3.5 shrink-0" />
-                            删除用户
-                          </button>
-                        </template>
-                      </MoreActionsMenu>
-                    </div>
-                  </td>
-                </tr>
-
-                <!-- Expanded Authorized Inbounds & Share Links -->
-                <tr v-if="expandedIds[u.id]" class="border-b border-line bg-inset/30">
-                  <td colspan="8" class="p-0">
-                    <div
-                      v-if="(u.links || []).length === 0"
-                      class="px-10 py-3 flex items-center justify-between gap-3 text-xs text-fg-muted"
+                      <Pencil class="h-3 w-3" />
+                      编辑
+                    </button>
+                    <MoreActionsMenu
+                      trigger-class="h-7 w-7 border-line"
+                      menu-width-class="w-36"
+                      :aria-label="`用户 ${u.email} 更多操作`"
                     >
-                      <span>该用户尚未授权任何入站，点击右侧按钮勾选分配主机与入站。</span>
-                      <button
-                        type="button"
-                        class="inline-flex h-7 px-2.5 items-center gap-1 rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
-                        @click="emit('edit-inbounds', u)"
-                      >
-                        <Layers class="h-3 w-3" />
-                        分配入站
-                      </button>
-                    </div>
-
-                    <div v-else class="px-4 py-2.5">
-                      <div class="rounded-md border border-line/70 bg-surface/60 overflow-x-auto">
-                        <table class="w-full text-left text-xs border-collapse">
-                          <thead>
-                            <tr class="border-b border-line/70 bg-inset/50 text-[11px] text-fg-muted">
-                              <th class="py-2 px-3 font-medium">主机</th>
-                              <th class="py-2 px-3 font-medium">入站名称</th>
-                              <th class="py-2 px-3 font-medium">协议 / 端口</th>
-                              <th class="py-2 px-3 font-medium">入站状态</th>
-                              <th class="py-2 px-3 font-medium text-right">节点链接</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            <tr
-                              v-for="link in u.links || []"
-                              :key="link.inboundId"
-                              class="border-b border-line/40 last:border-0 hover:bg-hover/40 transition-colors"
-                            >
-                              <td class="py-2 px-3 font-medium text-fg whitespace-nowrap">
-                                {{ link.workerName }}
-                              </td>
-                              <td class="py-2 px-3 text-fg">
-                                {{ link.remark }}
-                              </td>
-                              <td class="py-2 px-3 whitespace-nowrap font-mono">
-                                <span class="px-1.5 py-0.5 rounded border border-line bg-hover text-fg uppercase text-[11px]">
-                                  {{ link.protocol }}
-                                </span>
-                                <span class="ml-1.5 text-fg-muted">:{{ link.port }}</span>
-                              </td>
-                              <td class="py-2 px-3 whitespace-nowrap">
-                                <span
-                                  class="inline-flex items-center px-2 py-0.5 rounded-md border text-[11px]"
-                                  :class="
-                                    link.enabled
-                                      ? 'bg-status-success-bg text-status-success border-status-success-border'
-                                      : 'bg-hover text-fg-muted border-line'
-                                  "
-                                >
-                                  {{ link.enabled ? '运行中' : '已停用' }}
-                                </span>
-                              </td>
-                              <td class="py-2 px-3 text-right whitespace-nowrap">
-                                <div class="inline-flex items-center justify-end gap-1">
-                                  <button
-                                    v-if="link.shareLink"
-                                    type="button"
-                                    class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-line bg-transparent text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
-                                    title="查看二维码"
-                                    aria-label="查看二维码"
-                                    @click="emit('user-qr', u, link)"
-                                  >
-                                    <QrCode class="h-3.5 w-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    class="inline-flex h-7 px-2.5 items-center justify-center gap-1 rounded-md border border-line bg-transparent text-xs text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-40"
-                                    :disabled="!link.shareLink"
-                                    @click="copyShareLink(link.shareLink)"
-                                  >
-                                    <Copy class="h-3 w-3" />
-                                    复制链接
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  </td>
-                </tr>
-              </template>
+                      <template #menu="{ close }">
+                        <button
+                          type="button"
+                          class="w-full px-3 py-2 rounded text-left text-xs flex items-center gap-2 text-fg-muted hover:bg-hover hover:text-fg transition-colors"
+                          @click="
+                            close();
+                            copyAllLinks(u);
+                          "
+                        >
+                          <Copy class="h-3.5 w-3.5 shrink-0" />
+                          复制全部链接
+                        </button>
+                        <button
+                          type="button"
+                          class="w-full px-3 py-2 rounded text-left text-xs flex items-center gap-2 text-fg-muted hover:bg-hover hover:text-fg transition-colors"
+                          @click="
+                            close();
+                            resetUserTraffic(u);
+                          "
+                        >
+                          <RotateCcw class="h-3.5 w-3.5 shrink-0" />
+                          重置用户流量
+                        </button>
+                        <div class="my-1 border-t border-line" />
+                        <button
+                          type="button"
+                          class="w-full px-3 py-2 rounded text-left text-xs flex items-center gap-2 text-status-danger hover:bg-status-danger-bg transition-colors"
+                          @click="
+                            close();
+                            deleteUser(u);
+                          "
+                        >
+                          <Trash2 class="h-3.5 w-3.5 shrink-0" />
+                          删除用户
+                        </button>
+                      </template>
+                    </MoreActionsMenu>
+                  </div>
+                </td>
+              </tr>
             </tbody>
           </table>
         </div>
       </div>
     </div>
+
+    <!-- User Authorized Inbounds & Share Links Modal -->
+    <Modal
+      :show="Boolean(linksModalUser)"
+      size="2xl"
+      :show-confirm="false"
+      cancel-text="关闭"
+      @update:show="(val) => { if (!val) linksModalUserId = ''; }"
+    >
+      <template #title>
+        <div v-if="linksModalUser" class="flex flex-wrap items-center justify-between gap-2.5 pr-1">
+          <div class="min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <h3 class="text-base font-semibold text-fg truncate">{{ linksModalUser.email }}</h3>
+              <span
+                class="inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium"
+                :class="
+                  isQuotaExceeded(linksModalUser) || isClientExpired(linksModalUser)
+                    ? 'bg-status-danger-bg text-status-danger border-status-danger-border'
+                    : linksModalUser.enable
+                      ? 'bg-status-success-bg text-status-success border-status-success-border'
+                      : 'bg-hover text-fg-muted border-line'
+                "
+              >
+                {{
+                  isQuotaExceeded(linksModalUser)
+                    ? '超限停用'
+                    : isClientExpired(linksModalUser)
+                      ? '已过期'
+                      : linksModalUser.enable
+                        ? '启用中'
+                        : '已停用'
+                }}
+              </span>
+            </div>
+            <p class="text-xs text-fg-muted mt-0.5">
+              已授权 {{ (linksModalUser.links || []).length }} 个入站节点
+              <span v-if="linksModalUser.note" class="ml-1.5">· {{ linksModalUser.note }}</span>
+            </p>
+          </div>
+          <button
+            type="button"
+            class="inline-flex h-7 px-2.5 items-center gap-1 rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-40 shrink-0"
+            :disabled="(linksModalUser.links || []).length === 0"
+            @click="copyAllLinks(linksModalUser)"
+          >
+            <Copy class="h-3 w-3" />
+            复制全部链接
+          </button>
+        </div>
+      </template>
+
+      <template #body>
+        <div v-if="linksModalUser">
+          <div
+            v-if="(linksModalUser.links || []).length === 0"
+            class="modal-inset-surface rounded-md p-6 text-center space-y-2.5 text-xs text-fg-muted"
+          >
+            <p>该用户尚未授权任何入站节点。</p>
+            <button
+              type="button"
+              class="inline-flex h-8 px-3 items-center gap-1.5 rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors"
+              @click="
+                const target = linksModalUser;
+                linksModalUserId = '';
+                emit('edit-inbounds', target);
+              "
+            >
+              <Layers class="h-3.5 w-3.5" />
+              分配入站
+            </button>
+          </div>
+
+          <div v-else class="rounded-md border border-line bg-elevated-card overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr class="border-b border-line bg-inset/60 text-[11px] text-fg-muted">
+                    <th class="py-2 px-3 font-medium">主机</th>
+                    <th class="py-2 px-3 font-medium">入站名称</th>
+                    <th class="py-2 px-3 font-medium">协议 / 端口</th>
+                    <th class="py-2 px-3 font-medium">入站状态</th>
+                    <th class="py-2 px-3 font-medium text-right">节点链接</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="link in linksModalUser.links || []"
+                    :key="link.inboundId"
+                    class="border-b border-line/60 last:border-0 hover:bg-hover/40 transition-colors"
+                  >
+                    <td class="py-2 px-3 font-medium text-fg whitespace-nowrap">
+                      {{ link.workerName }}
+                    </td>
+                    <td class="py-2 px-3 text-fg">
+                      {{ link.remark }}
+                    </td>
+                    <td class="py-2 px-3 whitespace-nowrap font-mono">
+                      <span class="px-1.5 py-0.5 rounded border border-line bg-hover text-fg uppercase text-[11px]">
+                        {{ link.protocol }}
+                      </span>
+                      <span class="ml-1.5 text-fg-muted">:{{ link.port }}</span>
+                    </td>
+                    <td class="py-2 px-3 whitespace-nowrap">
+                      <span
+                        class="inline-flex items-center px-2 py-0.5 rounded-md border text-[11px]"
+                        :class="
+                          link.enabled
+                            ? 'bg-status-success-bg text-status-success border-status-success-border'
+                            : 'bg-hover text-fg-muted border-line'
+                        "
+                      >
+                        {{ link.enabled ? '运行中' : '已停用' }}
+                      </span>
+                    </td>
+                    <td class="py-2 px-3 text-right whitespace-nowrap">
+                      <div class="inline-flex items-center justify-end gap-1">
+                        <button
+                          v-if="link.shareLink"
+                          type="button"
+                          class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-line bg-transparent text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+                          title="查看二维码"
+                          aria-label="查看二维码"
+                          @click="emit('user-qr', linksModalUser, link)"
+                        >
+                          <QrCode class="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          class="inline-flex h-7 px-2.5 items-center justify-center gap-1 rounded-md border border-line bg-transparent text-xs text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-40"
+                          :disabled="!link.shareLink"
+                          @click="copyShareLink(link.shareLink)"
+                        >
+                          <Copy class="h-3 w-3" />
+                          复制链接
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </template>
+    </Modal>
   </div>
 </template>

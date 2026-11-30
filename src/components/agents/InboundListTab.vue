@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import {
+  Check,
   Copy,
   Layers,
+  Minus,
   Pencil,
   Plus,
   RotateCcw,
@@ -76,6 +78,9 @@ watch(
 
 const allSelected = computed(
   () => filteredInbounds.value.length > 0 && filteredInbounds.value.every((ib) => selectedIds.value.includes(ib.id)),
+);
+const someSelected = computed(
+  () => filteredInbounds.value.some((ib) => selectedIds.value.includes(ib.id)) && !allSelected.value,
 );
 
 function toggleSelectAll() {
@@ -343,21 +348,30 @@ async function deleteInbound(id: string) {
             <thead>
               <tr class="border-b border-line bg-inset/60 text-[11px] text-fg-muted">
                 <th class="w-10 py-2.5 px-3 font-medium whitespace-nowrap">
-                  <input
-                    type="checkbox"
-                    :checked="allSelected"
+                  <button
+                    type="button"
+                    role="checkbox"
+                    :aria-checked="allSelected ? 'true' : someSelected ? 'mixed' : 'false'"
                     aria-label="全选入站"
-                    class="h-3.5 w-3.5 rounded border-line bg-inset accent-emerald-500 align-middle cursor-pointer"
-                    @change="toggleSelectAll"
-                  />
+                    class="inline-flex h-4 w-4 items-center justify-center rounded-[4px] border align-middle transition-colors"
+                    :class="
+                      allSelected || someSelected
+                        ? 'border-accent bg-accent text-accent-fg'
+                        : 'border-line-strong bg-inset hover:border-fg-muted'
+                    "
+                    @click="toggleSelectAll"
+                  >
+                    <Check v-if="allSelected" class="h-3 w-3 stroke-[2.5]" />
+                    <Minus v-else-if="someSelected" class="h-3 w-3 stroke-[2.5]" />
+                  </button>
                 </th>
-                <th class="w-16 py-2.5 px-2 font-medium whitespace-nowrap">状态</th>
-                <th class="py-2.5 px-3 font-medium whitespace-nowrap">所属主机</th>
                 <th class="py-2.5 px-3 font-medium">入站名称</th>
+                <th class="py-2.5 px-3 font-medium whitespace-nowrap">所属主机</th>
                 <th class="py-2.5 px-3 font-medium whitespace-nowrap">协议 / 传输</th>
                 <th class="py-2.5 px-3 font-medium whitespace-nowrap">端口</th>
                 <th class="py-2.5 px-3 font-medium whitespace-nowrap">授权用户</th>
                 <th class="py-2.5 px-3 font-medium whitespace-nowrap">流量</th>
+                <th class="w-16 py-2.5 px-3 font-medium whitespace-nowrap">启用</th>
                 <th class="py-2.5 px-3 font-medium text-right whitespace-nowrap">操作</th>
               </tr>
             </thead>
@@ -369,28 +383,21 @@ async function deleteInbound(id: string) {
                 :class="ib.enabled ? '' : 'opacity-65'"
               >
                 <td class="py-2.5 px-3 whitespace-nowrap">
-                  <input
-                    type="checkbox"
-                    :checked="selectedIds.includes(ib.id)"
+                  <button
+                    type="button"
+                    role="checkbox"
+                    :aria-checked="selectedIds.includes(ib.id) ? 'true' : 'false'"
                     :aria-label="`选择入站 ${ib.remark}`"
-                    class="h-3.5 w-3.5 rounded border-line bg-inset accent-emerald-500 align-middle cursor-pointer"
-                    @change="toggleSelectId(ib.id)"
-                  />
-                </td>
-
-                <td class="py-2.5 px-2 whitespace-nowrap">
-                  <Switch
-                    :model-value="ib.enabled"
-                    :disabled="togglingInboundId === ib.id"
-                    :aria-label="`切换入站 ${ib.remark} 启停状态`"
-                    @update:model-value="toggleInboundEnable(ib)"
-                  />
-                </td>
-
-                <td class="py-2.5 px-3 whitespace-nowrap">
-                  <span class="px-2 py-0.5 rounded-md border border-line bg-inset/60 text-fg text-[11px] font-medium">
-                    {{ workerNameById(ib.workerId) || '-' }}
-                  </span>
+                    class="inline-flex h-4 w-4 items-center justify-center rounded-[4px] border align-middle transition-colors"
+                    :class="
+                      selectedIds.includes(ib.id)
+                        ? 'border-accent bg-accent text-accent-fg'
+                        : 'border-line-strong bg-inset hover:border-fg-muted'
+                    "
+                    @click="toggleSelectId(ib.id)"
+                  >
+                    <Check v-if="selectedIds.includes(ib.id)" class="h-3 w-3 stroke-[2.5]" />
+                  </button>
                 </td>
 
                 <td class="py-2.5 px-3 min-w-[160px]">
@@ -402,85 +409,100 @@ async function deleteInbound(id: string) {
                     >
                       {{ ib.remark }}
                     </button>
-                      <div
-                        v-if="
-                          ib.sniMux ||
-                          (ib.protocol === 'hysteria2' && ib.hysteria2Settings?.portHopping) ||
-                          ib.relayTargetWorkerId ||
-                          ib.shareHost ||
-                          (ib.sharePort && ib.sharePort > 0)
-                        "
-                        class="flex flex-wrap items-center gap-1"
-                      >
-                        <span
-                          v-if="ib.sniMux"
-                          class="px-1.5 py-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-mono text-[10px]"
-                          title="已启用 TCP SNI 多路复用，可共享 443 端口"
-                        >
-                          SNI 复用
-                        </span>
-                        <span
-                          v-if="ib.protocol === 'hysteria2' && ib.hysteria2Settings?.portHopping"
-                          class="px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 font-mono text-[10px]"
-                          title="已配置 Hysteria2 UDP 端口跳跃"
-                        >
-                          跳跃 {{ ib.hysteria2Settings.portHopping }}
-                        </span>
-                        <span
-                          v-if="ib.relayTargetWorkerId"
-                          class="px-1.5 py-0.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400 font-mono text-[10px]"
-                        >
-                          中转 → {{ workerNameById(ib.relayTargetWorkerId) }}
-                        </span>
-                        <span
-                          v-if="ib.shareHost || (ib.sharePort && ib.sharePort > 0)"
-                          class="px-1.5 py-0.5 rounded border border-line bg-hover text-fg-muted font-mono text-[10px]"
-                        >
-                          分享 → {{ ib.shareHost || '主机地址' }}:{{ ib.sharePort || ib.port }}
-                        </span>
-                      </div>
-                    </div>
-                  </td>
-
-                  <td class="py-2.5 px-3 whitespace-nowrap">
-                    <span class="px-1.5 py-0.5 rounded border border-line bg-hover text-fg uppercase font-mono text-[11px] font-medium">
-                      {{ ib.protocol }}
-                    </span>
-                    <span class="ml-1.5 font-mono text-[11px] text-fg-muted">
-                      {{ formatTransportSummary(ib) }}
-                    </span>
-                  </td>
-
-                  <td class="py-2.5 px-3 whitespace-nowrap font-mono text-fg tabular-nums">
-                    {{ ib.port }}
-                  </td>
-
-                  <td class="py-2.5 px-3 whitespace-nowrap">
-                    <button
-                      type="button"
-                      class="inline-flex items-center gap-1.5 font-mono text-fg hover:underline"
-                      title="跳转到用户管理查看此入站的授权用户"
-                      @click="emit('view-users', ib.id)"
+                    <div
+                      v-if="
+                        ib.sniMux ||
+                        (ib.protocol === 'hysteria2' && ib.hysteria2Settings?.portHopping) ||
+                        ib.relayTargetWorkerId ||
+                        ib.shareHost ||
+                        (ib.sharePort && ib.sharePort > 0)
+                      "
+                      class="flex flex-wrap items-center gap-1"
                     >
-                      <span>{{ activeClientCount(ib) }}/{{ (ib.clients || []).length }}</span>
                       <span
-                        v-if="(ib.onlineCount || 0) > 0"
-                        class="inline-flex items-center gap-1 text-[11px] text-status-success"
-                        title="当前在线数"
+                        v-if="ib.sniMux"
+                        class="px-1.5 py-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-mono text-[10px]"
+                        title="已启用 TCP SNI 多路复用，可共享 443 端口"
                       >
-                        <span class="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                        {{ ib.onlineCount }}
+                        SNI 复用
                       </span>
-                    </button>
-                  </td>
+                      <span
+                        v-if="ib.protocol === 'hysteria2' && ib.hysteria2Settings?.portHopping"
+                        class="px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 font-mono text-[10px]"
+                        title="已配置 Hysteria2 UDP 端口跳跃"
+                      >
+                        跳跃 {{ ib.hysteria2Settings.portHopping }}
+                      </span>
+                      <span
+                        v-if="ib.relayTargetWorkerId"
+                        class="px-1.5 py-0.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400 font-mono text-[10px]"
+                      >
+                        中转 → {{ workerNameById(ib.relayTargetWorkerId) }}
+                      </span>
+                      <span
+                        v-if="ib.shareHost || (ib.sharePort && ib.sharePort > 0)"
+                        class="px-1.5 py-0.5 rounded border border-line bg-hover text-fg-muted font-mono text-[10px]"
+                      >
+                        分享 → {{ ib.shareHost || '主机地址' }}:{{ ib.sharePort || ib.port }}
+                      </span>
+                    </div>
+                  </div>
+                </td>
 
-                  <td class="py-2.5 px-3 whitespace-nowrap font-mono text-[11px] tabular-nums">
-                    <span class="text-fg-muted">↑</span>
-                    <span class="text-fg">{{ formatBytes(ib.up || 0) }}</span>
-                    <span class="text-fg-subtle mx-1">/</span>
-                    <span class="text-fg-muted">↓</span>
-                    <span class="text-fg">{{ formatBytes(ib.down || 0) }}</span>
-                  </td>
+                <td class="py-2.5 px-3 whitespace-nowrap">
+                  <span class="px-2 py-0.5 rounded-md border border-line bg-inset/60 text-fg text-[11px] font-medium">
+                    {{ workerNameById(ib.workerId) || '-' }}
+                  </span>
+                </td>
+
+                <td class="py-2.5 px-3 whitespace-nowrap">
+                  <span class="px-1.5 py-0.5 rounded border border-line bg-hover text-fg uppercase font-mono text-[11px] font-medium">
+                    {{ ib.protocol }}
+                  </span>
+                  <span class="ml-1.5 font-mono text-[11px] text-fg-muted">
+                    {{ formatTransportSummary(ib) }}
+                  </span>
+                </td>
+
+                <td class="py-2.5 px-3 whitespace-nowrap font-mono text-fg tabular-nums">
+                  {{ ib.port }}
+                </td>
+
+                <td class="py-2.5 px-3 whitespace-nowrap">
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1.5 font-mono text-fg hover:underline"
+                    title="跳转到用户管理查看此入站的授权用户"
+                    @click="emit('view-users', ib.id)"
+                  >
+                    <span>{{ activeClientCount(ib) }}/{{ (ib.clients || []).length }}</span>
+                    <span
+                      v-if="(ib.onlineCount || 0) > 0"
+                      class="inline-flex items-center gap-1 text-[11px] text-status-success"
+                      title="当前在线数"
+                    >
+                      <span class="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                      {{ ib.onlineCount }}
+                    </span>
+                  </button>
+                </td>
+
+                <td class="py-2.5 px-3 whitespace-nowrap font-mono text-[11px] tabular-nums">
+                  <span class="text-fg-muted mr-1">↑</span><span class="text-fg">{{ formatBytes(ib.up || 0) }}</span>
+                  <span class="text-fg-subtle mx-1.5">/</span>
+                  <span class="text-fg-muted mr-1">↓</span><span class="text-fg">{{ formatBytes(ib.down || 0) }}</span>
+                </td>
+
+                <td class="py-2.5 px-3 whitespace-nowrap align-middle">
+                  <div class="flex items-center h-7">
+                    <Switch
+                      :model-value="ib.enabled"
+                      :disabled="togglingInboundId === ib.id"
+                      :aria-label="`切换入站 ${ib.remark} 启停状态`"
+                      @update:model-value="toggleInboundEnable(ib)"
+                    />
+                  </div>
+                </td>
 
                   <td class="py-2.5 px-3 text-right whitespace-nowrap">
                     <div class="inline-flex items-center justify-end gap-1.5">

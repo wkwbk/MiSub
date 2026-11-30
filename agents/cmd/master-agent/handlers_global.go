@@ -720,7 +720,79 @@ func (s *MasterServer) handleRoutingProfileSubroutes(w http.ResponseWriter, r *h
 	}
 }
 
-func buildInboundTemplateRequest(workerID, workerName, preset, tlsServerName, shareHost string) (protocol.UpsertInboundRequest, error) {
+func presetRequiresCert(preset string) bool {
+	switch strings.TrimSpace(preset) {
+	case "ws-tls-cf", "httpupgrade-tls-cf":
+		return true
+	default:
+		return false
+	}
+}
+
+func certMatchesDomain(certDomain, sni string) bool {
+	cd := strings.ToLower(strings.TrimSpace(certDomain))
+	target := strings.ToLower(strings.TrimSpace(sni))
+	if cd == "" || target == "" {
+		return false
+	}
+	if cd == target {
+		return true
+	}
+	if strings.HasPrefix(cd, "*.") {
+		suffix := cd[1:] // ".example.com"
+		if strings.HasSuffix(target, suffix) {
+			sub := strings.TrimSuffix(target, suffix)
+			return sub != "" && !strings.Contains(sub, ".")
+		}
+	}
+	return false
+}
+
+func matchWorkerCert(wk *protocol.WorkerInfo, rawSNI string) (*protocol.CertInfo, string, string) {
+	if wk == nil {
+		return nil, "", "主机不存在"
+	}
+	usable := make([]protocol.CertInfo, 0, len(wk.Certs))
+	for _, c := range wk.Certs {
+		if strings.TrimSpace(c.CertFile) != "" && strings.TrimSpace(c.KeyFile) != "" && c.DaysLeft >= 0 {
+			usable = append(usable, c)
+		}
+	}
+	if len(usable) == 0 {
+		return nil, "", "主机未安装任何可用 TLS 证书（请先申请或下发域名证书）"
+	}
+
+	sni := strings.ToLower(strings.TrimSpace(rawSNI))
+	if sni != "" {
+		for i := range usable {
+			if strings.EqualFold(strings.TrimSpace(usable[i].Domain), sni) {
+				cp := usable[i]
+				return &cp, sni, ""
+			}
+		}
+		for i := range usable {
+			if certMatchesDomain(usable[i].Domain, sni) {
+				cp := usable[i]
+				return &cp, sni, ""
+			}
+		}
+		return nil, "", fmt.Sprintf("未找到匹配域名 %q 的有效证书", sni)
+	}
+
+	for i := range usable {
+		d := strings.ToLower(strings.TrimSpace(usable[i].Domain))
+		if d != "" && !strings.HasPrefix(d, "*.") {
+			cp := usable[i]
+			return &cp, d, ""
+		}
+	}
+	return nil, "", "当前仅存在泛域名证书，请填写具体的 TLS ServerName (SNI) 子域名"
+}
+
+func buildInboundTemplateRequest(
+	workerID, workerName, preset, tlsServerName, shareHost string,
+	cert *protocol.CertInfo,
+) (protocol.UpsertInboundRequest, error) {
 	enabled := true
 	req := protocol.UpsertInboundRequest{
 		WorkerID:  workerID,
@@ -729,6 +801,7 @@ func buildInboundTemplateRequest(workerID, workerName, preset, tlsServerName, sh
 		Sniffing:  &protocol.SniffingSettings{Enabled: true, DestOverride: xraycfg.DefaultSniffingDestOverride},
 	}
 	sni := strings.TrimSpace(tlsServerName)
+	hasCert := cert != nil && strings.TrimSpace(cert.CertFile) != "" && strings.TrimSpace(cert.KeyFile) != ""
 	switch strings.TrimSpace(preset) {
 	case "reality-vision":
 		req.Remark = fmt.Sprintf("%s-vless-reality", workerName)
@@ -763,6 +836,12 @@ func buildInboundTemplateRequest(workerID, workerName, preset, tlsServerName, sh
 			},
 		}
 	case "ws-tls-cf":
+		if !hasCert {
+			return req, fmt.Errorf("模板 %q 需要主机已安装匹配的 TLS 证书", preset)
+		}
+		if sni == "" {
+			sni = strings.TrimSpace(cert.Domain)
+		}
 		req.Remark = fmt.Sprintf("%s-vless-ws", workerName)
 		req.Protocol = "vless"
 		req.Port = 443
@@ -771,14 +850,23 @@ func buildInboundTemplateRequest(workerID, workerName, preset, tlsServerName, sh
 			Security: "tls",
 			WSSettings: &protocol.WSSettings{
 				Path: "/ws",
+				Host: sni,
 			},
 			TLSSettings: &protocol.TLSSettings{
 				ServerName:    sni,
 				ALPN:          []string{"http/1.1"},
-				AllowInsecure: sni == "",
+				CertFile:      cert.CertFile,
+				KeyFile:       cert.KeyFile,
+				AllowInsecure: false,
 			},
 		}
 	case "httpupgrade-tls-cf":
+		if !hasCert {
+			return req, fmt.Errorf("模板 %q 需要主机已安装匹配的 TLS 证书", preset)
+		}
+		if sni == "" {
+			sni = strings.TrimSpace(cert.Domain)
+		}
 		req.Remark = fmt.Sprintf("%s-vless-hu", workerName)
 		req.Protocol = "vless"
 		req.Port = 2053
@@ -787,11 +875,14 @@ func buildInboundTemplateRequest(workerID, workerName, preset, tlsServerName, sh
 			Security: "tls",
 			HTTPUpgradeSettings: &protocol.HTTPUpgradeSettings{
 				Path: "/hu",
+				Host: sni,
 			},
 			TLSSettings: &protocol.TLSSettings{
 				ServerName:    sni,
 				ALPN:          []string{"http/1.1"},
-				AllowInsecure: sni == "",
+				CertFile:      cert.CertFile,
+				KeyFile:       cert.KeyFile,
+				AllowInsecure: false,
 			},
 		}
 	case "hysteria2":
@@ -801,14 +892,20 @@ func buildInboundTemplateRequest(workerID, workerName, preset, tlsServerName, sh
 		req.Remark = fmt.Sprintf("%s-hysteria2", workerName)
 		req.Protocol = "hysteria2"
 		req.Port = 8443
+		tlsCfg := &protocol.TLSSettings{
+			ServerName:    sni,
+			ALPN:          []string{"h3"},
+			AllowInsecure: true,
+		}
+		if hasCert {
+			tlsCfg.CertFile = cert.CertFile
+			tlsCfg.KeyFile = cert.KeyFile
+			tlsCfg.AllowInsecure = false
+		}
 		req.StreamSettings = &protocol.StreamSettings{
-			Network:  "udp",
-			Security: "tls",
-			TLSSettings: &protocol.TLSSettings{
-				ServerName:    sni,
-				ALPN:          []string{"h3"},
-				AllowInsecure: true,
-			},
+			Network:     "udp",
+			Security:    "tls",
+			TLSSettings: tlsCfg,
 		}
 	case "tuic":
 		if sni == "" {
@@ -817,14 +914,20 @@ func buildInboundTemplateRequest(workerID, workerName, preset, tlsServerName, sh
 		req.Remark = fmt.Sprintf("%s-tuic", workerName)
 		req.Protocol = "tuic"
 		req.Port = 9443
+		tlsCfg := &protocol.TLSSettings{
+			ServerName:    sni,
+			ALPN:          []string{"h3"},
+			AllowInsecure: true,
+		}
+		if hasCert {
+			tlsCfg.CertFile = cert.CertFile
+			tlsCfg.KeyFile = cert.KeyFile
+			tlsCfg.AllowInsecure = false
+		}
 		req.StreamSettings = &protocol.StreamSettings{
-			Network:  "udp",
-			Security: "tls",
-			TLSSettings: &protocol.TLSSettings{
-				ServerName:    sni,
-				ALPN:          []string{"h3"},
-				AllowInsecure: true,
-			},
+			Network:     "udp",
+			Security:    "tls",
+			TLSSettings: tlsCfg,
 		}
 		req.TuicSettings = &protocol.TuicSettings{CongestionControl: "bbr"}
 	case "anytls":
@@ -834,14 +937,20 @@ func buildInboundTemplateRequest(workerID, workerName, preset, tlsServerName, sh
 		req.Remark = fmt.Sprintf("%s-anytls", workerName)
 		req.Protocol = "anytls"
 		req.Port = 10443
+		tlsCfg := &protocol.TLSSettings{
+			ServerName:    sni,
+			ALPN:          []string{"h2", "http/1.1"},
+			AllowInsecure: true,
+		}
+		if hasCert {
+			tlsCfg.CertFile = cert.CertFile
+			tlsCfg.KeyFile = cert.KeyFile
+			tlsCfg.AllowInsecure = false
+		}
 		req.StreamSettings = &protocol.StreamSettings{
-			Network:  "tcp",
-			Security: "tls",
-			TLSSettings: &protocol.TLSSettings{
-				ServerName:    sni,
-				ALPN:          []string{"h2", "http/1.1"},
-				AllowInsecure: true,
-			},
+			Network:     "tcp",
+			Security:    "tls",
+			TLSSettings: tlsCfg,
 		}
 	default:
 		return req, fmt.Errorf("未知模板预设 %q", preset)
@@ -881,8 +990,23 @@ func (s *MasterServer) handleDeployInboundTemplate(w http.ResponseWriter, r *htt
 			skipped = append(skipped, fmt.Sprintf("主机 %s 不存在", wkID))
 			continue
 		}
+		matchedCert, resolvedSNI, certErr := matchWorkerCert(wk, req.TlsServerName)
 		for _, preset := range req.Presets {
-			tmplReq, err := buildInboundTemplateRequest(wk.ID, wk.Name, preset, req.TlsServerName, req.ShareHost)
+			var useCert *protocol.CertInfo
+			useSNI := strings.TrimSpace(req.TlsServerName)
+			if presetRequiresCert(preset) {
+				if certErr != "" {
+					skipped = append(skipped, fmt.Sprintf("%s/%s: %s", wk.Name, preset, certErr))
+					continue
+				}
+				useCert = matchedCert
+				useSNI = resolvedSNI
+			} else if useSNI != "" && matchedCert != nil {
+				useCert = matchedCert
+				useSNI = resolvedSNI
+			}
+
+			tmplReq, err := buildInboundTemplateRequest(wk.ID, wk.Name, preset, useSNI, req.ShareHost, useCert)
 			if err != nil {
 				skipped = append(skipped, err.Error())
 				continue

@@ -1491,3 +1491,115 @@ func TestGlobalOutboundsRoutingProfilesTemplatesAndAutoGrant(t *testing.T) {
 		t.Fatalf("expected wk-hk to keep bittorrent rule and skip unmounted jp-socks-exit rule: %s", hkPrev.Body.String())
 	}
 }
+
+func TestDeployInboundTemplateCertValidation(t *testing.T) {
+	srv, err := NewMasterServer("admin-tok", "worker-tok", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMasterServer: %v", err)
+	}
+
+	for _, wk := range []protocol.WorkerRegisterRequest{
+		{ID: "wk-nocert", Name: "NoCert", PublicHost: "198.51.100.21"},
+		{ID: "wk-wild", Name: "WildCard", PublicHost: "198.51.100.22"},
+		{ID: "wk-exact", Name: "ExactCert", PublicHost: "198.51.100.23"},
+	} {
+		b, _ := json.Marshal(wk)
+		rec := httptest.NewRecorder()
+		srv.handleWorkerRegister(rec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/register", bytes.NewReader(b)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("register %s failed: %d", wk.ID, rec.Code)
+		}
+	}
+
+	hbWild, _ := json.Marshal(protocol.WorkerHeartbeatRequest{
+		ID: "wk-wild",
+		Certs: []protocol.CertInfo{
+			{Domain: "*.example.com", CertFile: "./certs/wild/fullchain.pem", KeyFile: "./certs/wild/privkey.pem", DaysLeft: 60},
+		},
+	})
+	srv.handleWorkerHeartbeat(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/worker/heartbeat", bytes.NewReader(hbWild)))
+
+	hbExact, _ := json.Marshal(protocol.WorkerHeartbeatRequest{
+		ID: "wk-exact",
+		Certs: []protocol.CertInfo{
+			{Domain: "node.example.com", CertFile: "./certs/node/fullchain.pem", KeyFile: "./certs/node/privkey.pem", DaysLeft: 75},
+		},
+	})
+	srv.handleWorkerHeartbeat(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/worker/heartbeat", bytes.NewReader(hbExact)))
+
+	// 1. Worker without certs cannot deploy ws-tls-cf
+	noCertRec := httptest.NewRecorder()
+	srv.handleInboundSubroutes(noCertRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds/deploy-template", strings.NewReader(`{
+		"workerIds":["wk-nocert"],"presets":["ws-tls-cf"]
+	}`)))
+	if noCertRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 deploying ws-tls-cf without cert, got %d: %s", noCertRec.Code, noCertRec.Body.String())
+	}
+
+	// 2. Wildcard cert without explicit tlsServerName is rejected
+	wildNoSNIRec := httptest.NewRecorder()
+	srv.handleInboundSubroutes(wildNoSNIRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds/deploy-template", strings.NewReader(`{
+		"workerIds":["wk-wild"],"presets":["ws-tls-cf"]
+	}`)))
+	if wildNoSNIRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 deploying ws-tls-cf on wildcard cert without SNI, got %d: %s", wildNoSNIRec.Code, wildNoSNIRec.Body.String())
+	}
+
+	// 3. Wildcard cert + matching subdomain binds cert paths, SNI, and WS Host
+	wildMatchRec := httptest.NewRecorder()
+	srv.handleInboundSubroutes(wildMatchRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds/deploy-template", strings.NewReader(`{
+		"workerIds":["wk-wild"],"presets":["ws-tls-cf"],"tlsServerName":"cdn.example.com"
+	}`)))
+	if wildMatchRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 deploying ws-tls-cf with matching wildcard SNI, got %d: %s", wildMatchRec.Code, wildMatchRec.Body.String())
+	}
+	var wildResp struct {
+		CreatedInbounds []protocol.InboundSpec `json:"createdInbounds"`
+	}
+	_ = json.Unmarshal(wildMatchRec.Body.Bytes(), &wildResp)
+	if len(wildResp.CreatedInbounds) != 1 ||
+		wildResp.CreatedInbounds[0].StreamSettings.TLSSettings == nil ||
+		wildResp.CreatedInbounds[0].StreamSettings.TLSSettings.CertFile != "./certs/wild/fullchain.pem" ||
+		wildResp.CreatedInbounds[0].StreamSettings.TLSSettings.ServerName != "cdn.example.com" ||
+		wildResp.CreatedInbounds[0].StreamSettings.TLSSettings.AllowInsecure ||
+		wildResp.CreatedInbounds[0].StreamSettings.WSSettings == nil ||
+		wildResp.CreatedInbounds[0].StreamSettings.WSSettings.Host != "cdn.example.com" {
+		t.Fatalf("unexpected ws-tls-cf TLS/WS settings: %+v", wildResp.CreatedInbounds)
+	}
+
+	// 4. Exact cert with empty tlsServerName auto-fills SNI and binds cert
+	exactAutoRec := httptest.NewRecorder()
+	srv.handleInboundSubroutes(exactAutoRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds/deploy-template", strings.NewReader(`{
+		"workerIds":["wk-exact"],"presets":["httpupgrade-tls-cf"]
+	}`)))
+	if exactAutoRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 deploying httpupgrade-tls-cf on exact cert host, got %d: %s", exactAutoRec.Code, exactAutoRec.Body.String())
+	}
+	var exactResp struct {
+		CreatedInbounds []protocol.InboundSpec `json:"createdInbounds"`
+	}
+	_ = json.Unmarshal(exactAutoRec.Body.Bytes(), &exactResp)
+	if len(exactResp.CreatedInbounds) != 1 ||
+		exactResp.CreatedInbounds[0].StreamSettings.TLSSettings == nil ||
+		exactResp.CreatedInbounds[0].StreamSettings.TLSSettings.ServerName != "node.example.com" ||
+		exactResp.CreatedInbounds[0].StreamSettings.TLSSettings.CertFile != "./certs/node/fullchain.pem" {
+		t.Fatalf("unexpected httpupgrade-tls-cf auto-bound cert: %+v", exactResp.CreatedInbounds)
+	}
+
+	// 5. Mixed presets on worker without cert: reality-vision succeeds, ws-tls-cf is skipped cleanly
+	mixedRec := httptest.NewRecorder()
+	srv.handleInboundSubroutes(mixedRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds/deploy-template", strings.NewReader(`{
+		"workerIds":["wk-nocert"],"presets":["reality-vision","ws-tls-cf"]
+	}`)))
+	if mixedRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 partial deploy on mixed presets, got %d: %s", mixedRec.Code, mixedRec.Body.String())
+	}
+	var mixedResp struct {
+		CreatedInbounds []protocol.InboundSpec `json:"createdInbounds"`
+		Skipped         []string               `json:"skipped"`
+	}
+	_ = json.Unmarshal(mixedRec.Body.Bytes(), &mixedResp)
+	if len(mixedResp.CreatedInbounds) != 1 || mixedResp.CreatedInbounds[0].Protocol != "vless" || len(mixedResp.Skipped) != 1 {
+		t.Fatalf("expected 1 created and 1 skipped, got created=%+v skipped=%+v", mixedResp.CreatedInbounds, mixedResp.Skipped)
+	}
+}

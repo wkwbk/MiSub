@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { Activity, Bell, Download, Globe, RefreshCw, Settings, Upload } from '@lucide/vue';
+import { Activity, Bell, Download, Globe, Globe2, Layers, RefreshCw, Route, Server, Settings, Upload, Users } from '@lucide/vue';
 import { request } from '@/lib/http.js';
 import Modal from '@/components/ui/Modal.vue';
 import MoreActionsMenu from '@/components/shared/MoreActionsMenu.vue';
@@ -57,6 +57,14 @@ const routingProfiles = ref<RoutingProfileSpec[]>([]);
 const outbounds = ref<OutboundSpec[]>([]);
 const inboundFilterWorkerId = ref('');
 const userFilterInboundId = ref('');
+
+const mainTabs = computed(() => [
+  { id: 'hosts' as const, label: '主机', icon: Server, count: workers.value.length },
+  { id: 'inbounds' as const, label: '入站', icon: Layers, count: inbounds.value.length },
+  { id: 'users' as const, label: '用户', icon: Users, count: users.value.length },
+  { id: 'outbounds' as const, label: '出站', icon: Globe2, count: globalOutbounds.value.length },
+  { id: 'routing' as const, label: '路由策略', icon: Route, count: routingProfiles.value.length },
+]);
 
 // Modals & control state
 const masterOpsRef = ref<InstanceType<typeof MasterOpsModals> | null>(null);
@@ -511,7 +519,7 @@ onUnmounted(() => {
 <template>
   <div class="w-full space-y-4">
     <!-- Clean Top Action Header -->
-    <div class="rounded-md border border-line bg-surface p-4 shadow-none flex flex-wrap items-center justify-between gap-3">
+    <div class="rounded-md border border-line bg-surface p-4 flex flex-wrap items-center justify-between gap-3">
       <div class="flex flex-wrap items-center gap-2.5 min-w-0">
         <h1 class="text-lg font-semibold text-fg shrink-0">Agent 主机管理</h1>
         <span
@@ -647,59 +655,37 @@ onUnmounted(() => {
     </div>
 
     <!-- Top-Level 5-Domain Decoupled Workspace Switcher -->
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="inline-flex max-w-full flex-nowrap items-center overflow-x-auto no-scrollbar rounded-md border border-line bg-inset p-0.5 gap-0.5" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="activeMainTab === 'hosts'"
-          class="shrink-0 whitespace-nowrap rounded-sm px-3 py-1 text-xs font-medium transition-colors"
-          :class="activeMainTab === 'hosts' ? 'bg-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'"
-          @click="activeMainTab = 'hosts'"
+    <div
+      class="grid grid-cols-2 sm:grid-cols-5 items-center gap-1 rounded-md border border-line bg-surface p-1"
+      role="tablist"
+    >
+      <button
+        v-for="tab in mainTabs"
+        :key="tab.id"
+        type="button"
+        role="tab"
+        :aria-selected="activeMainTab === tab.id"
+        :class="
+          activeMainTab === tab.id
+            ? 'bg-active text-fg border-line-strong font-semibold'
+            : 'bg-transparent text-fg-muted border-transparent hover:bg-hover hover:text-fg'
+        "
+        class="min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-md border px-2 sm:px-3 py-2 text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap"
+        @click="activeMainTab = tab.id"
+      >
+        <component :is="tab.icon" class="hidden sm:block h-4 w-4 shrink-0" stroke-width="1.75" />
+        <span class="truncate">{{ tab.label }}</span>
+        <span
+          :class="
+            activeMainTab === tab.id
+              ? 'border-line-strong bg-surface text-fg'
+              : 'border-line bg-transparent text-fg-subtle'
+          "
+          class="shrink-0 rounded-md border px-1.5 py-0.5 text-xs font-mono leading-none"
         >
-          主机 ({{ workers.length }})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="activeMainTab === 'inbounds'"
-          class="shrink-0 whitespace-nowrap rounded-sm px-3 py-1 text-xs font-medium transition-colors"
-          :class="activeMainTab === 'inbounds' ? 'bg-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'"
-          @click="activeMainTab = 'inbounds'"
-        >
-          入站 ({{ inbounds.length }})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="activeMainTab === 'users'"
-          class="shrink-0 whitespace-nowrap rounded-sm px-3 py-1 text-xs font-medium transition-colors"
-          :class="activeMainTab === 'users' ? 'bg-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'"
-          @click="activeMainTab = 'users'"
-        >
-          用户 ({{ users.length }})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="activeMainTab === 'outbounds'"
-          class="shrink-0 whitespace-nowrap rounded-sm px-3 py-1 text-xs font-medium transition-colors"
-          :class="activeMainTab === 'outbounds' ? 'bg-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'"
-          @click="activeMainTab = 'outbounds'"
-        >
-          出站 ({{ globalOutbounds.length }})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="activeMainTab === 'routing'"
-          class="shrink-0 whitespace-nowrap rounded-sm px-3 py-1 text-xs font-medium transition-colors"
-          :class="activeMainTab === 'routing' ? 'bg-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'"
-          @click="activeMainTab = 'routing'"
-        >
-          路由策略 ({{ routingProfiles.length }})
-        </button>
-      </div>
+          {{ tab.count }}
+        </span>
+      </button>
     </div>
 
     <!-- 1. Hosts Workspace -->
@@ -743,7 +729,7 @@ onUnmounted(() => {
     </div>
 
     <!-- 2. Global Inbounds Table -->
-    <section v-else-if="activeMainTab === 'inbounds'" class="rounded-md border border-line bg-surface p-4 space-y-4 shadow-none">
+    <section v-else-if="activeMainTab === 'inbounds'" class="rounded-md border border-line bg-surface p-4 space-y-4">
       <InboundListTab
         :inbounds="inbounds"
         :workers="workers"
@@ -760,7 +746,7 @@ onUnmounted(() => {
     </section>
 
     <!-- 3. Global Multi-Host Users Workspace -->
-    <section v-else-if="activeMainTab === 'users'" class="rounded-md border border-line bg-surface p-4 space-y-4 shadow-none">
+    <section v-else-if="activeMainTab === 'users'" class="rounded-md border border-line bg-surface p-4 space-y-4">
       <UserListTab
         :users="users"
         :inbounds="inbounds"
@@ -777,7 +763,7 @@ onUnmounted(() => {
     </section>
 
     <!-- 4. Global Reusable Outbounds Library -->
-    <section v-else-if="activeMainTab === 'outbounds'" class="rounded-md border border-line bg-surface p-4 space-y-4 shadow-none">
+    <section v-else-if="activeMainTab === 'outbounds'" class="rounded-md border border-line bg-surface p-4 space-y-4">
       <GlobalOutboundsTab
         :outbounds="globalOutbounds"
         :workers="workers"
@@ -789,7 +775,7 @@ onUnmounted(() => {
     </section>
 
     <!-- 5. Global Routing Profiles -->
-    <section v-else class="rounded-md border border-line bg-surface p-4 space-y-4 shadow-none">
+    <section v-else class="rounded-md border border-line bg-surface p-4 space-y-4">
       <RoutingProfilesTab
         :profiles="routingProfiles"
         :workers="workers"
@@ -802,7 +788,7 @@ onUnmounted(() => {
     </section>
 
     <InboundEditorModal v-model:show="inboundModalOpen" :editing-inbound="editingInbound" :cloning-inbound="cloningInbound" :workers="workers" :default-worker-id="inboundFilterWorkerId || selectedWorker?.id || ''" :inbounds-count="inbounds.length" :hide-ip="hidePublicIp" @saved="handleInboundSaved" @refresh-workers="refreshAll" @open-cloudflare-certs="inboundModalOpen = false; openCloudflareModal('certs')" @flash="setFlash" />
-    <InboundTemplateModal v-model:show="templateModalOpen" :workers="workers" :default-worker-ids="templateDefaultWorkerIds" :hide-ip="hidePublicIp" @deployed="handleTemplateDeployed" @flash="setFlash" />
+    <InboundTemplateModal v-model:show="templateModalOpen" :workers="workers" :default-worker-ids="templateDefaultWorkerIds" :hide-ip="hidePublicIp" @deployed="handleTemplateDeployed" @open-cloudflare-certs="templateModalOpen = false; openCloudflareModal('certs')" @flash="setFlash" />
     <UserEditorModal v-model:show="userModalOpen" :editing-user="editingUser" :initial-tab="userModalInitialTab" :workers="workers" :inbounds="inbounds" :default-inbound-ids="userFilterInboundId ? [userFilterInboundId] : []" :hide-ip="hidePublicIp" @saved="handleUserSaved" @flash="setFlash" />
     <GlobalOutboundModal v-model:show="globalOutboundModalOpen" :editing-outbound="editingGlobalOutbound" :workers="workers" :hide-ip="hidePublicIp" @saved="handleGlobalOutboundSaved" @flash="setFlash" />
     <RoutingProfileEditorModal v-model:show="routingProfileModalOpen" :editing-profile="editingRoutingProfile" :cloning-profile="cloningRoutingProfile" :workers="workers" :global-outbounds="globalOutbounds" :hide-ip="hidePublicIp" @saved="handleRoutingProfileSaved" @flash="setFlash" />
