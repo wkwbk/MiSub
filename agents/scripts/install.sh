@@ -184,8 +184,19 @@ detect_public_ipv4() {
 
 install_xray() {
   local arch="$1"
+  local asset_dir="/usr/local/share/xray"
+  mkdir -p "$asset_dir"
+
+  local has_bin="false"
+  local has_geo="false"
   if command -v xray >/dev/null 2>&1 || [[ -x /usr/local/bin/xray ]]; then
-    log_info "xray binary already present, skipping install."
+    has_bin="true"
+  fi
+  if [[ -s "${asset_dir}/geoip.dat" && -s "${asset_dir}/geosite.dat" ]]; then
+    has_geo="true"
+  fi
+  if [[ "$has_bin" == "true" && "$has_geo" == "true" ]]; then
+    log_info "xray binary and geodata already present, skipping install."
     return
   fi
 
@@ -201,7 +212,7 @@ install_xray() {
 
   local url
   url="$(gh_url "https://github.com/XTLS/Xray-core/releases/latest/download/${asset}")"
-  log_info "Installing xray-core (${asset})..."
+  log_info "Installing xray-core & geodata (${asset})..."
   curl -fSL --retry 3 --connect-timeout 15 -o "${tmp_dir}/xray.zip" "$url"
 
   if command -v unzip >/dev/null 2>&1; then
@@ -213,14 +224,25 @@ install_xray() {
     exit 1
   fi
 
-  local bin_src
-  bin_src="$(find "${tmp_dir}/out" -type f -name 'xray' | head -n 1 || true)"
-  if [[ -z "$bin_src" ]]; then
-    log_err "Could not locate xray binary inside ${asset}."
-    exit 1
+  if [[ "$has_bin" != "true" ]]; then
+    local bin_src
+    bin_src="$(find "${tmp_dir}/out" -type f -name 'xray' | head -n 1 || true)"
+    if [[ -z "$bin_src" ]]; then
+      log_err "Could not locate xray binary inside ${asset}."
+      exit 1
+    fi
+    install -m 0755 "$bin_src" /usr/local/bin/xray
+    log_info "Installed /usr/local/bin/xray."
   fi
-  install -m 0755 "$bin_src" /usr/local/bin/xray
-  log_info "Installed /usr/local/bin/xray."
+
+  local dat_name dat_src
+  for dat_name in geoip.dat geosite.dat; do
+    dat_src="$(find "${tmp_dir}/out" -type f -name "$dat_name" | head -n 1 || true)"
+    if [[ -n "$dat_src" ]]; then
+      install -m 0644 "$dat_src" "${asset_dir}/${dat_name}"
+    fi
+  done
+  log_info "Installed geodata files into ${asset_dir}."
 }
 
 install_singbox() {
@@ -359,6 +381,7 @@ MISUB_WORKER_REGION=${region}
 MISUB_PUBLIC_HOST=${public_host}
 MISUB_XRAY_CONFIG=/etc/misub-worker/xray-config.json
 MISUB_XRAY_BIN=/usr/local/bin/xray
+XRAY_LOCATION_ASSET=/usr/local/share/xray
 MISUB_SINGBOX_CONFIG=/etc/misub-worker/singbox-config.json
 MISUB_SINGBOX_BIN=/usr/local/bin/sing-box
 MISUB_CERTS_DIR=/etc/misub-worker/certs

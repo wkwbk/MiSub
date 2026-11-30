@@ -119,12 +119,12 @@ const emit = defineEmits<{
 
     <div
       v-if="worker.metrics"
-      class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-line/70 text-[11px]"
+      class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 pt-2.5 border-t border-line/70 text-[11px]"
     >
-      <div>
-        <div class="flex items-center justify-between text-fg-muted mb-1">
-          <span>CPU 负载</span>
-          <span class="font-mono text-fg">{{ worker.metrics.cpuPercent.toFixed(1) }}%</span>
+      <div class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1.5 min-w-0">
+        <div class="flex items-center justify-between gap-2 whitespace-nowrap">
+          <span class="text-fg-muted shrink-0">CPU 负载</span>
+          <span class="font-mono font-medium text-fg tabular-nums">{{ worker.metrics.cpuPercent.toFixed(1) }}%</span>
         </div>
         <div class="h-1.5 w-full rounded-full bg-hover overflow-hidden">
           <div
@@ -134,12 +134,11 @@ const emit = defineEmits<{
           />
         </div>
       </div>
-      <div>
-        <div class="flex items-center justify-between text-fg-muted mb-1">
-          <span>内存占用</span>
-          <span class="font-mono text-fg">
-            {{ getMemPercent(worker.metrics) }}% · {{ formatBytes(worker.metrics.memUsedBytes) }} / {{ formatBytes(worker.metrics.memTotalBytes) }}
-          </span>
+
+      <div class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1.5 min-w-0">
+        <div class="flex items-center justify-between gap-2 whitespace-nowrap">
+          <span class="text-fg-muted shrink-0">内存占用</span>
+          <span class="font-mono font-medium text-fg tabular-nums">{{ getMemPercent(worker.metrics) }}%</span>
         </div>
         <div class="h-1.5 w-full rounded-full bg-hover overflow-hidden">
           <div
@@ -147,23 +146,38 @@ const emit = defineEmits<{
             :style="{ width: `${getMemPercent(worker.metrics)}%` }"
           />
         </div>
+        <div class="text-[10px] font-mono text-fg-muted truncate tabular-nums">
+          {{ formatBytes(worker.metrics.memUsedBytes, 1) }} / {{ formatBytes(worker.metrics.memTotalBytes, 1) }}
+        </div>
       </div>
-      <div class="flex flex-col justify-between text-fg-muted">
-        <span>实时网速</span>
-        <span class="font-mono text-fg">
+
+      <div class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1 min-w-0">
+        <span class="text-fg-muted whitespace-nowrap">实时网速</span>
+        <span class="font-mono font-medium text-fg tabular-nums truncate">
           ↓ {{ formatRate(worker.metrics.rxBytesPerSec) }} / ↑ {{ formatRate(worker.metrics.txBytesPerSec) }}
         </span>
       </div>
-      <div class="flex flex-col justify-between text-fg-muted">
-        <span>主机运行时长</span>
-        <span class="font-mono text-fg">
+
+      <div class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1 min-w-0">
+        <span class="text-fg-muted whitespace-nowrap">主机运行时长</span>
+        <span class="font-mono font-medium text-fg truncate">
           {{ worker.metrics.uptimeSec ? formatDuration(worker.metrics.uptimeSec) : '-' }}
         </span>
       </div>
     </div>
 
-    <div v-if="worker.lastError" class="text-[11px] text-rose-500 truncate" :title="worker.lastError">
-      最近异常: {{ worker.lastError }}
+    <div
+      v-if="worker.lastError"
+      class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 text-[11px] text-rose-500"
+    >
+      <span class="truncate font-mono" :title="worker.lastError">最近异常: {{ worker.lastError }}</span>
+      <button
+        type="button"
+        class="shrink-0 px-2 py-0.5 rounded border border-rose-500/40 hover:bg-rose-500/15 text-rose-500 font-medium transition-colors"
+        @click="emit('logs')"
+      >
+        查看日志
+      </button>
     </div>
     <div
       v-if="worker.lastCommandResult"

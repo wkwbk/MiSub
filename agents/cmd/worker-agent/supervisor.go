@@ -289,10 +289,13 @@ func (s *XraySupervisor) UpgradeXray(ctx context.Context, proxyPrefix string) (s
 		wantBin = "xray.exe"
 	}
 	var binEntry *zip.File
+	geoEntries := make(map[string]*zip.File)
 	for _, f := range zr.File {
-		if strings.EqualFold(filepath.Base(f.Name), wantBin) {
+		baseName := filepath.Base(f.Name)
+		if strings.EqualFold(baseName, wantBin) {
 			binEntry = f
-			break
+		} else if strings.EqualFold(baseName, "geoip.dat") || strings.EqualFold(baseName, "geosite.dat") {
+			geoEntries[strings.ToLower(baseName)] = f
 		}
 	}
 	if binEntry == nil {
@@ -307,6 +310,30 @@ func (s *XraySupervisor) UpgradeXray(ctx context.Context, proxyPrefix string) (s
 	}
 	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 		return "", err
+	}
+
+	// Also refresh geoip.dat / geosite.dat alongside xray or in XRAY_LOCATION_ASSET
+	assetDir := strings.TrimSpace(os.Getenv("XRAY_LOCATION_ASSET"))
+	if assetDir == "" {
+		assetDir = filepath.Dir(targetPath)
+	}
+	if len(geoEntries) > 0 && os.MkdirAll(assetDir, 0o755) == nil {
+		for name, entry := range geoEntries {
+			dst := filepath.Join(assetDir, name)
+			tmpDat := dst + ".new"
+			if rc, err := entry.Open(); err == nil {
+				if fOut, err := os.OpenFile(tmpDat, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644); err == nil {
+					_, copyDatErr := io.Copy(fOut, rc)
+					_ = fOut.Close()
+					if copyDatErr == nil {
+						_ = os.Rename(tmpDat, dst)
+					} else {
+						_ = os.Remove(tmpDat)
+					}
+				}
+				_ = rc.Close()
+			}
+		}
 	}
 
 	tmpBin := targetPath + ".new"
