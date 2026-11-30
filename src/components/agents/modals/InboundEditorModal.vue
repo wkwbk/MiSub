@@ -7,7 +7,6 @@ import Modal from '@/components/ui/Modal.vue';
 import {
   BYTES_PER_GB,
   FINGERPRINT_OPTIONS,
-  FLOW_OPTIONS,
   HY2_OBFS_OPTIONS,
   INBOUND_PROTOCOL_OPTIONS,
   NETWORK_OPTIONS,
@@ -22,8 +21,6 @@ import {
   toDatetimeLocal,
 } from '../constants.js';
 import type {
-  ClientSpec,
-  EditableClient,
   InboundModalTab,
   InboundSpec,
   ProtocolName,
@@ -50,12 +47,24 @@ const emit = defineEmits<{
 }>();
 
 const activeModalTab = ref<InboundModalTab>('basic');
+const selectedPreset = ref('');
 const savingInbound = ref(false);
 const generatingKeys = ref(false);
 const selectedTlsCertDomain = ref('');
 const issueCertDomain = ref('');
 const issueCertEmail = ref('');
 const issuingCert = ref(false);
+
+const PRESET_OPTIONS = [
+  { value: '', label: '套用快捷预设...' },
+  { value: 'reality-vision', label: 'VLESS + REALITY' },
+  { value: 'xhttp-reality', label: 'VLESS + XHTTP + REALITY' },
+  { value: 'ws-tls-cf', label: 'VLESS + WS + TLS (CDN)' },
+  { value: 'httpupgrade-tls-cf', label: 'VLESS + HTTPUpgrade + TLS' },
+  { value: 'hysteria2', label: 'Hysteria2 (sing-box)' },
+  { value: 'tuic', label: 'TUIC v5 (sing-box)' },
+  { value: 'anytls', label: 'AnyTLS (sing-box)' },
+];
 
 const form = reactive({
   workerId: '',
@@ -104,12 +113,9 @@ const form = reactive({
   tuicCongestionControl: 'bbr' as 'bbr' | 'cubic' | 'new_reno',
   tuicZeroRttHandshake: false,
   relayTargetWorkerId: '',
-  clients: [] as EditableClient[],
 });
 
 const currentCap = computed(() => PROTOCOL_CAPABILITIES[form.protocol] || PROTOCOL_CAPABILITIES.vless);
-const usesUUID = computed(() => currentCap.value.usesUUID);
-const usesPassword = computed(() => currentCap.value.usesPassword);
 const allowedSecurityOptions = computed(() =>
   SECURITY_OPTIONS.filter((opt) =>
     currentCap.value.allowedSecurities.includes(opt.value as 'none' | 'tls' | 'reality'),
@@ -117,24 +123,26 @@ const allowedSecurityOptions = computed(() =>
 );
 
 const modalTabs = computed<Array<{ id: InboundModalTab; label: string }>>(() => {
-  const tabs: Array<{ id: InboundModalTab; label: string }> = [{ id: 'basic', label: '基础 & 用户' }];
+  const tabs: Array<{ id: InboundModalTab; label: string }> = [
+    { id: 'basic', label: '基础配置' },
+  ];
   if (form.protocol === 'shadowsocks') {
-    tabs.push({ id: 'protocol', label: 'Shadowsocks 配置' });
+    tabs.push({ id: 'protocol', label: 'Shadowsocks' });
   } else if (form.protocol === 'hysteria2') {
-    tabs.push({ id: 'protocol', label: 'Hysteria2 参数' });
+    tabs.push({ id: 'protocol', label: 'Hysteria2' });
   } else if (form.protocol === 'tuic') {
-    tabs.push({ id: 'protocol', label: 'TUIC 参数' });
+    tabs.push({ id: 'protocol', label: 'TUIC' });
   }
   if (currentCap.value.canTransport) {
-    tabs.push({ id: 'transport', label: '传输层' });
+    tabs.push({ id: 'transport', label: '传输' });
   }
   if (currentCap.value.canSecurity) {
-    tabs.push({ id: 'security', label: '安全 / TLS' });
+    tabs.push({ id: 'security', label: '安全' });
   }
   if (currentCap.value.canSniffing) {
-    tabs.push({ id: 'sniffing', label: 'Sniffing 嗅探' });
+    tabs.push({ id: 'sniffing', label: '嗅探' });
   }
-  tabs.push({ id: 'advanced', label: '高级与中转' });
+  tabs.push({ id: 'advanced', label: '高级配置' });
   return tabs;
 });
 
@@ -195,21 +203,6 @@ const relayTargetOptions = computed(() => [
       label: `转发至 ${wk.name} (${wk.online ? '在线' : '离线'} · ${formatPublicHost(wk.publicHost, Boolean(props.hideIp))})`,
     })),
 ]);
-
-function createEmptyClient(index = 1): EditableClient {
-  return {
-    email: `user-${index}`,
-    uuid: '',
-    password: '',
-    flow: form.protocol === 'vless' && form.network === 'tcp' && form.security === 'reality' ? 'xtls-rprx-vision' : '',
-    enable: true,
-    expiryLocal: '',
-    totalGBInput: 0,
-    resetDay: 0,
-    maxOnlineIps: 0,
-    subSync: true,
-  };
-}
 
 function populateFormFromInbound(ib: InboundSpec, isClone: boolean) {
   form.workerId = isClone ? (props.defaultWorkerId || ib.workerId || props.workers[0]?.id || '') : ib.workerId;
@@ -273,24 +266,6 @@ function populateFormFromInbound(ib: InboundSpec, isClone: boolean) {
   form.tuicCongestionControl = ib.tuicSettings?.congestionControl || 'bbr';
   form.tuicZeroRttHandshake = Boolean(ib.tuicSettings?.zeroRttHandshake);
   form.relayTargetWorkerId = isClone ? '' : (ib.relayTargetWorkerId || '');
-
-  form.clients = (ib.clients || []).map((c) => ({
-    id: isClone ? undefined : c.id,
-    email: c.email || '',
-    uuid: isClone ? '' : (c.uuid || ''),
-    password: isClone ? '' : (c.password || ''),
-    flow: c.flow || '',
-    enable: c.enable !== false,
-    expiryLocal: toDatetimeLocal(c.expiryTime),
-    totalGBInput: c.totalGB ? Number((c.totalGB / BYTES_PER_GB).toFixed(2)) : 0,
-    resetDay: c.resetDay || 0,
-    maxOnlineIps: c.maxOnlineIps || 0,
-    subSync: c.subSync !== false,
-    shareLink: isClone ? undefined : c.shareLink,
-  }));
-  if (form.clients.length === 0) {
-    form.clients = [createEmptyClient(1)];
-  }
 }
 
 function initForm() {
@@ -353,7 +328,6 @@ function initForm() {
   form.tuicCongestionControl = 'bbr';
   form.tuicZeroRttHandshake = false;
   form.relayTargetWorkerId = '';
-  form.clients = [createEmptyClient(1)];
 }
 
 watch(
@@ -362,15 +336,6 @@ watch(
     if (open) initForm();
   },
 );
-
-function addClientRow() {
-  form.clients.push(createEmptyClient(form.clients.length + 1));
-}
-
-function removeClientRow(index: number) {
-  if (form.clients.length <= 1) return;
-  form.clients.splice(index, 1);
-}
 
 function handleTlsCertSelect(domain: string) {
   selectedTlsCertDomain.value = domain;
@@ -467,22 +432,6 @@ async function generateRandomShortId() {
   }
 }
 
-async function generateClientCredential(idx: number, field?: 'uuid' | 'password') {
-  try {
-    const res = await request<{ success: boolean; uuid: string }>('/api/agent/xray/uuid');
-    if (res.success && res.uuid && form.clients[idx]) {
-      const target = field || (usesUUID.value ? 'uuid' : 'password');
-      if (target === 'uuid') {
-        form.clients[idx].uuid = res.uuid;
-      } else {
-        form.clients[idx].password = res.uuid;
-      }
-    }
-  } catch (err) {
-    emit('flash', err instanceof Error ? err.message : String(err), true);
-  }
-}
-
 async function applyInboundPreset(
   preset: 'reality-vision' | 'xhttp-reality' | 'ws-tls-cf' | 'httpupgrade-tls-cf' | 'hysteria2' | 'tuic' | 'anytls',
 ) {
@@ -496,7 +445,6 @@ async function applyInboundPreset(
     form.realityServerNames = 'www.microsoft.com';
     form.realityFingerprint = 'chrome';
     form.realitySpiderX = '/';
-    for (const c of form.clients) c.flow = 'xtls-rprx-vision';
     if (!form.realityPrivateKey.trim() || !form.realityPublicKey.trim()) {
       await generateRealityKeys();
     }
@@ -512,7 +460,6 @@ async function applyInboundPreset(
     form.realityServerNames = 'www.microsoft.com';
     form.realityFingerprint = 'chrome';
     form.realitySpiderX = '/';
-    for (const c of form.clients) c.flow = '';
     if (!form.realityPrivateKey.trim() || !form.realityPublicKey.trim()) {
       await generateRealityKeys();
     }
@@ -525,7 +472,6 @@ async function applyInboundPreset(
     form.wsPath = '/ws';
     form.tlsAlpn = 'http/1.1';
     form.tlsAllowInsecure = false;
-    for (const c of form.clients) c.flow = '';
     emit('flash', '已套用预设：VLESS + WS + TLS (过 CF CDN)，请在「安全 / TLS」页签填写域名或申请证书');
   } else if (preset === 'httpupgrade-tls-cf') {
     form.protocol = 'vless';
@@ -535,7 +481,6 @@ async function applyInboundPreset(
     form.httpupgradePath = '/hu';
     form.tlsAlpn = 'http/1.1';
     form.tlsAllowInsecure = false;
-    for (const c of form.clients) c.flow = '';
     emit('flash', '已套用预设：VLESS + HTTPUpgrade + TLS (轻量 CDN)，请在「安全 / TLS」页签填写域名或申请证书');
   } else if (preset === 'hysteria2') {
     form.protocol = 'hysteria2';
@@ -547,7 +492,6 @@ async function applyInboundPreset(
     form.tlsAllowInsecure = !form.tlsCertFile.trim();
     form.hy2ObfsType = '';
     form.hy2ObfsPassword = '';
-    for (const c of form.clients) c.flow = '';
     emit('flash', '已套用预设：Hysteria2 (sing-box UDP QUIC，留空证书将由 Worker 自动签发自签证书)');
   } else if (preset === 'anytls') {
     form.protocol = 'anytls';
@@ -557,7 +501,6 @@ async function applyInboundPreset(
     form.tlsServerName = form.tlsServerName || 'bing.com';
     form.tlsAlpn = 'h2,http/1.1';
     form.tlsAllowInsecure = !form.tlsCertFile.trim();
-    for (const c of form.clients) c.flow = '';
     emit('flash', '已套用预设：AnyTLS (sing-box 抗 TLS-in-TLS 指纹特征，支持与 VLESS 共用 443 SNI 复用)');
   } else {
     form.protocol = 'tuic';
@@ -569,9 +512,16 @@ async function applyInboundPreset(
     form.tlsAllowInsecure = !form.tlsCertFile.trim();
     form.tuicCongestionControl = 'bbr';
     form.tuicZeroRttHandshake = false;
-    for (const c of form.clients) c.flow = '';
     emit('flash', '已套用预设：TUIC v5 (sing-box BBR + TLS h3，留空证书自动签发自签证书)');
   }
+}
+
+function handlePresetChange(value: string) {
+  if (!value) return;
+  void applyInboundPreset(
+    value as 'reality-vision' | 'xhttp-reality' | 'ws-tls-cf' | 'httpupgrade-tls-cf' | 'hysteria2' | 'tuic' | 'anytls',
+  );
+  selectedPreset.value = '';
 }
 
 async function submitInbound() {
@@ -629,20 +579,6 @@ async function submitInbound() {
       }
     }
 
-    const clientsPayload: ClientSpec[] = form.clients.map((c) => ({
-      id: c.id,
-      email: c.email.trim(),
-      uuid: usesUUID.value ? c.uuid.trim() : undefined,
-      password: usesPassword.value ? c.password.trim() : undefined,
-      flow: currentCap.value.supportsFlow && form.network === 'tcp' ? c.flow.trim() : '',
-      enable: c.enable,
-      expiryTime: fromDatetimeLocal(c.expiryLocal),
-      totalGB: c.totalGBInput > 0 ? Math.round(c.totalGBInput * BYTES_PER_GB) : 0,
-      resetDay: Math.max(0, Math.min(28, Math.trunc(Number(c.resetDay) || 0))),
-      maxOnlineIps: Math.max(0, Math.trunc(Number(c.maxOnlineIps) || 0)),
-      subSync: c.subSync,
-    }));
-
     const payload: Record<string, unknown> = {
       workerId: form.workerId,
       remark: form.remark.trim(),
@@ -663,7 +599,6 @@ async function submitInbound() {
         destOverride: ['http', 'tls', 'quic', 'fakedns'],
       },
       relayTargetWorkerId: form.relayTargetWorkerId || '',
-      clients: clientsPayload,
     };
     if (form.protocol === 'hysteria2') {
       payload.hysteria2Settings = {
@@ -714,88 +649,46 @@ async function submitInbound() {
 <template>
   <Modal
     :show="show"
-    size="4xl"
+    size="2xl"
     :confirm-text="savingInbound ? '保存并下发中...' : '保存并同步节点'"
     :confirm-loading="savingInbound"
+    :close-on-confirm="false"
     cancel-text="取消"
     @update:show="(val) => emit('update:show', val)"
     @confirm="submitInbound"
   >
     <template #title>
-      <div class="space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 class="text-base font-semibold text-fg">
             {{
               editingInbound
-                ? '编辑入站配置'
+                ? '编辑入站'
                 : cloningInbound
-                  ? `克隆入站配置（基于 ${cloningInbound.remark}）`
-                  : '新建入站配置'
+                  ? `克隆入站（基于 ${cloningInbound.remark}）`
+                  : '添加入站'
             }}
           </h3>
           <p class="text-xs text-fg-muted mt-0.5">
-            按协议能力动态组织配置页签 · 保存后自动生成 Xray / sing-box 配置并幂等同步节点至 MiSub
+            保存后自动推送主机并同步 MiSub 节点
           </p>
         </div>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <span class="text-[11px] text-fg-muted mr-1">快捷预设:</span>
-          <button
-            type="button"
-            class="inline-flex h-7 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-inset text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+        <div class="w-48 shrink-0">
+          <Select
+            :model-value="selectedPreset"
+            :options="PRESET_OPTIONS"
             :disabled="generatingKeys"
-            @click="applyInboundPreset('reality-vision')"
-          >
-            VLESS + REALITY
-          </button>
-          <button
-            type="button"
-            class="inline-flex h-7 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-inset text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
-            :disabled="generatingKeys"
-            @click="applyInboundPreset('xhttp-reality')"
-          >
-            VLESS + XHTTP + REALITY
-          </button>
-          <button
-            type="button"
-            class="inline-flex h-7 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-inset text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
-            @click="applyInboundPreset('ws-tls-cf')"
-          >
-            VLESS + WS + TLS (CDN)
-          </button>
-          <button
-            type="button"
-            class="inline-flex h-7 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-inset text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
-            @click="applyInboundPreset('httpupgrade-tls-cf')"
-          >
-            VLESS + HTTPUpgrade + TLS
-          </button>
-          <button
-            type="button"
-            class="inline-flex h-7 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-inset text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
-            @click="applyInboundPreset('hysteria2')"
-          >
-            Hysteria2 (sing-box)
-          </button>
-          <button
-            type="button"
-            class="inline-flex h-7 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-inset text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
-            @click="applyInboundPreset('tuic')"
-          >
-            TUIC v5 (sing-box)
-          </button>
-          <button
-            type="button"
-            class="inline-flex h-7 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-inset text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
-            @click="applyInboundPreset('anytls')"
-          >
-            AnyTLS (sing-box)
-          </button>
+            size="sm"
+            aria-label="套用快捷预设"
+            @update:model-value="(val) => handlePresetChange(String(val ?? ''))"
+          />
         </div>
       </div>
     </template>
 
     <template #body>
       <div class="space-y-4 text-xs">
+        <!-- Site-wide segmented modal tabs -->
         <div
           class="modal-inset-surface inline-flex max-w-full flex-nowrap items-center gap-0.5 overflow-x-auto no-scrollbar rounded-md p-1"
           role="tablist"
@@ -819,463 +712,408 @@ async function submitInbound() {
         </div>
 
         <!-- TAB: basic -->
-        <div v-if="activeModalTab === 'basic'" class="space-y-4">
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div class="space-y-1">
-              <span class="block text-fg-muted">目标主机 (Worker)</span>
-              <Select v-model="form.workerId" :options="workerOptions" size="sm" />
+        <div v-if="activeModalTab === 'basic'" class="space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right">启用</span>
+            <div class="flex flex-wrap items-center gap-3">
+              <Switch v-model="form.enabled" aria-label="启用该入站" />
+              <span
+                v-if="form.protocol === 'hysteria2' || form.protocol === 'tuic' || form.protocol === 'anytls'"
+                class="text-[11px] text-fg-muted"
+              >
+                <code class="px-1 py-0.5 rounded bg-hover">sing-box</code> 按需托管
+              </span>
             </div>
-            <label class="space-y-1">
-              <span class="block text-fg-muted">入站备注</span>
-              <input
-                v-model="form.remark"
-                type="text"
-                placeholder="如 JP-Reality-Main"
-                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
-              />
-            </label>
-            <div class="space-y-1">
-              <span class="block text-fg-muted">协议 (Protocol)</span>
-              <Select v-model="form.protocol" :options="INBOUND_PROTOCOL_OPTIONS" size="sm" />
-            </div>
-            <div class="grid grid-cols-2 gap-2">
-              <label class="space-y-1">
-                <span class="block text-fg-muted">端口</span>
-                <input
-                  v-model.number="form.port"
-                  type="number"
-                  min="1"
-                  max="65535"
-                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
-                />
-              </label>
-              <label class="space-y-1">
-                <span class="block text-fg-muted">监听地址</span>
-                <input
-                  v-model="form.listen"
-                  type="text"
-                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
-                />
-              </label>
-            </div>
-            <label class="space-y-1">
-              <span class="block text-fg-muted">分享地址覆盖（可选 · NAT / CDN 域名）</span>
-              <input
-                v-model="form.shareHost"
-                type="text"
-                placeholder="留空默认使用主机公网地址"
-                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
-              />
-            </label>
-            <label class="space-y-1">
-              <span class="block text-fg-muted">分享端口覆盖（0 = 同监听端口）</span>
-              <input
-                v-model.number="form.sharePort"
-                type="number"
-                min="0"
-                max="65535"
-                placeholder="0"
-                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
-              />
-            </label>
-            <label class="space-y-1">
-              <span class="block text-fg-muted">入站总流量限额 (GB, 0=不限)</span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right">目标主机</span>
+            <Select v-model="form.workerId" :options="workerOptions" size="sm" />
+          </div>
+
+          <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right">备注</span>
+            <input
+              v-model="form.remark"
+              type="text"
+              placeholder="如 JP-Reality-Main"
+              class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
+            />
+          </label>
+
+          <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right">协议</span>
+            <Select v-model="form.protocol" :options="INBOUND_PROTOCOL_OPTIONS" size="sm" />
+          </div>
+
+          <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right">监听地址</span>
+            <input
+              v-model="form.listen"
+              type="text"
+              placeholder="留空或 0.0.0.0 监听全部网卡"
+              class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
+            />
+          </label>
+
+          <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right">端口</span>
+            <input
+              v-model.number="form.port"
+              type="number"
+              min="1"
+              max="65535"
+              class="w-full sm:w-36 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
+            />
+          </label>
+
+          <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right">总流量</span>
+            <div class="flex items-center gap-2">
               <input
                 v-model.number="form.totalGBInput"
                 type="number"
                 min="0"
                 step="1"
-                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
+                class="w-32 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
               />
-            </label>
-            <label class="space-y-1">
-              <span class="block text-fg-muted">入站到期时间（留空永不过期）</span>
+              <span class="text-[11px] text-fg-muted">GB（0 表示不限）</span>
+            </div>
+          </label>
+
+          <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right">到期时间</span>
+            <input
+              v-model="form.expiryLocal"
+              type="datetime-local"
+              class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
+            />
+          </label>
+
+          <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right">分享覆盖</span>
+            <div class="flex flex-col sm:flex-row gap-2">
               <input
-                v-model="form.expiryLocal"
-                type="datetime-local"
-                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
+                v-model="form.shareHost"
+                type="text"
+                placeholder="可选 NAT / CDN 域名（留空用主机地址）"
+                class="flex-1 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
               />
-            </label>
-          </div>
-
-          <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <Switch v-model="form.enabled" label="启用该入站" />
-            <span v-if="form.protocol === 'hysteria2' || form.protocol === 'tuic'" class="text-[11px] text-fg-muted">
-              该协议将由目标主机上的 <code class="px-1 py-0.5 rounded bg-hover">sing-box</code> 内核按需托管（UDP/QUIC）
-            </span>
-          </div>
-
-          <div class="space-y-3 border-t border-line pt-4">
-            <div class="flex items-center justify-between">
-              <h4 class="font-semibold text-fg">多用户列表 (Clients · {{ form.clients.length }})</h4>
-              <button
-                type="button"
-                class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
-                @click="addClientRow"
-              >
-                + 添加用户
-              </button>
-            </div>
-
-            <div
-              v-for="(c, idx) in form.clients"
-              :key="c.id || idx"
-              class="modal-section-card rounded-md p-3.5 space-y-2.5"
-            >
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="font-medium text-fg">用户 #{{ idx + 1 }}</span>
-                <div class="flex flex-wrap items-center gap-4">
-                  <Switch v-model="c.enable" label="启用" />
-                  <Switch v-model="c.subSync" label="同步 MiSub" />
-                  <button
-                    v-if="form.clients.length > 1"
-                    type="button"
-                    class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-status-danger hover:border-status-danger-border hover:bg-status-danger-bg transition-colors"
-                    @click="removeClientRow(idx)"
-                  >
-                    移除
-                  </button>
-                </div>
-              </div>
-
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <label class="space-y-1">
-                  <span class="block text-fg-muted">备注 / Email</span>
-                  <input v-model="c.email" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
-                </label>
-
-                <label v-if="usesUUID" class="space-y-1">
-                  <span class="block text-fg-muted">UUID（留空自动生成）</span>
-                  <div class="flex gap-1.5">
-                    <input
-                      v-model="c.uuid"
-                      type="text"
-                      class="flex-1 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      class="inline-flex h-8 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors shrink-0"
-                      @click="generateClientCredential(idx, 'uuid')"
-                    >
-                      随机
-                    </button>
-                  </div>
-                </label>
-
-                <label v-if="usesPassword" class="space-y-1">
-                  <span class="block text-fg-muted">密码（留空自动生成）</span>
-                  <div class="flex gap-1.5">
-                    <input
-                      v-model="c.password"
-                      type="text"
-                      class="flex-1 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      class="inline-flex h-8 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors shrink-0"
-                      @click="generateClientCredential(idx, 'password')"
-                    >
-                      随机
-                    </button>
-                  </div>
-                </label>
-
-                <label class="space-y-1">
-                  <span class="block text-fg-muted">到期时间（留空永不过期）</span>
-                  <input v-model="c.expiryLocal" type="datetime-local" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
-                </label>
-
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <label class="space-y-1">
-                <span class="block text-fg-muted">流量上限 (GB, 0=不限)</span>
-                <input v-model.number="c.totalGBInput" type="number" min="0" step="1" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
-              </label>
-              <label class="space-y-1">
-                <span class="block text-fg-muted">每月重置日 (0=关闭)</span>
-                <input v-model.number="c.resetDay" type="number" min="0" max="28" step="1" placeholder="1-28" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
-              </label>
-              <label class="space-y-1">
-                <span class="block text-fg-muted">并发 IP 上限 (0=不限)</span>
-                <input v-model.number="c.maxOnlineIps" type="number" min="0" step="1" placeholder="0" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
-              </label>
-              <div v-if="currentCap.supportsFlow && form.network === 'tcp'" class="space-y-1">
-                <span class="block text-fg-muted">Flow</span>
-                <Select v-model="c.flow" :options="FLOW_OPTIONS" size="sm" />
-              </div>
-            </div>
-              </div>
+              <input
+                v-model.number="form.sharePort"
+                type="number"
+                min="0"
+                max="65535"
+                placeholder="端口(0=同上)"
+                class="w-full sm:w-32 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
+              />
             </div>
           </div>
         </div>
 
         <!-- TAB: protocol -->
-        <div v-else-if="activeModalTab === 'protocol'" class="space-y-4">
-          <div v-if="form.protocol === 'shadowsocks'" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div class="space-y-1">
-              <span class="block text-fg-muted">加密方式 (Method)</span>
+        <div v-if="activeModalTab === 'protocol'" class="space-y-3">
+          <template v-if="form.protocol === 'shadowsocks'">
+            <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">加密方式</span>
               <Select v-model="form.method" :options="SS_METHOD_OPTIONS" size="sm" />
             </div>
-            <label class="space-y-1">
-              <span class="block text-fg-muted">服务端密码（留空自动生成）</span>
+            <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">服务端密码</span>
               <input
                 v-model="form.password"
                 type="text"
-                placeholder="SS2022 自动生成 Base64 PSK"
+                placeholder="留空自动生成（SS2022 自动生成 Base64 PSK）"
                 class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
               />
             </label>
-          </div>
+          </template>
 
-          <div v-else-if="form.protocol === 'hysteria2'" class="space-y-3">
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label class="space-y-1">
-                <span class="block text-fg-muted">上行带宽限制 (upMbps, 0=不限/BBR)</span>
+          <template v-else-if="form.protocol === 'hysteria2'">
+            <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">上行带宽</span>
+              <div class="flex items-center gap-2">
                 <input
                   v-model.number="form.hy2UpMbps"
                   type="number"
                   min="0"
-                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
+                  class="w-32 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
                 />
-              </label>
-              <label class="space-y-1">
-                <span class="block text-fg-muted">下行带宽限制 (downMbps, 0=不限/BBR)</span>
+                <span class="text-[11px] text-fg-muted">Mbps（0 不限 / BBR）</span>
+              </div>
+            </label>
+
+            <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">下行带宽</span>
+              <div class="flex items-center gap-2">
                 <input
                   v-model.number="form.hy2DownMbps"
                   type="number"
                   min="0"
-                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
+                  class="w-32 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
                 />
-              </label>
-              <div class="space-y-1">
-                <span class="block text-fg-muted">混淆模式 (Obfs)</span>
-                <Select v-model="form.hy2ObfsType" :options="HY2_OBFS_OPTIONS" size="sm" />
+                <span class="text-[11px] text-fg-muted">Mbps（0 不限 / BBR）</span>
               </div>
-              <label v-if="form.hy2ObfsType === 'salamander'" class="space-y-1">
-                <span class="block text-fg-muted">Salamander 混淆密码</span>
-                <input
-                  v-model="form.hy2ObfsPassword"
-                  type="text"
-                  placeholder="填写客户端一致的混淆密钥"
-                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
-                />
-              </label>
-              <label class="space-y-1 sm:col-span-2">
-                <span class="block text-fg-muted">UDP 端口跳跃范围 (Port Hopping，Linux nftables，可选)</span>
-                <input
-                  v-model="form.hy2PortHopping"
-                  type="text"
-                  placeholder="如 20000-30000（抗运营商单端口 UDP 限速，自动写入分享链接 mport=）"
-                  class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
-                />
-              </label>
-            </div>
-            <Switch v-model="form.hy2IgnoreClientBandwidth" label="忽略客户端上报带宽（强制使用服务端 Brutal / BBR 速率控制）" />
-          </div>
+            </label>
 
-          <div v-else-if="form.protocol === 'tuic'" class="space-y-3">
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div class="space-y-1">
-                <span class="block text-fg-muted">拥塞控制算法 (Congestion Control)</span>
-                <Select v-model="form.tuicCongestionControl" :options="TUIC_CC_OPTIONS" size="sm" />
-              </div>
-              <div class="flex items-end pb-1">
-                <Switch v-model="form.tuicZeroRttHandshake" label="开启 0-RTT 握手加速 (Zero-RTT)" />
+            <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">混淆模式</span>
+              <Select v-model="form.hy2ObfsType" :options="HY2_OBFS_OPTIONS" size="sm" />
+            </div>
+
+            <label
+              v-if="form.hy2ObfsType === 'salamander'"
+              class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5"
+            >
+              <span class="text-fg-muted sm:text-right">混淆密码</span>
+              <input
+                v-model="form.hy2ObfsPassword"
+                type="text"
+                placeholder="填写客户端一致的 Salamander 密钥"
+                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
+              />
+            </label>
+
+            <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">UDP 端口跳跃</span>
+              <input
+                v-model="form.hy2PortHopping"
+                type="text"
+                placeholder="如 20000-30000（Linux nftables，自动写入 mport=）"
+                class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none"
+              />
+            </label>
+
+            <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">忽略客户端带宽</span>
+              <div class="flex flex-wrap items-center gap-2.5">
+                <Switch v-model="form.hy2IgnoreClientBandwidth" aria-label="忽略客户端上报带宽" />
+                <span class="text-[11px] text-fg-muted">强制使用服务端 Brutal / BBR 速率控制</span>
               </div>
             </div>
-          </div>
+          </template>
+
+          <template v-else-if="form.protocol === 'tuic'">
+            <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">拥塞控制</span>
+              <Select v-model="form.tuicCongestionControl" :options="TUIC_CC_OPTIONS" size="sm" />
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">0-RTT 握手</span>
+              <Switch v-model="form.tuicZeroRttHandshake" aria-label="开启 0-RTT 握手加速" />
+            </div>
+          </template>
         </div>
 
         <!-- TAB: transport -->
         <div v-else-if="activeModalTab === 'transport' && currentCap.canTransport" class="space-y-3">
-          <div class="space-y-1 max-w-sm">
-            <span class="block text-fg-muted">传输协议 (Network)</span>
+          <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right">传输协议</span>
             <Select v-model="form.network" :options="NETWORK_OPTIONS" size="sm" />
           </div>
 
-          <div v-if="form.network === 'ws'" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label class="space-y-1">
-              <span class="block text-fg-muted">WS Path</span>
-              <input v-model="form.wsPath" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
+          <template v-if="form.network === 'ws'">
+            <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">WS Path</span>
+              <input v-model="form.wsPath" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
             </label>
-            <label class="space-y-1">
-              <span class="block text-fg-muted">WS Host</span>
+            <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">WS Host</span>
               <input v-model="form.wsHost" type="text" placeholder="可选" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
             </label>
-          </div>
+          </template>
 
-          <div v-else-if="form.network === 'grpc'" class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-            <label class="space-y-1">
-              <span class="block text-fg-muted">gRPC ServiceName</span>
-              <input v-model="form.grpcServiceName" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
+          <template v-else-if="form.network === 'grpc'">
+            <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">ServiceName</span>
+              <input v-model="form.grpcServiceName" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
             </label>
-            <div class="pb-1">
-              <Switch v-model="form.grpcMultiMode" label="启用 MultiMode" />
+            <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">MultiMode</span>
+              <Switch v-model="form.grpcMultiMode" aria-label="启用 gRPC MultiMode" />
             </div>
-          </div>
+          </template>
 
-          <div v-else-if="form.network === 'xhttp'" class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <label class="space-y-1">
-              <span class="block text-fg-muted">XHTTP Path</span>
-              <input v-model="form.xhttpPath" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
+          <template v-else-if="form.network === 'xhttp'">
+            <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">XHTTP Path</span>
+              <input v-model="form.xhttpPath" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
             </label>
-            <label class="space-y-1">
-              <span class="block text-fg-muted">XHTTP Host</span>
+            <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">XHTTP Host</span>
               <input v-model="form.xhttpHost" type="text" placeholder="可选" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
             </label>
-            <div class="space-y-1">
-              <span class="block text-fg-muted">XHTTP Mode</span>
+            <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">XHTTP Mode</span>
               <Select v-model="form.xhttpMode" :options="[...XHTTP_MODE_OPTIONS]" size="sm" />
             </div>
-          </div>
+          </template>
 
-          <div v-else-if="form.network === 'httpupgrade'" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label class="space-y-1">
-              <span class="block text-fg-muted">HTTPUpgrade Path</span>
-              <input v-model="form.httpupgradePath" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
+          <template v-else-if="form.network === 'httpupgrade'">
+            <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">Path</span>
+              <input v-model="form.httpupgradePath" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
             </label>
-            <label class="space-y-1">
-              <span class="block text-fg-muted">HTTPUpgrade Host</span>
+            <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+              <span class="text-fg-muted sm:text-right">Host</span>
               <input v-model="form.httpupgradeHost" type="text" placeholder="可选（CDN 回源域名）" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
             </label>
-          </div>
+          </template>
 
-          <p v-else class="text-fg-muted">
-            当前使用原生 TCP（Raw）传输，配合 REALITY + Vision 可获得最低协议开销与延迟。
-          </p>
+          <div v-else class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right">说明</span>
+            <p class="text-fg-muted">
+              当前使用原生 TCP（Raw）传输，配合 REALITY + Vision 可获得最低协议开销与延迟。
+            </p>
+          </div>
         </div>
 
         <!-- TAB: security -->
-        <div v-else-if="activeModalTab === 'security' && currentCap.canSecurity" class="space-y-4">
-          <div class="flex flex-wrap items-end justify-between gap-3">
-            <div class="space-y-1 w-full max-w-sm">
-              <span class="block text-fg-muted">安全层 (Security)</span>
-              <Select v-model="form.security" :options="allowedSecurityOptions" size="sm" />
-            </div>
-            <div v-if="(form.security === 'tls' || form.security === 'reality') && form.network === 'tcp'" class="pb-1">
-              <Switch v-model="form.sniMux" label="开启同端口 TCP SNI 复用（多节点共用 443）" />
+        <div v-else-if="activeModalTab === 'security' && currentCap.canSecurity" class="space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right">安全层</span>
+            <Select v-model="form.security" :options="allowedSecurityOptions" size="sm" />
+          </div>
+
+          <div
+            v-if="(form.security === 'tls' || form.security === 'reality') && form.network === 'tcp'"
+            class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5"
+          >
+            <span class="text-fg-muted sm:text-right">SNI 复用</span>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <Switch v-model="form.sniMux" aria-label="开启同端口 TCP SNI 复用" />
+              <span class="text-[11px] text-fg-muted">允许同主机多个 TLS / REALITY 入站共用 443 端口</span>
             </div>
           </div>
 
-          <div v-if="form.security === 'tls'" class="space-y-3 border-t border-line pt-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <h4 class="font-semibold text-fg">TLS 设置与 ACME / 自签证书</h4>
-              <Switch
+          <template v-if="form.security === 'tls'">
+            <div class="border-t border-line pt-3 space-y-3">
+              <div
                 v-if="currentCap.supportsSelfSignedTls"
-                v-model="form.tlsAllowInsecure"
-                label="允许跳过证书验证 / 自签模式 (allowInsecure)"
-              />
-            </div>
-
-            <div v-if="currentCap.supportsSelfSignedTls && !form.tlsCertFile.trim()" class="modal-section-card rounded-md p-3.5 text-[11px] text-fg-muted">
-              未填写 ACME 证书路径时，目标主机 Worker 将自动在 <code class="px-1 py-0.5 rounded bg-hover">./certs/selfsigned/</code> 生成 ECDSA P-256 自签证书（SNI 默认使用下方 ServerName），开箱即可连接。
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div class="space-y-1">
-                <span class="text-fg-muted">选择已签发证书（Worker 本地）</span>
-                <Select
-                  :model-value="selectedTlsCertDomain"
-                  :options="formWorkerCertOptions"
-                  size="sm"
-                  @update:model-value="handleTlsCertSelect"
-                />
+                class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5"
+              >
+                <span class="text-fg-muted sm:text-right">跳过验证 / 自签</span>
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <Switch v-model="form.tlsAllowInsecure" aria-label="允许跳过证书验证 / 自签模式" />
+                  <span class="text-[11px] text-fg-muted">留空证书路径时自动生成 ECDSA 自签证书</span>
+                </div>
               </div>
-              <div class="space-y-1 flex flex-col justify-end">
-                <span class="text-[11px] text-fg-muted">
-                  {{ (formWorker?.certs?.length || 0) > 0 ? `该主机已有 ${formWorker?.certs?.length} 张托管证书` : '暂无托管证书，可在下方申请或通过 DNS-01 集中签发分发' }}
-                </span>
-                <button
-                  type="button"
-                  class="self-start text-[11px] text-sky-600 dark:text-sky-400 hover:underline"
-                  @click="emit('open-cloudflare-certs')"
-                >
-                  打开「域名与证书」进行 Cloudflare DNS-01 / 泛域名签发 →
-                </button>
-              </div>
-            </div>
 
-            <div class="modal-section-card rounded-md p-3.5 space-y-2.5">
-              <div class="flex items-center justify-between gap-2">
-                <span class="font-medium text-fg">一键申请 Let's Encrypt 证书（HTTP-01 · 80 端口）</span>
-                <span class="text-[11px] text-fg-muted font-mono">./certs/{domain}/</span>
+              <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+                <span class="text-fg-muted sm:text-right">已签发证书</span>
+                <div class="space-y-1">
+                  <Select
+                    :model-value="selectedTlsCertDomain"
+                    :options="formWorkerCertOptions"
+                    size="sm"
+                    @update:model-value="handleTlsCertSelect"
+                  />
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span class="text-fg-muted">
+                      {{ (formWorker?.certs?.length || 0) > 0 ? `主机已有 ${formWorker?.certs?.length} 张托管证书` : '暂无托管证书，可下方申请或集中签发' }}
+                    </span>
+                    <button
+                      type="button"
+                      class="text-sky-600 dark:text-sky-400 hover:underline"
+                      @click="emit('open-cloudflare-certs')"
+                    >
+                      Cloudflare DNS-01 泛域名签发 →
+                    </button>
+                  </div>
+                </div>
               </div>
-              <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                <input
-                  v-model="issueCertDomain"
-                  type="text"
-                  placeholder="已解析到该主机的域名（如 cdn.example.com）"
-                  class="sm:col-span-5 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
-                />
-                <input
-                  v-model="issueCertEmail"
-                  type="email"
-                  placeholder="通知邮箱（可选）"
-                  class="sm:col-span-4 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
-                />
-                <button
-                  type="button"
-                  class="sm:col-span-3 inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50"
-                  :disabled="issuingCert || !form.workerId"
-                  @click="issueWorkerCert"
-                >
-                  {{ issuingCert ? '签发中...' : '一键申请证书' }}
-                </button>
-              </div>
-            </div>
 
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label class="space-y-1">
-                <span class="text-fg-muted">ServerName (SNI)</span>
+              <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+                <span class="text-fg-muted sm:text-right">ServerName</span>
                 <input v-model="form.tlsServerName" type="text" placeholder="bing.com" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
               </label>
-              <label class="space-y-1">
-                <span class="text-fg-muted">ALPN（逗号分隔）</span>
-                <input v-model="form.tlsAlpn" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
-              </label>
-              <label class="space-y-1">
-                <span class="text-fg-muted">证书路径 (CertFile，留空自动自签)</span>
-                <input v-model="form.tlsCertFile" type="text" placeholder="./certs/example.com/fullchain.pem" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
-              </label>
-              <label class="space-y-1">
-                <span class="text-fg-muted">私钥路径 (KeyFile，留空自动自签)</span>
-                <input v-model="form.tlsKeyFile" type="text" placeholder="./certs/example.com/privkey.pem" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
-              </label>
-            </div>
-          </div>
 
-          <div v-else-if="form.security === 'reality'" class="space-y-3 border-t border-line pt-3">
-            <div class="flex items-center justify-between">
-              <h4 class="font-semibold text-fg">REALITY 设置</h4>
-              <button
-                type="button"
-                class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
-                :disabled="generatingKeys"
-                @click="generateRealityKeys"
-              >
-                {{ generatingKeys ? '生成中...' : '一键生成密钥对' }}
-              </button>
+              <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+                <span class="text-fg-muted sm:text-right">ALPN</span>
+                <input v-model="form.tlsAlpn" type="text" placeholder="h2,http/1.1" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
+              </label>
+
+              <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+                <span class="text-fg-muted sm:text-right">证书路径</span>
+                <input v-model="form.tlsCertFile" type="text" placeholder="留空自动自签，如 ./certs/example.com/fullchain.pem" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
+              </label>
+
+              <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+                <span class="text-fg-muted sm:text-right">私钥路径</span>
+                <input v-model="form.tlsKeyFile" type="text" placeholder="留空自动自签，如 ./certs/example.com/privkey.pem" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
+              </label>
+
+              <div class="modal-section-card rounded-md p-3.5 space-y-2.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-medium text-fg">一键申请 Let's Encrypt 证书（HTTP-01 · 80 端口）</span>
+                  <span class="text-[11px] text-fg-muted font-mono">./certs/{domain}/</span>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <input
+                    v-model="issueCertDomain"
+                    type="text"
+                    placeholder="已解析到该主机的域名（如 cdn.example.com）"
+                    class="sm:col-span-5 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
+                  />
+                  <input
+                    v-model="issueCertEmail"
+                    type="email"
+                    placeholder="通知邮箱（可选）"
+                    class="sm:col-span-4 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    class="sm:col-span-3 inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50"
+                    :disabled="issuingCert || !form.workerId"
+                    @click="issueWorkerCert"
+                  >
+                    {{ issuingCert ? '签发中...' : '一键申请证书' }}
+                  </button>
+                </div>
+              </div>
             </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label class="space-y-1">
-                <span class="text-fg-muted">回落目标 (Dest)</span>
-                <input v-model="form.realityDest" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
+          </template>
+
+          <template v-else-if="form.security === 'reality'">
+            <div class="border-t border-line pt-3 space-y-3">
+              <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+                <span class="text-fg-muted sm:text-right">密钥操作</span>
+                <div>
+                  <button
+                    type="button"
+                    class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+                    :disabled="generatingKeys"
+                    @click="generateRealityKeys"
+                  >
+                    {{ generatingKeys ? '生成中...' : '一键生成密钥对' }}
+                  </button>
+                </div>
+              </div>
+
+              <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+                <span class="text-fg-muted sm:text-right">回落目标</span>
+                <input v-model="form.realityDest" type="text" placeholder="www.microsoft.com:443" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
               </label>
-              <label class="space-y-1">
-                <span class="text-fg-muted">ServerNames (SNI，逗号分隔)</span>
-                <input v-model="form.realityServerNames" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
+
+              <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+                <span class="text-fg-muted sm:text-right">ServerNames</span>
+                <input v-model="form.realityServerNames" type="text" placeholder="www.microsoft.com（逗号分隔）" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
               </label>
-              <label class="space-y-1">
-                <span class="text-fg-muted">PrivateKey（留空自动生成）</span>
-                <input v-model="form.realityPrivateKey" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
+
+              <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+                <span class="text-fg-muted sm:text-right">PrivateKey</span>
+                <input v-model="form.realityPrivateKey" type="text" placeholder="留空自动生成" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
               </label>
-              <label class="space-y-1">
-                <span class="text-fg-muted">PublicKey（留空自动生成）</span>
-                <input v-model="form.realityPublicKey" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
+
+              <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+                <span class="text-fg-muted sm:text-right">PublicKey</span>
+                <input v-model="form.realityPublicKey" type="text" placeholder="留空自动生成" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
               </label>
-              <label class="space-y-1">
-                <span class="text-fg-muted">ShortIds（逗号分隔）</span>
+
+              <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+                <span class="text-fg-muted sm:text-right">ShortIds</span>
                 <div class="flex gap-1.5">
-                  <input v-model="form.realityShortIds" type="text" placeholder="留空自动生成" class="flex-1 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
+                  <input v-model="form.realityShortIds" type="text" placeholder="留空自动生成（逗号分隔）" class="flex-1 h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
                   <button
                     type="button"
                     class="inline-flex h-8 px-2.5 items-center justify-center whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors shrink-0"
@@ -1284,43 +1122,52 @@ async function submitInbound() {
                     随机
                   </button>
                 </div>
-              </label>
-              <div class="grid grid-cols-2 gap-2">
-                <div class="space-y-1">
-                  <span class="block text-fg-muted">Fingerprint</span>
-                  <Select v-model="form.realityFingerprint" :options="FINGERPRINT_OPTIONS" size="sm" />
-                </div>
-                <label class="space-y-1">
-                  <span class="block text-fg-muted">SpiderX</span>
-                  <input v-model="form.realitySpiderX" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none" />
-                </label>
               </div>
-            </div>
-          </div>
 
-          <p v-else class="text-fg-muted">当前入站未开启 TLS / REALITY 加密安全层。</p>
+              <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+                <span class="text-fg-muted sm:text-right">Fingerprint</span>
+                <Select v-model="form.realityFingerprint" :options="FINGERPRINT_OPTIONS" size="sm" />
+              </div>
+
+              <label class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+                <span class="text-fg-muted sm:text-right">SpiderX</span>
+                <input v-model="form.realitySpiderX" type="text" class="w-full h-8 px-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle font-mono focus:border-line-strong focus:outline-none" />
+              </label>
+            </div>
+          </template>
+
+          <div v-else class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right">说明</span>
+            <p class="text-fg-muted">当前入站未开启 TLS / REALITY 加密安全层。</p>
+          </div>
         </div>
 
         <!-- TAB: sniffing -->
         <div v-else-if="activeModalTab === 'sniffing' && currentCap.canSniffing" class="space-y-3">
-          <Switch v-model="form.sniffingEnabled" label="开启流量嗅探 (Sniffing)" />
-          <p class="text-fg-muted leading-relaxed">
-            开启后，Xray 将自动识别 <code class="px-1 py-0.5 rounded bg-hover">http</code>、<code class="px-1 py-0.5 rounded bg-hover">tls</code>、<code class="px-1 py-0.5 rounded bg-hover">quic</code> 与 <code class="px-1 py-0.5 rounded bg-hover">fakedns</code> 目标域名，供路由规则与链式分流匹配。
-          </p>
+          <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right">开启流量嗅探</span>
+            <Switch v-model="form.sniffingEnabled" aria-label="开启流量嗅探 (Sniffing)" />
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-start gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right pt-0.5">嗅探说明</span>
+            <p class="text-fg-muted leading-relaxed">
+              开启后，Xray 将自动识别 <code class="px-1 py-0.5 rounded bg-hover">http</code>、<code class="px-1 py-0.5 rounded bg-hover">tls</code>、<code class="px-1 py-0.5 rounded bg-hover">quic</code> 与 <code class="px-1 py-0.5 rounded bg-hover">fakedns</code> 目标域名，供路由规则与链式分流匹配。
+            </p>
+          </div>
         </div>
 
         <!-- TAB: advanced -->
         <div v-else-if="activeModalTab === 'advanced'" class="space-y-3">
-          <div class="modal-section-card rounded-md p-3.5 space-y-2">
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-semibold text-fg">出口转发策略（一键跨机中转）</span>
-              <span class="text-[11px] text-fg-muted">自动编排落地节点 + Outbound + Routing</span>
-            </div>
+          <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-center gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right">跨机中转出口</span>
             <Select v-model="form.relayTargetWorkerId" :options="relayTargetOptions" size="sm" />
-            <p v-if="form.relayTargetWorkerId" class="text-[11px] text-sky-600 dark:text-sky-400">
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-[120px_1fr] items-start gap-x-4 gap-y-1.5">
+            <span class="text-fg-muted sm:text-right pt-0.5">编排说明</span>
+            <p v-if="form.relayTargetWorkerId" class="text-[11px] text-sky-600 dark:text-sky-400 leading-relaxed">
               保存后将为目标主机自动检查/创建内部 VLESS+REALITY 落地入站，并把当前入站所有流量定向中转至该主机。
             </p>
-            <p v-else class="text-[11px] text-fg-muted">
+            <p v-else class="text-[11px] text-fg-muted leading-relaxed">
               选择其他在线主机即可一键组建双机链式落地中转；保留默认则按该主机的出站及路由规则处理流量。
             </p>
           </div>

@@ -11,6 +11,9 @@ export interface HealthInfo {
   workersTotal?: number;
   workersOnline?: number;
   inboundsTotal?: number;
+  usersTotal?: number;
+  globalOutboundsTotal?: number;
+  routingProfilesTotal?: number;
   probeCore?: string;
   probeCorePath?: string;
   error?: string;
@@ -175,6 +178,76 @@ export interface TuicSettings {
 
 export type ProtocolName = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'hysteria2' | 'tuic' | 'anytls';
 export type InboundModalTab = 'basic' | 'protocol' | 'transport' | 'security' | 'sniffing' | 'advanced';
+
+export interface UserInboundLink {
+  inboundId: string;
+  workerId: string;
+  workerName: string;
+  remark: string;
+  protocol: ProtocolName | string;
+  port: number;
+  enabled: boolean;
+  shareLink?: string;
+}
+
+export type UserInboundScope = 'manual' | 'all' | 'workers' | 'protocols';
+
+export interface UserSpec {
+  id: string;
+  email: string;
+  note?: string;
+  uuid?: string;
+  password?: string;
+  flow?: string;
+  enable: boolean;
+  expiryTime: number;
+  totalGB: number;
+  resetDay?: number;
+  lastResetAt?: number;
+  quotaDisabled?: boolean;
+  maxOnlineIps?: number;
+  online?: boolean;
+  onlineWorkers?: string[];
+  up?: number;
+  down?: number;
+  subSync: boolean;
+  inboundScope?: UserInboundScope;
+  allowedWorkerIds?: string[];
+  allowedProtocols?: string[];
+  inboundIds: string[];
+  links?: UserInboundLink[];
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface GlobalOutboundSpec {
+  id: string;
+  tag: string;
+  remark?: string;
+  protocol: string;
+  domainStrategy?: string;
+  sourceUri?: string;
+  settings?: Record<string, unknown>;
+  streamSettings?: StreamSettings;
+  enabled: boolean;
+  applyAllWorkers: boolean;
+  workerIds?: string[];
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface RoutingProfileSpec {
+  id: string;
+  name: string;
+  description?: string;
+  enabled: boolean;
+  priority: number;
+  applyAllWorkers: boolean;
+  workerIds?: string[];
+  rules: RoutingRuleSpec[];
+  createdAt: string;
+  updatedAt?: string;
+}
 
 export interface ProtocolCapability {
   canTransport: boolean;

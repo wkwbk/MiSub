@@ -210,7 +210,7 @@ export function fromDatetimeLocal(val: string): number {
   return Number.isFinite(t) && t > 0 ? t : 0;
 }
 
-export function getUsagePercent(c: ClientSpec): number {
+export function getUsagePercent(c: Pick<ClientSpec, 'totalGB' | 'up' | 'down'>): number {
   if (!c.totalGB || c.totalGB <= 0) return 0;
   const used = (c.up || 0) + (c.down || 0);
   return Math.min(100, Math.round((used / c.totalGB) * 100));
@@ -253,7 +253,7 @@ export function formatCoreVersion(raw?: string): string {
   return firstLine;
 }
 
-export function isQuotaExceeded(c: ClientSpec): boolean {
+export function isQuotaExceeded(c: Pick<ClientSpec, 'totalGB' | 'up' | 'down'>): boolean {
   return Boolean(c.totalGB && c.totalGB > 0 && (c.up || 0) + (c.down || 0) >= c.totalGB);
 }
 
@@ -272,7 +272,7 @@ export function getExpiryBadge(ms: number): { label: string; cls: string } {
   return { label: `剩 ${days} 天`, cls: 'bg-status-success-bg text-status-success border border-status-success-border' };
 }
 
-export function isClientExpired(c: ClientSpec): boolean {
+export function isClientExpired(c: Pick<ClientSpec, 'expiryTime'>): boolean {
   return Boolean(c.expiryTime && c.expiryTime > 0 && c.expiryTime <= Date.now());
 }
 

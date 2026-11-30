@@ -1,14 +1,27 @@
 import { onBeforeUnmount, watch, type Ref } from 'vue';
 
+let activePopoverCloser: (() => void) | null = null;
+
 export interface UsePopoverGuardOptions {
   isOpen: Ref<boolean>;
   popoverRef: Ref<HTMLElement | null>;
   onClose: () => void;
   onReposition?: () => void;
+  exclusive?: boolean;
 }
 
-export function usePopoverGuard({ isOpen, popoverRef, onClose, onReposition }: UsePopoverGuardOptions): void {
+export function usePopoverGuard({
+  isOpen,
+  popoverRef,
+  onClose,
+  onReposition,
+  exclusive = true,
+}: UsePopoverGuardOptions): void {
   let rafId: number | null = null;
+
+  const selfClose = (): void => {
+    onClose();
+  };
 
   const handleScroll = (event: Event): void => {
     if (!isOpen.value) return;
@@ -29,6 +42,9 @@ export function usePopoverGuard({ isOpen, popoverRef, onClose, onReposition }: U
   };
 
   const detach = (): void => {
+    if (activePopoverCloser === selfClose) {
+      activePopoverCloser = null;
+    }
     window.removeEventListener('scroll', handleScroll, true);
     window.removeEventListener('resize', handleResize);
     if (rafId !== null) {
@@ -39,6 +55,12 @@ export function usePopoverGuard({ isOpen, popoverRef, onClose, onReposition }: U
 
   watch(isOpen, (val) => {
     if (val) {
+      if (exclusive && activePopoverCloser && activePopoverCloser !== selfClose) {
+        activePopoverCloser();
+      }
+      if (exclusive) {
+        activePopoverCloser = selfClose;
+      }
       window.addEventListener('scroll', handleScroll, true);
       window.addEventListener('resize', handleResize);
     } else {

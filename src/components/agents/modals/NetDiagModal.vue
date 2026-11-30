@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { Activity, ChevronDown, ChevronRight, RefreshCw } from '@lucide/vue';
+import { ChevronDown, ChevronRight, RefreshCw } from '@lucide/vue';
 import { request } from '@/lib/http.js';
 import { formatBytes } from '@misub/core/utils/format-utils.js';
 import Modal from '@/components/ui/Modal.vue';
@@ -169,26 +169,28 @@ function toggleHops(key: string) {
     @update:show="(val) => emit('update:show', val)"
   >
     <template #title>
-      <div class="flex flex-wrap items-center justify-between gap-2 w-full pr-4">
-        <div class="flex items-center gap-2">
-          <Activity class="h-4 w-4 text-emerald-500" />
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
           <h3 class="text-base font-semibold text-fg">
             线路回程与 24h 流量 · {{ worker?.name }}
           </h3>
+          <p class="text-xs text-fg-muted mt-0.5">
+            三网 TCP 延迟 / 回程识别与节点近 24 小时分时流量统计
+          </p>
         </div>
         <div class="flex items-center gap-2">
           <button
             type="button"
-            class="inline-flex h-7 px-2.5 items-center justify-center gap-1 rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+            class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
             :disabled="loading"
             @click="fetchNetDiag"
           >
-            <RefreshCw class="h-3 w-3" :class="loading ? 'animate-spin' : ''" />
+            <RefreshCw class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" />
             刷新数据
           </button>
           <button
             type="button"
-            class="inline-flex h-7 px-2.5 items-center justify-center gap-1 rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50"
+            class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50"
             :disabled="!worker?.online || runningTest"
             @click="triggerNetDiag"
           >
@@ -201,7 +203,7 @@ function toggleHops(key: string) {
     <template #body>
       <div class="space-y-4 text-xs">
         <!-- Three-carrier route & latency diagnostics -->
-        <div class="modal-section-card p-3.5 space-y-3">
+        <div class="modal-section-card rounded-md p-3.5 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="font-semibold text-fg">三网延迟与回程识别（电信 CT / 联通 CU / 移动 CM）</span>
             <span v-if="latest?.testedAt" class="text-[11px] font-mono text-fg-muted">
@@ -295,7 +297,7 @@ function toggleHops(key: string) {
         </div>
 
         <!-- 24-hour aggregated traffic bar chart -->
-        <div class="modal-section-card p-3.5 space-y-3">
+        <div class="modal-section-card rounded-md p-3.5 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="font-semibold text-fg">近 24 小时节点流量分布</span>
             <div class="flex items-center gap-3 font-mono text-[11px] text-fg-muted">

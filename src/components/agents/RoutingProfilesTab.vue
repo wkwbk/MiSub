@@ -1,0 +1,374 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import {
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Pencil,
+  Plus,
+  Route,
+  Search,
+  Sparkles,
+  Trash2,
+} from '@lucide/vue';
+import { request } from '@/lib/http.js';
+import Switch from '@/components/ui/Switch.vue';
+import MoreActionsMenu from '@/components/shared/MoreActionsMenu.vue';
+import type { RoutingProfileSpec, WorkerInfo } from './types.js';
+
+const props = defineProps<{
+  profiles: RoutingProfileSpec[];
+  workers: WorkerInfo[];
+}>();
+
+const emit = defineEmits<{
+  create: [];
+  edit: [profile: RoutingProfileSpec];
+  clone: [profile: RoutingProfileSpec];
+  refresh: [];
+  flash: [message: string, isError?: boolean];
+}>();
+
+const searchQuery = ref('');
+const expandedIds = ref<Record<string, boolean>>({});
+const togglingId = ref('');
+const presetBusy = ref(false);
+
+const filteredProfiles = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  if (!q) return props.profiles;
+  return props.profiles.filter((rp) => {
+    const hay = `${rp.name} ${rp.description || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+});
+
+function workerNameById(id: string): string {
+  return props.workers.find((w) => w.id === id)?.name || id;
+}
+
+function toggleExpand(id: string) {
+  expandedIds.value[id] = !expandedIds.value[id];
+}
+
+async function createFromPreset(preset: 'basic-guard' | 'ai-streaming' | 'block-cn') {
+  presetBusy.value = true;
+  try {
+    const res = await request<{ success: boolean; profile?: RoutingProfileSpec; error?: string }>(
+      '/api/agent/routing-profiles',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          preset,
+          applyAllWorkers: true,
+        }),
+      },
+    );
+    if (res.success) {
+      emit('flash', `已创建预设策略集「${res.profile?.name || preset}」并应用至全网主机`);
+      emit('refresh');
+    } else {
+      emit('flash', res.error || '创建预设策略集失败', true);
+    }
+  } catch (err) {
+    emit('flash', err instanceof Error ? err.message : String(err), true);
+  } finally {
+    presetBusy.value = false;
+  }
+}
+
+async function toggleProfile(rp: RoutingProfileSpec) {
+  togglingId.value = rp.id;
+  try {
+    const nextEnabled = !rp.enabled;
+    const res = await request<{ success: boolean; error?: string }>(
+      `/api/agent/routing-profiles/${encodeURIComponent(rp.id)}/toggle`,
+      { method: 'POST', body: JSON.stringify({ enabled: nextEnabled }) },
+    );
+    if (res.success) {
+      emit('flash', `策略集「${rp.name}」已${nextEnabled ? '启用' : '停用'}，关联主机配置已更新`);
+      emit('refresh');
+    } else {
+      emit('flash', res.error || '切换策略集状态失败', true);
+    }
+  } catch (err) {
+    emit('flash', err instanceof Error ? err.message : String(err), true);
+  } finally {
+    togglingId.value = '';
+  }
+}
+
+async function deleteProfile(rp: RoutingProfileSpec) {
+  try {
+    const res = await request<{ success: boolean; error?: string }>(
+      `/api/agent/routing-profiles/${encodeURIComponent(rp.id)}`,
+      { method: 'DELETE' },
+    );
+    if (res.success) {
+      emit('flash', `已删除路由策略集「${rp.name}」，关联主机配置已更新`);
+      emit('refresh');
+    } else {
+      emit('flash', res.error || '删除策略集失败', true);
+    }
+  } catch (err) {
+    emit('flash', err instanceof Error ? err.message : String(err), true);
+  }
+}
+</script>
+
+<template>
+  <div class="space-y-3 text-xs">
+    <!-- Top Filter + Preset Bar -->
+    <div class="flex flex-wrap items-center justify-between gap-2.5">
+      <div class="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+        <div class="relative w-full sm:w-60">
+          <Search class="h-3.5 w-3.5 text-fg-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            v-model="searchQuery"
+            type="text"
+            placeholder="搜索策略集名称 / 描述..."
+            class="w-full h-8 pl-8 pr-3 rounded-md border border-line bg-inset text-xs text-fg placeholder:text-fg-subtle focus:border-line-strong focus:outline-none"
+          />
+        </div>
+        <button
+          type="button"
+          class="inline-flex h-8 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+          :disabled="presetBusy"
+          @click="createFromPreset('basic-guard')"
+        >
+          <Sparkles class="h-3.5 w-3.5" />
+          + 防滥用安全集
+        </button>
+        <button
+          type="button"
+          class="inline-flex h-8 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+          :disabled="presetBusy"
+          @click="createFromPreset('ai-streaming')"
+        >
+          + AI / 流媒体分流
+        </button>
+        <button
+          type="button"
+          class="inline-flex h-8 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50"
+          :disabled="presetBusy"
+          @click="createFromPreset('block-cn')"
+        >
+          + 屏蔽回国流量
+        </button>
+      </div>
+
+      <button
+        type="button"
+        class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors"
+        @click="emit('create')"
+      >
+        <Plus class="h-3.5 w-3.5" />
+        新建策略集
+      </button>
+    </div>
+
+    <!-- Empty State -->
+    <div
+      v-if="filteredProfiles.length === 0"
+      class="py-12 px-4 flex flex-col items-center justify-center text-center gap-3 rounded-md border border-line bg-elevated-card"
+    >
+      <div class="h-10 w-10 rounded-full border border-line bg-inset flex items-center justify-center text-fg-muted">
+        <Route class="h-5 w-5" />
+      </div>
+      <div class="space-y-1 max-w-md">
+        <p class="text-sm font-medium text-fg">
+          {{ profiles.length === 0 ? '尚未创建全局路由策略集' : '没有符合条件的策略集' }}
+        </p>
+        <p class="text-xs text-fg-muted leading-relaxed">
+          将常用分流/屏蔽规则整理成可复用策略集，按优先级自动编译下发到全网或多台主机；若规则引用的全局出站未挂载到某台主机，Master 会自动安全跳过。
+        </p>
+      </div>
+      <button
+        v-if="profiles.length === 0"
+        type="button"
+        class="inline-flex h-8 px-3.5 items-center gap-1.5 rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors"
+        @click="emit('create')"
+      >
+        <Plus class="h-3.5 w-3.5" />
+        创建第一个策略集
+      </button>
+    </div>
+
+    <!-- Expandable Table -->
+    <div v-else class="rounded-md border border-line bg-elevated-card overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-xs border-collapse">
+          <thead>
+            <tr class="border-b border-line bg-inset/60 text-[11px] text-fg-muted">
+              <th class="w-10 py-2.5 px-3 font-medium"></th>
+              <th class="w-16 py-2.5 px-2 font-medium whitespace-nowrap">状态</th>
+              <th class="py-2.5 px-3 font-medium">策略集名称</th>
+              <th class="py-2.5 px-3 font-medium whitespace-nowrap">规则数</th>
+              <th class="py-2.5 px-3 font-medium whitespace-nowrap">优先级</th>
+              <th class="py-2.5 px-3 font-medium">生效主机</th>
+              <th class="py-2.5 px-3 font-medium text-right whitespace-nowrap">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <template v-for="rp in filteredProfiles" :key="rp.id">
+              <tr
+                class="border-b border-line/60 last:border-b-0 hover:bg-hover/40 transition-colors"
+                :class="rp.enabled ? '' : 'opacity-65'"
+              >
+                <td class="py-2.5 px-3 whitespace-nowrap">
+                  <button
+                    type="button"
+                    class="inline-flex h-6 w-6 items-center justify-center rounded border border-line text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+                    :aria-label="`${expandedIds[rp.id] ? '收起' : '展开'} ${rp.name} 规则明细`"
+                    @click="toggleExpand(rp.id)"
+                  >
+                    <ChevronDown v-if="expandedIds[rp.id]" class="h-3.5 w-3.5" />
+                    <ChevronRight v-else class="h-3.5 w-3.5" />
+                  </button>
+                </td>
+                <td class="py-2.5 px-2 whitespace-nowrap">
+                  <Switch
+                    :model-value="rp.enabled"
+                    :disabled="togglingId === rp.id"
+                    :aria-label="`切换策略集 ${rp.name} 状态`"
+                    @update:model-value="toggleProfile(rp)"
+                  />
+                </td>
+                <td class="py-2.5 px-3 min-w-[180px]">
+                  <div class="flex flex-col gap-0.5">
+                    <button
+                      type="button"
+                      class="font-semibold text-fg hover:underline text-left w-fit"
+                      @click="toggleExpand(rp.id)"
+                    >
+                      {{ rp.name }}
+                    </button>
+                    <span v-if="rp.description" class="text-[11px] text-fg-muted">
+                      {{ rp.description }}
+                    </span>
+                  </div>
+                </td>
+                <td class="py-2.5 px-3 font-mono text-fg whitespace-nowrap">
+                  {{ (rp.rules || []).length }} 条
+                </td>
+                <td class="py-2.5 px-3 font-mono text-fg-muted whitespace-nowrap">
+                  {{ rp.priority }}
+                </td>
+                <td class="py-2.5 px-3">
+                  <span
+                    v-if="rp.applyAllWorkers"
+                    class="inline-flex items-center px-2 py-0.5 rounded-md border border-status-success-border bg-status-success-bg text-status-success text-[11px]"
+                  >
+                    全网主机 ({{ workers.length }})
+                  </span>
+                  <div v-else-if="(rp.workerIds || []).length > 0" class="flex flex-wrap gap-1">
+                    <span
+                      v-for="wid in rp.workerIds || []"
+                      :key="wid"
+                      class="px-1.5 py-0.5 rounded border border-line bg-inset/60 text-fg text-[11px]"
+                    >
+                      {{ workerNameById(wid) }}
+                    </span>
+                  </div>
+                  <span v-else class="text-fg-muted">未挂载任何主机</span>
+                </td>
+                <td class="py-2.5 px-3 text-right whitespace-nowrap">
+                  <div class="inline-flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      class="inline-flex h-7 px-2.5 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors"
+                      @click="emit('edit', rp)"
+                    >
+                      <Pencil class="h-3 w-3" />
+                      编辑
+                    </button>
+                    <MoreActionsMenu
+                      trigger-class="h-7 w-7 border-line"
+                      menu-width-class="w-36"
+                      :aria-label="`策略集 ${rp.name} 更多操作`"
+                    >
+                      <template #menu="{ close }">
+                        <button
+                          type="button"
+                          class="w-full px-3 py-2 rounded text-left text-xs flex items-center gap-2 text-fg-muted hover:bg-hover hover:text-fg transition-colors"
+                          @click="
+                            close();
+                            emit('clone', rp);
+                          "
+                        >
+                          <Copy class="h-3.5 w-3.5 shrink-0" />
+                          克隆策略集
+                        </button>
+                        <div class="my-1 border-t border-line" />
+                        <button
+                          type="button"
+                          class="w-full px-3 py-2 rounded text-left text-xs flex items-center gap-2 text-status-danger hover:bg-status-danger-bg transition-colors"
+                          @click="
+                            close();
+                            deleteProfile(rp);
+                          "
+                        >
+                          <Trash2 class="h-3.5 w-3.5 shrink-0" />
+                          删除策略集
+                        </button>
+                      </template>
+                    </MoreActionsMenu>
+                  </div>
+                </td>
+              </tr>
+
+              <!-- Expanded Rules Sub-Row -->
+              <tr v-if="expandedIds[rp.id]" class="border-b border-line bg-inset/30">
+                <td colspan="7" class="px-4 py-2.5">
+                  <div v-if="(rp.rules || []).length === 0" class="text-xs text-fg-muted py-2">
+                    该策略集暂无规则，点击编辑添加规则明细。
+                  </div>
+                  <div v-else class="rounded-md border border-line/70 bg-surface/60 overflow-x-auto">
+                    <table class="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr class="border-b border-line/70 bg-inset/50 text-[11px] text-fg-muted">
+                          <th class="py-2 px-3 font-medium">备注</th>
+                          <th class="py-2 px-3 font-medium">匹配条件</th>
+                          <th class="py-2 px-3 font-medium">目标出站</th>
+                          <th class="py-2 px-3 font-medium">状态</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr
+                          v-for="r in rp.rules || []"
+                          :key="r.id"
+                          class="border-b border-line/40 last:border-0"
+                        >
+                          <td class="py-2 px-3 font-medium text-fg">{{ r.remark || r.id }}</td>
+                          <td class="py-2 px-3 font-mono text-[11px] text-fg-muted space-x-1.5">
+                            <span v-if="r.inboundTag?.length">in:[{{ r.inboundTag.join(',') }}]</span>
+                            <span v-if="r.domain?.length">domain:[{{ r.domain.join(',') }}]</span>
+                            <span v-if="r.ip?.length">ip:[{{ r.ip.join(',') }}]</span>
+                            <span v-if="r.protocol?.length">proto:[{{ r.protocol.join(',') }}]</span>
+                          </td>
+                          <td class="py-2 px-3 font-mono font-medium text-fg">{{ r.outboundTag }}</td>
+                          <td class="py-2 px-3 whitespace-nowrap">
+                            <span
+                              class="inline-flex items-center px-2 py-0.5 rounded-md border text-[11px]"
+                              :class="
+                                r.enabled
+                                  ? 'bg-status-success-bg text-status-success border-status-success-border'
+                                  : 'bg-hover text-fg-muted border-line'
+                              "
+                            >
+                              {{ r.enabled ? '启用' : '停用' }}
+                            </span>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</template>

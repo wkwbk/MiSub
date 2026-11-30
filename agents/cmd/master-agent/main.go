@@ -13,7 +13,7 @@ import (
 	"github.com/misub/agents/internal/certmgr"
 )
 
-var masterVersion = "0.3.0-beta.6"
+var masterVersion = "0.3.0-beta.7"
 
 func (s *MasterServer) authMiddleware(expected string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -120,6 +120,12 @@ func main() {
 	mux.HandleFunc("/api/v1/workers/", srv.authMiddleware(srv.adminToken, srv.handleWorkerSubroutes))
 	mux.HandleFunc("/api/v1/inbounds", srv.authMiddleware(srv.adminToken, srv.handleInbounds))
 	mux.HandleFunc("/api/v1/inbounds/", srv.authMiddleware(srv.adminToken, srv.handleInboundSubroutes))
+	mux.HandleFunc("/api/v1/users", srv.authMiddleware(srv.adminToken, srv.handleUsers))
+	mux.HandleFunc("/api/v1/users/", srv.authMiddleware(srv.adminToken, srv.handleUserSubroutes))
+	mux.HandleFunc("/api/v1/outbounds", srv.authMiddleware(srv.adminToken, srv.handleGlobalOutbounds))
+	mux.HandleFunc("/api/v1/outbounds/", srv.authMiddleware(srv.adminToken, srv.handleGlobalOutboundSubroutes))
+	mux.HandleFunc("/api/v1/routing-profiles", srv.authMiddleware(srv.adminToken, srv.handleRoutingProfiles))
+	mux.HandleFunc("/api/v1/routing-profiles/", srv.authMiddleware(srv.adminToken, srv.handleRoutingProfileSubroutes))
 	mux.HandleFunc("/api/v1/xray/reality-keypair", srv.authMiddleware(srv.adminToken, srv.handleRealityKeyPair))
 	mux.HandleFunc("/api/v1/xray/uuid", srv.authMiddleware(srv.adminToken, srv.handleUUID))
 	mux.HandleFunc("/api/v1/probe", srv.authMiddleware(srv.adminToken, srv.handleProbe))

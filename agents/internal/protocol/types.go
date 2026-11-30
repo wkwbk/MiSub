@@ -4,23 +4,23 @@ import "time"
 
 // WorkerInfo describes a connected headless worker agent.
 type WorkerInfo struct {
-	ID             string    `json:"id"`
-	Name           string    `json:"name"`
-	Region         string    `json:"region,omitempty"`
-	PublicHost     string    `json:"publicHost"`
-	OS             string    `json:"os"`
-	Arch           string    `json:"arch"`
-	Version        string    `json:"version"`
-	XrayInstalled    bool      `json:"xrayInstalled"`
-	XrayRunning      bool      `json:"xrayRunning"`
-	XrayVersion      string    `json:"xrayVersion,omitempty"`
-	SingboxInstalled bool      `json:"singboxInstalled"`
-	SingboxRunning   bool      `json:"singboxRunning"`
-	SingboxVersion   string    `json:"singboxVersion,omitempty"`
-	DryRun           bool      `json:"dryRun"`
-	ConfigVersion  int64     `json:"configVersion"`
-	AppliedVersion int64     `json:"appliedVersion"`
-	InboundsCount  int       `json:"inboundsCount"`
+	ID                string         `json:"id"`
+	Name              string         `json:"name"`
+	Region            string         `json:"region,omitempty"`
+	PublicHost        string         `json:"publicHost"`
+	OS                string         `json:"os"`
+	Arch              string         `json:"arch"`
+	Version           string         `json:"version"`
+	XrayInstalled     bool           `json:"xrayInstalled"`
+	XrayRunning       bool           `json:"xrayRunning"`
+	XrayVersion       string         `json:"xrayVersion,omitempty"`
+	SingboxInstalled  bool           `json:"singboxInstalled"`
+	SingboxRunning    bool           `json:"singboxRunning"`
+	SingboxVersion    string         `json:"singboxVersion,omitempty"`
+	DryRun            bool           `json:"dryRun"`
+	ConfigVersion     int64          `json:"configVersion"`
+	AppliedVersion    int64          `json:"appliedVersion"`
+	InboundsCount     int            `json:"inboundsCount"`
 	Online            bool           `json:"online"`
 	OnlineUsersCount  int            `json:"onlineUsersCount,omitempty"`
 	LastSeen          time.Time      `json:"lastSeen"`
@@ -77,10 +77,10 @@ type WorkerCommand struct {
 	ProxyPrefix    string    `json:"proxyPrefix,omitempty"`
 	UseMasterProxy bool      `json:"useMasterProxy,omitempty"`
 	Domain         string    `json:"domain,omitempty"`
-	Email       string    `json:"email,omitempty"`
-	CertPEM     string    `json:"certPem,omitempty"`
-	KeyPEM      string    `json:"keyPem,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
+	Email          string    `json:"email,omitempty"`
+	CertPEM        string    `json:"certPem,omitempty"`
+	KeyPEM         string    `json:"keyPem,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
 }
 
 // CommandResult records the execution outcome of a WorkerCommand.
@@ -94,11 +94,11 @@ type CommandResult struct {
 
 // ClientSpec represents a single user inside a multi-client inbound.
 type ClientSpec struct {
-	ID         string `json:"id"`
-	Email      string `json:"email"`
-	UUID       string `json:"uuid,omitempty"`
-	Password   string `json:"password,omitempty"`
-	Flow       string `json:"flow,omitempty"`
+	ID            string `json:"id"`
+	Email         string `json:"email"`
+	UUID          string `json:"uuid,omitempty"`
+	Password      string `json:"password,omitempty"`
+	Flow          string `json:"flow,omitempty"`
 	Enable        bool   `json:"enable"`
 	ExpiryTime    int64  `json:"expiryTime"` // Unix milliseconds, 0 = never expires
 	TotalGB       int64  `json:"totalGB"`    // Traffic limit in bytes, 0 = unlimited
@@ -107,10 +107,70 @@ type ClientSpec struct {
 	QuotaDisabled bool   `json:"quotaDisabled,omitempty"`
 	MaxOnlineIPs  int    `json:"maxOnlineIps,omitempty"`
 	Online        bool   `json:"online,omitempty"`
-	Up            int64  `json:"up"`         // Accumulated uplink bytes
-	Down          int64  `json:"down"`       // Accumulated downlink bytes
-	SubSync    bool   `json:"subSync"`    // Sync this client's shareLink to MiSub
+	Up            int64  `json:"up"`      // Accumulated uplink bytes
+	Down          int64  `json:"down"`    // Accumulated downlink bytes
+	SubSync       bool   `json:"subSync"` // Sync this client's shareLink to MiSub
+	ShareLink     string `json:"shareLink,omitempty"`
+}
+
+// UserInboundLink describes one authorized inbound endpoint and generated share link for a global user.
+type UserInboundLink struct {
+	InboundID  string `json:"inboundId"`
+	WorkerID   string `json:"workerId"`
+	WorkerName string `json:"workerName"`
+	Remark     string `json:"remark"`
+	Protocol   string `json:"protocol"`
+	Port       int    `json:"port"`
+	Enabled    bool   `json:"enabled"`
 	ShareLink  string `json:"shareLink,omitempty"`
+}
+
+// UserSpec represents a global user decoupled from specific inbounds across multiple hosts.
+type UserSpec struct {
+	ID               string            `json:"id"`
+	Email            string            `json:"email"`
+	Note             string            `json:"note,omitempty"`
+	UUID             string            `json:"uuid,omitempty"`
+	Password         string            `json:"password,omitempty"`
+	Flow             string            `json:"flow,omitempty"`
+	Enable           bool              `json:"enable"`
+	ExpiryTime       int64             `json:"expiryTime"` // Unix milliseconds, 0 = never expires
+	TotalGB          int64             `json:"totalGB"`    // Shared traffic limit in bytes, 0 = unlimited
+	ResetDay         int               `json:"resetDay,omitempty"`
+	LastResetAt      int64             `json:"lastResetAt,omitempty"`
+	QuotaDisabled    bool              `json:"quotaDisabled,omitempty"`
+	MaxOnlineIPs     int               `json:"maxOnlineIps,omitempty"`
+	Online           bool              `json:"online,omitempty"`
+	OnlineWorkers    []string          `json:"onlineWorkers,omitempty"`
+	Up               int64             `json:"up"`
+	Down             int64             `json:"down"`
+	SubSync          bool              `json:"subSync"`
+	InboundScope     string            `json:"inboundScope,omitempty"`     // manual (default) | all | workers | protocols
+	AllowedWorkerIDs []string          `json:"allowedWorkerIds,omitempty"` // Used when inboundScope == "workers"
+	AllowedProtocols []string          `json:"allowedProtocols,omitempty"` // Used when inboundScope == "protocols"
+	InboundIDs       []string          `json:"inboundIds"`
+	Links            []UserInboundLink `json:"links,omitempty"`
+	CreatedAt        string            `json:"createdAt"`
+	UpdatedAt        string            `json:"updatedAt,omitempty"`
+}
+
+// UpsertUserRequest is sent by MiSub Panel to Master Agent to create or update a global user.
+type UpsertUserRequest struct {
+	Email            string   `json:"email"`
+	Note             string   `json:"note,omitempty"`
+	UUID             string   `json:"uuid,omitempty"`
+	Password         string   `json:"password,omitempty"`
+	Flow             string   `json:"flow,omitempty"`
+	Enable           *bool    `json:"enable,omitempty"`
+	ExpiryTime       int64    `json:"expiryTime,omitempty"`
+	TotalGB          int64    `json:"totalGB,omitempty"`
+	ResetDay         int      `json:"resetDay,omitempty"`
+	MaxOnlineIPs     int      `json:"maxOnlineIps,omitempty"`
+	SubSync          *bool    `json:"subSync,omitempty"`
+	InboundScope     string   `json:"inboundScope,omitempty"`
+	AllowedWorkerIDs []string `json:"allowedWorkerIds,omitempty"`
+	AllowedProtocols []string `json:"allowedProtocols,omitempty"`
+	InboundIDs       []string `json:"inboundIds"`
 }
 
 // WSSettings configures WebSocket transport.
@@ -194,10 +254,10 @@ type SniffingSettings struct {
 
 // InboundSpec is the declarative 3x-ui-aligned inbound configuration managed by Master Agent.
 type InboundSpec struct {
-	ID                string             `json:"id"`
-	WorkerID          string             `json:"workerId"`
-	Tag               string             `json:"tag"`
-	Remark            string             `json:"remark"`
+	ID                    string             `json:"id"`
+	WorkerID              string             `json:"workerId"`
+	Tag                   string             `json:"tag"`
+	Remark                string             `json:"remark"`
 	Protocol              string             `json:"protocol"` // vless | vmess | trojan | shadowsocks | hysteria2 | tuic | anytls
 	Listen                string             `json:"listen"`
 	Port                  int                `json:"port"`
@@ -205,9 +265,9 @@ type InboundSpec struct {
 	SharePort             int                `json:"sharePort,omitempty"`
 	Enabled               bool               `json:"enabled"`
 	SniMux                bool               `json:"sniMux,omitempty"`
-	Method                string             `json:"method,omitempty"`   // Shadowsocks cipher method
-	Password              string             `json:"password,omitempty"` // Shadowsocks server password (required for SS2022 multi-user)
-	TotalGB               int64              `json:"totalGB,omitempty"`  // Inbound-level quota in bytes (0 = unlimited)
+	Method                string             `json:"method,omitempty"`     // Shadowsocks cipher method
+	Password              string             `json:"password,omitempty"`   // Shadowsocks server password (required for SS2022 multi-user)
+	TotalGB               int64              `json:"totalGB,omitempty"`    // Inbound-level quota in bytes (0 = unlimited)
 	ExpiryTime            int64              `json:"expiryTime,omitempty"` // Inbound-level expiry Unix ms (0 = never)
 	StreamSettings        StreamSettings     `json:"streamSettings"`
 	Sniffing              SniffingSettings   `json:"sniffing"`
@@ -251,6 +311,77 @@ type RoutingRuleSpec struct {
 	OutboundTag string   `json:"outboundTag"`
 }
 
+// GlobalOutboundSpec represents a reusable global outbound that can be mounted across workers.
+type GlobalOutboundSpec struct {
+	ID              string          `json:"id"`
+	Tag             string          `json:"tag"`
+	Remark          string          `json:"remark,omitempty"`
+	Protocol        string          `json:"protocol"`
+	DomainStrategy  string          `json:"domainStrategy,omitempty"`
+	SourceURI       string          `json:"sourceUri,omitempty"`
+	Settings        map[string]any  `json:"settings,omitempty"`
+	StreamSettings  *StreamSettings `json:"streamSettings,omitempty"`
+	Enabled         bool            `json:"enabled"`
+	ApplyAllWorkers bool            `json:"applyAllWorkers"`
+	WorkerIDs       []string        `json:"workerIds,omitempty"`
+	CreatedAt       string          `json:"createdAt"`
+	UpdatedAt       string          `json:"updatedAt,omitempty"`
+}
+
+// UpsertGlobalOutboundRequest creates or updates a global outbound entry.
+type UpsertGlobalOutboundRequest struct {
+	Tag             string          `json:"tag"`
+	Remark          string          `json:"remark,omitempty"`
+	Protocol        string          `json:"protocol,omitempty"`
+	DomainStrategy  string          `json:"domainStrategy,omitempty"`
+	SourceURI       string          `json:"sourceUri,omitempty"`
+	Settings        map[string]any  `json:"settings,omitempty"`
+	StreamSettings  *StreamSettings `json:"streamSettings,omitempty"`
+	SecretKey       string          `json:"secretKey,omitempty"`
+	LocalAddress    string          `json:"localAddress,omitempty"`
+	PeerPublicKey   string          `json:"peerPublicKey,omitempty"`
+	Endpoint        string          `json:"endpoint,omitempty"`
+	Reserved        []int           `json:"reserved,omitempty"`
+	MTU             int             `json:"mtu,omitempty"`
+	Enabled         *bool           `json:"enabled,omitempty"`
+	ApplyAllWorkers bool            `json:"applyAllWorkers"`
+	WorkerIDs       []string        `json:"workerIds,omitempty"`
+}
+
+// RoutingProfileSpec represents a reusable set of routing rules mounted across workers.
+type RoutingProfileSpec struct {
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	Description     string            `json:"description,omitempty"`
+	Enabled         bool              `json:"enabled"`
+	Priority        int               `json:"priority"`
+	ApplyAllWorkers bool              `json:"applyAllWorkers"`
+	WorkerIDs       []string          `json:"workerIds,omitempty"`
+	Rules           []RoutingRuleSpec `json:"rules"`
+	CreatedAt       string            `json:"createdAt"`
+	UpdatedAt       string            `json:"updatedAt,omitempty"`
+}
+
+// UpsertRoutingProfileRequest creates or updates a global routing profile.
+type UpsertRoutingProfileRequest struct {
+	Name            string            `json:"name"`
+	Description     string            `json:"description,omitempty"`
+	Enabled         *bool             `json:"enabled,omitempty"`
+	Priority        int               `json:"priority"`
+	ApplyAllWorkers bool              `json:"applyAllWorkers"`
+	WorkerIDs       []string          `json:"workerIds,omitempty"`
+	Rules           []RoutingRuleSpec `json:"rules"`
+	Preset          string            `json:"preset,omitempty"` // basic-guard | ai-streaming | block-cn
+}
+
+// DeployInboundTemplateRequest deploys one or more preset inbounds onto selected workers.
+type DeployInboundTemplateRequest struct {
+	WorkerIDs     []string `json:"workerIds"`
+	Presets       []string `json:"presets"`
+	TlsServerName string   `json:"tlsServerName,omitempty"`
+	ShareHost     string   `json:"shareHost,omitempty"`
+}
+
 // UpsertInboundRequest is sent by MiSub Panel to Master Agent for create/update.
 type UpsertInboundRequest struct {
 	WorkerID            string             `json:"workerId"`
@@ -276,13 +407,13 @@ type UpsertInboundRequest struct {
 
 // WorkerRegisterRequest is sent by a Worker Agent when starting up.
 type WorkerRegisterRequest struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Region        string `json:"region,omitempty"`
-	PublicHost    string `json:"publicHost"`
-	OS            string `json:"os"`
-	Arch          string `json:"arch"`
-	Version       string `json:"version"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Region           string `json:"region,omitempty"`
+	PublicHost       string `json:"publicHost"`
+	OS               string `json:"os"`
+	Arch             string `json:"arch"`
+	Version          string `json:"version"`
 	XrayInstalled    bool   `json:"xrayInstalled"`
 	XrayVersion      string `json:"xrayVersion,omitempty"`
 	SingboxInstalled bool   `json:"singboxInstalled"`
@@ -304,24 +435,24 @@ type TrafficReport struct {
 
 // WorkerHeartbeatRequest is sent periodically by a Worker Agent.
 type WorkerHeartbeatRequest struct {
-	ID             string          `json:"id"`
-	AppliedVersion int64           `json:"appliedVersion"`
-	XrayInstalled    bool            `json:"xrayInstalled"`
-	XrayRunning      bool            `json:"xrayRunning"`
-	XrayVersion      string          `json:"xrayVersion,omitempty"`
-	SingboxInstalled bool            `json:"singboxInstalled"`
-	SingboxRunning   bool            `json:"singboxRunning"`
-	SingboxVersion   string          `json:"singboxVersion,omitempty"`
-	DryRun           bool            `json:"dryRun"`
-	LastError      string          `json:"lastError,omitempty"`
-	Traffic        *TrafficReport  `json:"traffic,omitempty"`
-	OnlineUsers    map[string]int  `json:"onlineUsers,omitempty"`
-	OnlineUserIPs  map[string][]string `json:"onlineUserIps,omitempty"`
-	Metrics        *HostMetrics    `json:"metrics,omitempty"`
-	RecentLogs     []string        `json:"recentLogs,omitempty"`
-	CommandResults []CommandResult `json:"commandResults,omitempty"`
-	Certs          []CertInfo      `json:"certs,omitempty"`
-	NetDiag        *NetDiagReport  `json:"netDiag,omitempty"`
+	ID               string              `json:"id"`
+	AppliedVersion   int64               `json:"appliedVersion"`
+	XrayInstalled    bool                `json:"xrayInstalled"`
+	XrayRunning      bool                `json:"xrayRunning"`
+	XrayVersion      string              `json:"xrayVersion,omitempty"`
+	SingboxInstalled bool                `json:"singboxInstalled"`
+	SingboxRunning   bool                `json:"singboxRunning"`
+	SingboxVersion   string              `json:"singboxVersion,omitempty"`
+	DryRun           bool                `json:"dryRun"`
+	LastError        string              `json:"lastError,omitempty"`
+	Traffic          *TrafficReport      `json:"traffic,omitempty"`
+	OnlineUsers      map[string]int      `json:"onlineUsers,omitempty"`
+	OnlineUserIPs    map[string][]string `json:"onlineUserIps,omitempty"`
+	Metrics          *HostMetrics        `json:"metrics,omitempty"`
+	RecentLogs       []string            `json:"recentLogs,omitempty"`
+	CommandResults   []CommandResult     `json:"commandResults,omitempty"`
+	Certs            []CertInfo          `json:"certs,omitempty"`
+	NetDiag          *NetDiagReport      `json:"netDiag,omitempty"`
 }
 
 // WorkerHeartbeatResponse tells the Worker Agent whether a new Xray config must be applied.

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -33,38 +35,43 @@ type managedCertRecord struct {
 }
 
 type persistedState struct {
-	Workers        map[string]*protocol.WorkerInfo          `json:"workers"`
-	Inbounds       map[string]*protocol.InboundSpec         `json:"inbounds"`
-	Versions       map[string]int64                         `json:"versions"`
-	Outbounds      map[string][]protocol.OutboundSpec       `json:"outbounds,omitempty"`
-	Rules          map[string][]protocol.RoutingRuleSpec    `json:"rules,omitempty"`
-	Cloudflare     *cloudflareState                         `json:"cloudflare,omitempty"`
-	ManagedCerts   map[string]*managedCertRecord            `json:"managedCerts,omitempty"`
-	Notify         *notify.Config                           `json:"notify,omitempty"`
-	TrafficHistory map[string][]protocol.TrafficBucket      `json:"trafficHistory,omitempty"`
-	NetDiagHistory map[string][]protocol.NetDiagHistoryPoint `json:"netDiagHistory,omitempty"`
+	Workers               map[string]*protocol.WorkerInfo           `json:"workers"`
+	Inbounds              map[string]*protocol.InboundSpec          `json:"inbounds"`
+	Users                 map[string]*protocol.UserSpec             `json:"users,omitempty"`
+	GlobalOutbounds       map[string]*protocol.GlobalOutboundSpec   `json:"globalOutbounds,omitempty"`
+	RoutingProfiles       map[string]*protocol.RoutingProfileSpec   `json:"routingProfiles,omitempty"`
+	WorkerDefaultOutbound map[string]string                         `json:"workerDefaultOutbound,omitempty"`
+	Versions              map[string]int64                          `json:"versions"`
+	Outbounds             map[string][]protocol.OutboundSpec        `json:"outbounds,omitempty"`
+	Rules                 map[string][]protocol.RoutingRuleSpec     `json:"rules,omitempty"`
+	Cloudflare            *cloudflareState                          `json:"cloudflare,omitempty"`
+	ManagedCerts          map[string]*managedCertRecord             `json:"managedCerts,omitempty"`
+	Notify                *notify.Config                            `json:"notify,omitempty"`
+	TrafficHistory        map[string][]protocol.TrafficBucket       `json:"trafficHistory,omitempty"`
+	NetDiagHistory        map[string][]protocol.NetDiagHistoryPoint `json:"netDiagHistory,omitempty"`
 }
 
-// MasterServer holds the single source of truth for Workers, Inbounds, Outbounds, Routing, and telemetry.
+// MasterServer holds the single source of truth for Workers, Inbounds, Users, Outbounds, Routing, and telemetry.
 type MasterServer struct {
-	mu                sync.RWMutex
-	startedAt         time.Time
-	adminToken        string
-	workerToken       string
-	probeCoreBin      string
-	cfBaseURL         string
-	repoSlug          string
-	ghCacheDir        string
-	statePath         string
-	certMgr           *certmgr.Manager
-	notifier          *notify.Notifier
-	state             persistedState
-	activeSnapshot    map[string]string                   // workerID -> active client signature for expiry detection
-	workerLogs        map[string][]string                 // workerID -> latest up to 50 log lines
-	pendingCommands   map[string][]protocol.WorkerCommand // workerID -> queued remote commands
-	workerOnlineUsers map[string]map[string]int           // workerID -> user email -> active conn count
-	workerWasOnline   map[string]bool
-	ipLimitStrikes    map[string]int
+	mu                  sync.RWMutex
+	startedAt           time.Time
+	adminToken          string
+	workerToken         string
+	probeCoreBin        string
+	cfBaseURL           string
+	repoSlug            string
+	ghCacheDir          string
+	statePath           string
+	certMgr             *certmgr.Manager
+	notifier            *notify.Notifier
+	state               persistedState
+	activeSnapshot      map[string]string                   // workerID -> active client signature for expiry detection
+	workerLogs          map[string][]string                 // workerID -> latest up to 50 log lines
+	pendingCommands     map[string][]protocol.WorkerCommand // workerID -> queued remote commands
+	workerOnlineUsers   map[string]map[string]int           // workerID -> user email -> active conn count
+	workerOnlineUserIPs map[string]map[string][]string      // workerID -> user email -> active source IPs
+	workerWasOnline     map[string]bool
+	ipLimitStrikes      map[string]int
 }
 
 func NewMasterServer(adminToken, workerToken, probeCoreBin, dataDir string) (*MasterServer, error) {
@@ -73,31 +80,36 @@ func NewMasterServer(adminToken, workerToken, probeCoreBin, dataDir string) (*Ma
 	}
 	defNotify := notify.DefaultConfig()
 	s := &MasterServer{
-		startedAt:         time.Now(),
-		adminToken:        adminToken,
-		workerToken:       workerToken,
-		probeCoreBin:      strings.TrimSpace(probeCoreBin),
-		repoSlug:          "wkwbk/MiSub",
-		ghCacheDir:        filepath.Join(dataDir, "gh-cache"),
-		statePath:         filepath.Join(dataDir, "master-state.json"),
-		certMgr:           certmgr.NewManager(filepath.Join(dataDir, "certs"), ""),
-		notifier:          notify.NewNotifier(),
-		activeSnapshot:    make(map[string]string),
-		workerLogs:        make(map[string][]string),
-		pendingCommands:   make(map[string][]protocol.WorkerCommand),
-		workerOnlineUsers: make(map[string]map[string]int),
-		workerWasOnline:   make(map[string]bool),
-		ipLimitStrikes:    make(map[string]int),
+		startedAt:           time.Now(),
+		adminToken:          adminToken,
+		workerToken:         workerToken,
+		probeCoreBin:        strings.TrimSpace(probeCoreBin),
+		repoSlug:            "wkwbk/MiSub",
+		ghCacheDir:          filepath.Join(dataDir, "gh-cache"),
+		statePath:           filepath.Join(dataDir, "master-state.json"),
+		certMgr:             certmgr.NewManager(filepath.Join(dataDir, "certs"), ""),
+		notifier:            notify.NewNotifier(),
+		activeSnapshot:      make(map[string]string),
+		workerLogs:          make(map[string][]string),
+		pendingCommands:     make(map[string][]protocol.WorkerCommand),
+		workerOnlineUsers:   make(map[string]map[string]int),
+		workerOnlineUserIPs: make(map[string]map[string][]string),
+		workerWasOnline:     make(map[string]bool),
+		ipLimitStrikes:      make(map[string]int),
 		state: persistedState{
-			Workers:        make(map[string]*protocol.WorkerInfo),
-			Inbounds:       make(map[string]*protocol.InboundSpec),
-			Versions:       make(map[string]int64),
-			Outbounds:      make(map[string][]protocol.OutboundSpec),
-			Rules:          make(map[string][]protocol.RoutingRuleSpec),
-			ManagedCerts:   make(map[string]*managedCertRecord),
-			Notify:         &defNotify,
-			TrafficHistory: make(map[string][]protocol.TrafficBucket),
-			NetDiagHistory: make(map[string][]protocol.NetDiagHistoryPoint),
+			Workers:               make(map[string]*protocol.WorkerInfo),
+			Inbounds:              make(map[string]*protocol.InboundSpec),
+			Users:                 make(map[string]*protocol.UserSpec),
+			GlobalOutbounds:       make(map[string]*protocol.GlobalOutboundSpec),
+			RoutingProfiles:       make(map[string]*protocol.RoutingProfileSpec),
+			WorkerDefaultOutbound: make(map[string]string),
+			Versions:              make(map[string]int64),
+			Outbounds:             make(map[string][]protocol.OutboundSpec),
+			Rules:                 make(map[string][]protocol.RoutingRuleSpec),
+			ManagedCerts:          make(map[string]*managedCertRecord),
+			Notify:                &defNotify,
+			TrafficHistory:        make(map[string][]protocol.TrafficBucket),
+			NetDiagHistory:        make(map[string][]protocol.NetDiagHistoryPoint),
 		},
 	}
 	s.loadState()
@@ -120,6 +132,18 @@ func (s *MasterServer) loadState() {
 	}
 	if loaded.Inbounds != nil {
 		s.state.Inbounds = loaded.Inbounds
+	}
+	if loaded.Users != nil {
+		s.state.Users = loaded.Users
+	}
+	if loaded.GlobalOutbounds != nil {
+		s.state.GlobalOutbounds = loaded.GlobalOutbounds
+	}
+	if loaded.RoutingProfiles != nil {
+		s.state.RoutingProfiles = loaded.RoutingProfiles
+	}
+	if loaded.WorkerDefaultOutbound != nil {
+		s.state.WorkerDefaultOutbound = loaded.WorkerDefaultOutbound
 	}
 	if loaded.Versions != nil {
 		s.state.Versions = loaded.Versions
@@ -145,10 +169,20 @@ func (s *MasterServer) loadState() {
 	if loaded.NetDiagHistory != nil {
 		s.state.NetDiagHistory = loaded.NetDiagHistory
 	}
+	migrated := s.migrateLegacyClientsToUsersLocked()
+	if s.migrateLegacyOutboundsToGlobalLocked() {
+		migrated = true
+	}
+	if s.migrateLegacyRulesToProfilesLocked() {
+		migrated = true
+	}
 	for _, ib := range s.state.Inbounds {
-		if ib != nil {
+		if ib != nil && isInternalRelayInbound(ib) {
 			s.hydrateShareLinksLocked(ib)
 		}
+	}
+	if migrated {
+		s.saveStateLocked()
 	}
 }
 
@@ -168,13 +202,628 @@ func (s *MasterServer) saveStateLocked() {
 	}
 }
 
+func isInternalRelayInbound(ib *protocol.InboundSpec) bool {
+	return ib != nil && strings.HasPrefix(ib.Tag, "relay-in-")
+}
+
+func deriveSS2022UserKey(userID, password, method string) string {
+	if !xraycfg.IsSS2022Method(method) {
+		return password
+	}
+	requiredLen := 16
+	if strings.Contains(strings.ToLower(method), "256") || strings.Contains(strings.ToLower(method), "chacha20") {
+		requiredLen = 32
+	}
+	trimmed := strings.TrimSpace(password)
+	if trimmed != "" {
+		if raw, err := base64.StdEncoding.DecodeString(trimmed); err == nil && len(raw) == requiredLen {
+			return trimmed
+		}
+	}
+	sum := sha256.Sum256([]byte(userID + ":" + trimmed))
+	return base64.StdEncoding.EncodeToString(sum[:requiredLen])
+}
+
+func userToClientSpec(u *protocol.UserSpec, ib *protocol.InboundSpec) protocol.ClientSpec {
+	password := u.Password
+	if strings.EqualFold(ib.Protocol, "shadowsocks") {
+		password = deriveSS2022UserKey(u.ID, u.Password, ib.Method)
+	}
+	flow := ""
+	if strings.EqualFold(ib.Protocol, "vless") &&
+		strings.EqualFold(ib.StreamSettings.Network, "tcp") &&
+		strings.EqualFold(ib.StreamSettings.Security, "reality") {
+		flow = strings.TrimSpace(u.Flow)
+		if flow == "" {
+			flow = "xtls-rprx-vision"
+		}
+	}
+	return protocol.ClientSpec{
+		ID:            u.ID,
+		Email:         u.Email,
+		UUID:          u.UUID,
+		Password:      password,
+		Flow:          flow,
+		Enable:        u.Enable,
+		ExpiryTime:    u.ExpiryTime,
+		TotalGB:       u.TotalGB,
+		ResetDay:      u.ResetDay,
+		LastResetAt:   u.LastResetAt,
+		QuotaDisabled: u.QuotaDisabled,
+		MaxOnlineIPs:  u.MaxOnlineIPs,
+		Up:            u.Up,
+		Down:          u.Down,
+		SubSync:       u.SubSync,
+	}
+}
+
+func userMatchesInbound(u *protocol.UserSpec, ib *protocol.InboundSpec) bool {
+	if u == nil || ib == nil || isInternalRelayInbound(ib) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(u.InboundScope)) {
+	case "all":
+		return true
+	case "workers":
+		for _, wkID := range u.AllowedWorkerIDs {
+			if wkID == ib.WorkerID {
+				return true
+			}
+		}
+		return false
+	case "protocols":
+		for _, p := range u.AllowedProtocols {
+			if strings.EqualFold(strings.TrimSpace(p), ib.Protocol) {
+				return true
+			}
+		}
+		return false
+	default:
+		for _, id := range u.InboundIDs {
+			if id == ib.ID {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func (s *MasterServer) userAuthorizedInboundIDsLocked(u *protocol.UserSpec) []string {
+	if u == nil {
+		return nil
+	}
+	out := make([]string, 0)
+	for _, ib := range s.state.Inbounds {
+		if userMatchesInbound(u, ib) {
+			out = append(out, ib.ID)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s *MasterServer) materializeInboundLocked(ib *protocol.InboundSpec, now time.Time) protocol.InboundSpec {
+	if ib == nil {
+		return protocol.InboundSpec{}
+	}
+	cp := *ib
+	if isInternalRelayInbound(ib) {
+		cp.Clients = append([]protocol.ClientSpec(nil), ib.Clients...)
+	} else {
+		matched := make([]*protocol.UserSpec, 0)
+		for _, u := range s.state.Users {
+			if userMatchesInbound(u, ib) {
+				matched = append(matched, u)
+			}
+		}
+		sort.Slice(matched, func(i, j int) bool {
+			li, lj := strings.ToLower(matched[i].Email), strings.ToLower(matched[j].Email)
+			if li != lj {
+				return li < lj
+			}
+			return matched[i].ID < matched[j].ID
+		})
+		clients := make([]protocol.ClientSpec, 0, len(matched))
+		for _, u := range matched {
+			clients = append(clients, userToClientSpec(u, ib))
+		}
+		cp.Clients = clients
+	}
+	s.hydrateShareLinksLocked(&cp)
+	s.hydrateOnlineStateLocked(&cp, now)
+	return cp
+}
+
+func (s *MasterServer) hydrateUserLocked(u *protocol.UserSpec, now time.Time) protocol.UserSpec {
+	cp := *u
+	cp.InboundIDs = append([]string(nil), u.InboundIDs...)
+	cp.AllowedWorkerIDs = append([]string(nil), u.AllowedWorkerIDs...)
+	cp.AllowedProtocols = append([]string(nil), u.AllowedProtocols...)
+	if strings.TrimSpace(cp.InboundScope) == "" {
+		cp.InboundScope = "manual"
+	}
+	cp.Online = false
+	cp.OnlineWorkers = nil
+
+	email := strings.TrimSpace(u.Email)
+	if email != "" {
+		var onlineWorkers []string
+		for wkID, wk := range s.state.Workers {
+			if wk == nil || now.Sub(wk.LastSeen) > 30*time.Second {
+				continue
+			}
+			if s.workerOnlineUsers[wkID][email] > 0 {
+				cp.Online = true
+				name := strings.TrimSpace(wk.Name)
+				if name == "" {
+					name = wkID
+				}
+				onlineWorkers = append(onlineWorkers, name)
+			}
+		}
+		sort.Strings(onlineWorkers)
+		if len(onlineWorkers) > 0 {
+			cp.OnlineWorkers = onlineWorkers
+		}
+	}
+
+	effectiveIDs := s.userAuthorizedInboundIDsLocked(u)
+	links := make([]protocol.UserInboundLink, 0, len(effectiveIDs))
+	for _, ibID := range effectiveIDs {
+		ib := s.state.Inbounds[ibID]
+		if ib == nil || isInternalRelayInbound(ib) {
+			continue
+		}
+		wk := s.state.Workers[ib.WorkerID]
+		workerName := ib.WorkerID
+		publicHost := "127.0.0.1"
+		if wk != nil {
+			if strings.TrimSpace(wk.Name) != "" {
+				workerName = wk.Name
+			}
+			if strings.TrimSpace(wk.PublicHost) != "" {
+				publicHost = wk.PublicHost
+			}
+		}
+		cs := userToClientSpec(u, ib)
+		var link string
+		if singboxcfg.IsSingboxProtocol(ib.Protocol) {
+			link = singboxcfg.BuildClientShareLink(*ib, cs, publicHost)
+		} else {
+			link = xraycfg.BuildClientShareLink(*ib, cs, publicHost)
+		}
+		links = append(links, protocol.UserInboundLink{
+			InboundID:  ib.ID,
+			WorkerID:   ib.WorkerID,
+			WorkerName: workerName,
+			Remark:     ib.Remark,
+			Protocol:   ib.Protocol,
+			Port:       ib.Port,
+			Enabled:    ib.Enabled,
+			ShareLink:  link,
+		})
+	}
+	sort.Slice(links, func(i, j int) bool {
+		if links[i].WorkerName != links[j].WorkerName {
+			return links[i].WorkerName < links[j].WorkerName
+		}
+		if links[i].Port != links[j].Port {
+			return links[i].Port < links[j].Port
+		}
+		return links[i].InboundID < links[j].InboundID
+	})
+	cp.Links = links
+	return cp
+}
+
+func (s *MasterServer) migrateLegacyClientsToUsersLocked() bool {
+	if s.state.Users == nil {
+		s.state.Users = make(map[string]*protocol.UserSpec)
+	}
+	if len(s.state.Users) > 0 {
+		return false
+	}
+
+	inbounds := make([]*protocol.InboundSpec, 0, len(s.state.Inbounds))
+	for _, ib := range s.state.Inbounds {
+		if ib == nil || isInternalRelayInbound(ib) || len(ib.Clients) == 0 {
+			continue
+		}
+		inbounds = append(inbounds, ib)
+	}
+	if len(inbounds) == 0 {
+		return false
+	}
+	sort.Slice(inbounds, func(i, j int) bool {
+		if inbounds[i].CreatedAt != inbounds[j].CreatedAt {
+			return inbounds[i].CreatedAt < inbounds[j].CreatedAt
+		}
+		return inbounds[i].ID < inbounds[j].ID
+	})
+
+	byEmail := make(map[string]*protocol.UserSpec)
+	inboundSeen := make(map[string]map[string]bool)
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	for _, ib := range inbounds {
+		for _, c := range ib.Clients {
+			email := strings.TrimSpace(c.Email)
+			if email == "" {
+				email = fmt.Sprintf("%s-%s", ib.Remark, c.ID)
+			}
+			key := strings.ToLower(email)
+			u, exists := byEmail[key]
+			if !exists {
+				rawID, err := xraycfg.GenerateUUIDv4()
+				var uid string
+				if err == nil {
+					uid = "usr-" + rawID[:8]
+				} else {
+					uid = "usr-" + c.ID
+				}
+				uuidVal := strings.TrimSpace(c.UUID)
+				if uuidVal == "" {
+					if g, err := xraycfg.GenerateUUIDv4(); err == nil {
+						uuidVal = g
+					}
+				}
+				passVal := strings.TrimSpace(c.Password)
+				if passVal == "" {
+					if g, err := xraycfg.GenerateUUIDv4(); err == nil {
+						passVal = g
+					}
+				}
+				u = &protocol.UserSpec{
+					ID:            uid,
+					Email:         email,
+					UUID:          uuidVal,
+					Password:      passVal,
+					Flow:          strings.TrimSpace(c.Flow),
+					Enable:        c.Enable,
+					ExpiryTime:    c.ExpiryTime,
+					TotalGB:       c.TotalGB,
+					ResetDay:      c.ResetDay,
+					LastResetAt:   c.LastResetAt,
+					QuotaDisabled: c.QuotaDisabled,
+					MaxOnlineIPs:  c.MaxOnlineIPs,
+					Up:            c.Up,
+					Down:          c.Down,
+					SubSync:       c.SubSync,
+					InboundIDs:    []string{},
+					CreatedAt:     ib.CreatedAt,
+					UpdatedAt:     nowStr,
+				}
+				if u.CreatedAt == "" {
+					u.CreatedAt = nowStr
+				}
+				byEmail[key] = u
+				s.state.Users[u.ID] = u
+				inboundSeen[u.ID] = make(map[string]bool)
+			} else {
+				if u.UUID == "" && strings.TrimSpace(c.UUID) != "" {
+					u.UUID = strings.TrimSpace(c.UUID)
+				}
+				if u.Password == "" && strings.TrimSpace(c.Password) != "" {
+					u.Password = strings.TrimSpace(c.Password)
+				}
+				if u.Flow == "" && strings.TrimSpace(c.Flow) != "" {
+					u.Flow = strings.TrimSpace(c.Flow)
+				}
+				u.Up += c.Up
+				u.Down += c.Down
+				if c.TotalGB > u.TotalGB {
+					u.TotalGB = c.TotalGB
+				}
+				if c.ExpiryTime > u.ExpiryTime {
+					u.ExpiryTime = c.ExpiryTime
+				}
+				if c.ResetDay > u.ResetDay {
+					u.ResetDay = c.ResetDay
+				}
+				if c.LastResetAt > u.LastResetAt {
+					u.LastResetAt = c.LastResetAt
+				}
+				if c.MaxOnlineIPs > u.MaxOnlineIPs {
+					u.MaxOnlineIPs = c.MaxOnlineIPs
+				}
+				u.Enable = u.Enable || c.Enable
+				u.SubSync = u.SubSync || c.SubSync
+				u.QuotaDisabled = u.QuotaDisabled && c.QuotaDisabled
+			}
+			if !inboundSeen[u.ID][ib.ID] {
+				inboundSeen[u.ID][ib.ID] = true
+				u.InboundIDs = append(u.InboundIDs, ib.ID)
+			}
+		}
+		ib.Clients = nil
+	}
+
+	log.Printf("[master] migrated legacy inbound clients into %d global user(s)", len(s.state.Users))
+	return len(s.state.Users) > 0
+}
+
+func containsString(list []string, target string) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
+func globalOutboundMatchesWorker(gob *protocol.GlobalOutboundSpec, workerID string) bool {
+	if gob == nil || !gob.Enabled {
+		return false
+	}
+	return gob.ApplyAllWorkers || containsString(gob.WorkerIDs, workerID)
+}
+
+func routingProfileMatchesWorker(rp *protocol.RoutingProfileSpec, workerID string) bool {
+	if rp == nil || !rp.Enabled {
+		return false
+	}
+	return rp.ApplyAllWorkers || containsString(rp.WorkerIDs, workerID)
+}
+
+func (s *MasterServer) compileWorkerOutboundsLocked(workerID string) []protocol.OutboundSpec {
+	base := s.ensureDefaultOutboundsLocked(workerID)
+	out := make([]protocol.OutboundSpec, 0, len(base)+len(s.state.GlobalOutbounds))
+	seenTags := make(map[string]bool, len(base))
+	for _, ob := range base {
+		seenTags[ob.Tag] = true
+		out = append(out, ob)
+	}
+
+	globals := make([]*protocol.GlobalOutboundSpec, 0)
+	for _, gob := range s.state.GlobalOutbounds {
+		if globalOutboundMatchesWorker(gob, workerID) {
+			globals = append(globals, gob)
+		}
+	}
+	sort.Slice(globals, func(i, j int) bool {
+		if globals[i].Tag != globals[j].Tag {
+			return globals[i].Tag < globals[j].Tag
+		}
+		return globals[i].ID < globals[j].ID
+	})
+
+	for _, gob := range globals {
+		if seenTags[gob.Tag] {
+			continue
+		}
+		seenTags[gob.Tag] = true
+		out = append(out, protocol.OutboundSpec{
+			ID:             gob.ID,
+			Tag:            gob.Tag,
+			Remark:         gob.Remark,
+			Protocol:       gob.Protocol,
+			DomainStrategy: gob.DomainStrategy,
+			SourceURI:      gob.SourceURI,
+			Settings:       gob.Settings,
+			StreamSettings: gob.StreamSettings,
+			CreatedAt:      gob.CreatedAt,
+		})
+	}
+
+	defTag := strings.TrimSpace(s.state.WorkerDefaultOutbound[workerID])
+	matchedDefault := false
+	if defTag != "" {
+		for i := range out {
+			if out[i].Tag == defTag || out[i].ID == defTag {
+				out[i].IsDefault = true
+				matchedDefault = true
+			} else {
+				out[i].IsDefault = false
+			}
+		}
+	}
+	if !matchedDefault {
+		hasDefault := false
+		for i := range out {
+			if out[i].IsDefault {
+				hasDefault = true
+				break
+			}
+		}
+		if !hasDefault && len(out) > 0 {
+			out[0].IsDefault = true
+		}
+	}
+	return out
+}
+
+func (s *MasterServer) compileWorkerRoutingRulesLocked(workerID string, compiledOutbounds []protocol.OutboundSpec) []protocol.RoutingRuleSpec {
+	validTags := make(map[string]bool, len(compiledOutbounds))
+	for _, ob := range compiledOutbounds {
+		if strings.TrimSpace(ob.Tag) != "" {
+			validTags[ob.Tag] = true
+		}
+	}
+
+	localRules := s.state.Rules[workerID]
+	out := make([]protocol.RoutingRuleSpec, 0, len(localRules))
+	for _, r := range localRules {
+		out = append(out, r)
+	}
+
+	profiles := make([]*protocol.RoutingProfileSpec, 0)
+	for _, rp := range s.state.RoutingProfiles {
+		if routingProfileMatchesWorker(rp, workerID) {
+			profiles = append(profiles, rp)
+		}
+	}
+	sort.Slice(profiles, func(i, j int) bool {
+		if profiles[i].Priority != profiles[j].Priority {
+			return profiles[i].Priority < profiles[j].Priority
+		}
+		if profiles[i].Name != profiles[j].Name {
+			return profiles[i].Name < profiles[j].Name
+		}
+		return profiles[i].ID < profiles[j].ID
+	})
+
+	for _, rp := range profiles {
+		for _, r := range rp.Rules {
+			if !r.Enabled {
+				continue
+			}
+			if strings.TrimSpace(r.OutboundTag) != "" && !validTags[r.OutboundTag] {
+				continue
+			}
+			cp := r
+			cp.Domain = append([]string(nil), r.Domain...)
+			cp.IP = append([]string(nil), r.IP...)
+			cp.InboundTag = append([]string(nil), r.InboundTag...)
+			cp.Protocol = append([]string(nil), r.Protocol...)
+			out = append(out, cp)
+		}
+	}
+	return out
+}
+
+func (s *MasterServer) migrateLegacyOutboundsToGlobalLocked() bool {
+	if s.state.GlobalOutbounds == nil {
+		s.state.GlobalOutbounds = make(map[string]*protocol.GlobalOutboundSpec)
+	}
+	if s.state.WorkerDefaultOutbound == nil {
+		s.state.WorkerDefaultOutbound = make(map[string]string)
+	}
+	if len(s.state.GlobalOutbounds) > 0 {
+		return false
+	}
+
+	workerIDs := make([]string, 0, len(s.state.Outbounds))
+	for wkID := range s.state.Outbounds {
+		workerIDs = append(workerIDs, wkID)
+	}
+	sort.Strings(workerIDs)
+
+	migrated := false
+	byKey := make(map[string]*protocol.GlobalOutboundSpec)
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	for _, wkID := range workerIDs {
+		list := s.state.Outbounds[wkID]
+		kept := make([]protocol.OutboundSpec, 0, len(list))
+		for _, ob := range list {
+			if ob.IsDefault && strings.TrimSpace(s.state.WorkerDefaultOutbound[wkID]) == "" {
+				s.state.WorkerDefaultOutbound[wkID] = ob.Tag
+			}
+			if ob.Tag == "direct" || ob.Tag == "blocked" || strings.HasPrefix(ob.Tag, "relay-to-") {
+				kept = append(kept, ob)
+				continue
+			}
+			dedupKey := ob.Tag + "|" + ob.Protocol + "|" + ob.SourceURI
+			gob, exists := byKey[dedupKey]
+			if !exists {
+				rawID, _ := xraycfg.GenerateUUIDv4()
+				gid := "gob-" + ob.ID
+				if len(rawID) >= 8 {
+					gid = "gob-" + rawID[:8]
+				}
+				gob = &protocol.GlobalOutboundSpec{
+					ID:              gid,
+					Tag:             ob.Tag,
+					Remark:          ob.Remark,
+					Protocol:        ob.Protocol,
+					DomainStrategy:  ob.DomainStrategy,
+					SourceURI:       ob.SourceURI,
+					Settings:        ob.Settings,
+					StreamSettings:  ob.StreamSettings,
+					Enabled:         true,
+					ApplyAllWorkers: false,
+					WorkerIDs:       []string{wkID},
+					CreatedAt:       ob.CreatedAt,
+					UpdatedAt:       nowStr,
+				}
+				if gob.CreatedAt == "" {
+					gob.CreatedAt = nowStr
+				}
+				byKey[dedupKey] = gob
+				s.state.GlobalOutbounds[gob.ID] = gob
+			} else if !containsString(gob.WorkerIDs, wkID) {
+				gob.WorkerIDs = append(gob.WorkerIDs, wkID)
+			}
+			migrated = true
+		}
+		s.state.Outbounds[wkID] = kept
+	}
+	if migrated {
+		log.Printf("[master] migrated legacy per-worker outbounds into %d global outbound(s)", len(s.state.GlobalOutbounds))
+	}
+	return migrated
+}
+
+func (s *MasterServer) migrateLegacyRulesToProfilesLocked() bool {
+	if s.state.RoutingProfiles == nil {
+		s.state.RoutingProfiles = make(map[string]*protocol.RoutingProfileSpec)
+	}
+	if len(s.state.RoutingProfiles) > 0 {
+		return false
+	}
+
+	workerIDs := make([]string, 0, len(s.state.Rules))
+	for wkID := range s.state.Rules {
+		workerIDs = append(workerIDs, wkID)
+	}
+	sort.Strings(workerIDs)
+
+	migrated := false
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	for _, wkID := range workerIDs {
+		rules := s.state.Rules[wkID]
+		keptRelay := make([]protocol.RoutingRuleSpec, 0)
+		customRules := make([]protocol.RoutingRuleSpec, 0)
+		for _, r := range rules {
+			if strings.HasPrefix(r.ID, "rule-relay-") {
+				keptRelay = append(keptRelay, r)
+			} else {
+				customRules = append(customRules, r)
+			}
+		}
+		if len(customRules) == 0 {
+			continue
+		}
+		wkName := wkID
+		if wk := s.state.Workers[wkID]; wk != nil && strings.TrimSpace(wk.Name) != "" {
+			wkName = wk.Name
+		}
+		rawID, _ := xraycfg.GenerateUUIDv4()
+		pid := "rp-" + wkID
+		if len(rawID) >= 8 {
+			pid = "rp-" + rawID[:8]
+		}
+		s.state.RoutingProfiles[pid] = &protocol.RoutingProfileSpec{
+			ID:              pid,
+			Name:            fmt.Sprintf("主机规则 · %s", wkName),
+			Description:     "从原单机路由规则自动迁移",
+			Enabled:         true,
+			Priority:        100,
+			ApplyAllWorkers: false,
+			WorkerIDs:       []string{wkID},
+			Rules:           customRules,
+			CreatedAt:       nowStr,
+			UpdatedAt:       nowStr,
+		}
+		s.state.Rules[wkID] = keptRelay
+		migrated = true
+	}
+	if migrated {
+		log.Printf("[master] migrated legacy per-worker routing rules into %d routing profile(s)", len(s.state.RoutingProfiles))
+	}
+	return migrated
+}
+
 func (s *MasterServer) workerActiveSignatureLocked(workerID string, nowMs int64) string {
 	parts := make([]string, 0)
+	now := time.UnixMilli(nowMs)
 	for _, ib := range s.state.Inbounds {
 		if ib.WorkerID != workerID || !ib.Enabled {
 			continue
 		}
-		for _, c := range xraycfg.ActiveClients(*ib, nowMs) {
+		mat := s.materializeInboundLocked(ib, now)
+		for _, c := range xraycfg.ActiveClients(mat, nowMs) {
 			parts = append(parts, ib.ID+":"+c.ID)
 		}
 	}
@@ -188,20 +837,30 @@ func (s *MasterServer) refreshAllSnapshotsLocked(nowMs int64) {
 	}
 }
 
-// ShouldAutoResetClient reports whether a client with a configured monthly ResetDay (1..28)
-// has crossed the current month's reset boundary without having been reset yet.
-func ShouldAutoResetClient(c protocol.ClientSpec, now time.Time) bool {
-	if c.ResetDay < 1 || c.ResetDay > 28 {
+func shouldAutoResetAt(resetDay int, lastResetAt int64, now time.Time) bool {
+	if resetDay < 1 || resetDay > 28 {
 		return false
 	}
-	boundary := time.Date(now.Year(), now.Month(), c.ResetDay, 0, 0, 0, 0, now.Location())
+	boundary := time.Date(now.Year(), now.Month(), resetDay, 0, 0, 0, 0, now.Location())
 	if now.Before(boundary) {
 		return false
 	}
-	if c.LastResetAt > 0 && !boundary.After(time.UnixMilli(c.LastResetAt)) {
+	if lastResetAt > 0 && !boundary.After(time.UnixMilli(lastResetAt)) {
 		return false
 	}
 	return true
+}
+
+// ShouldAutoResetClient reports whether a client with a configured monthly ResetDay (1..28)
+// has crossed the current month's reset boundary without having been reset yet.
+func ShouldAutoResetClient(c protocol.ClientSpec, now time.Time) bool {
+	return shouldAutoResetAt(c.ResetDay, c.LastResetAt, now)
+}
+
+// ShouldAutoResetUser reports whether a global user with a configured monthly ResetDay (1..28)
+// has crossed the current month's reset boundary without having been reset yet.
+func ShouldAutoResetUser(u protocol.UserSpec, now time.Time) bool {
+	return shouldAutoResetAt(u.ResetDay, u.LastResetAt, now)
 }
 
 func (s *MasterServer) runLifecycleTickLocked(now time.Time) bool {
@@ -211,9 +870,9 @@ func (s *MasterServer) runLifecycleTickLocked(now time.Time) bool {
 		key, eventType, title, body string
 	}
 	var alerts []pendingAlert
+	bumpedWorkers := make(map[string]bool)
 
 	for workerID, wk := range s.state.Workers {
-		workerBumped := false
 		isOnline := now.Sub(wk.LastSeen) <= 30*time.Second
 		if wasOnline, seen := s.workerWasOnline[workerID]; seen && wasOnline && !isOnline {
 			alerts = append(alerts, pendingAlert{
@@ -234,36 +893,44 @@ func (s *MasterServer) runLifecycleTickLocked(now time.Time) bool {
 				})
 			}
 		}
+	}
 
-		for _, ib := range s.state.Inbounds {
-			if ib.WorkerID != workerID {
-				continue
+	for _, u := range s.state.Users {
+		if u == nil {
+			continue
+		}
+		userBumped := false
+		if ShouldAutoResetUser(*u, now) {
+			u.Up = 0
+			u.Down = 0
+			u.LastResetAt = nowMs
+			changed = true
+			log.Printf("[master] monthly auto-reset user %s traffic (day=%d)", u.Email, u.ResetDay)
+			if !u.Enable && u.QuotaDisabled && (u.ExpiryTime == 0 || u.ExpiryTime > nowMs) {
+				u.Enable = true
+				u.QuotaDisabled = false
+				userBumped = true
+				log.Printf("[master] auto-reenabled quota-depleted user %s after monthly reset", u.Email)
 			}
-			for i := range ib.Clients {
-				c := &ib.Clients[i]
-				if ShouldAutoResetClient(*c, now) {
-					c.Up = 0
-					c.Down = 0
-					c.LastResetAt = nowMs
-					changed = true
-					log.Printf("[master] monthly auto-reset client %s traffic on worker %s (day=%d)", c.Email, workerID, c.ResetDay)
-					if !c.Enable && c.QuotaDisabled && (c.ExpiryTime == 0 || c.ExpiryTime > nowMs) {
-						c.Enable = true
-						c.QuotaDisabled = false
-						workerBumped = true
-						log.Printf("[master] auto-reenabled quota-depleted client %s on worker %s after monthly reset", c.Email, workerID)
-					}
-				}
-				if c.Enable && c.ExpiryTime > 0 && c.ExpiryTime <= nowMs {
-					c.Enable = false
-					workerBumped = true
-					log.Printf("[master] auto-disabled expired client %s on worker %s", c.Email, workerID)
+		}
+		if u.Enable && u.ExpiryTime > 0 && u.ExpiryTime <= nowMs {
+			u.Enable = false
+			userBumped = true
+			log.Printf("[master] auto-disabled expired user %s", u.Email)
+		}
+		if userBumped {
+			for _, ibID := range s.userAuthorizedInboundIDsLocked(u) {
+				if ib := s.state.Inbounds[ibID]; ib != nil && ib.WorkerID != "" {
+					bumpedWorkers[ib.WorkerID] = true
 				}
 			}
 		}
+	}
+
+	for workerID := range s.state.Workers {
 		sig := s.workerActiveSignatureLocked(workerID, nowMs)
 		prev, existed := s.activeSnapshot[workerID]
-		if workerBumped || (existed && prev != sig) {
+		if bumpedWorkers[workerID] || (existed && prev != sig) {
 			s.state.Versions[workerID]++
 			changed = true
 			log.Printf("[master] client state changed on worker %s -> configVersion=%d", workerID, s.state.Versions[workerID])
@@ -588,52 +1255,41 @@ func normalizeInboundSpec(req protocol.UpsertInboundRequest, existing *protocol.
 		}
 	}
 
-	clients := req.Clients
-	if len(clients) == 0 {
-		if existing != nil && len(existing.Clients) > 0 {
+	var normalizedClients []protocol.ClientSpec
+	if existing != nil && isInternalRelayInbound(existing) {
+		clients := req.Clients
+		if len(clients) == 0 {
 			clients = existing.Clients
-		} else {
-			clients = []protocol.ClientSpec{
-				{
-					Email:   remark,
-					Enable:  true,
-					SubSync: true,
-				},
-			}
 		}
-	}
-
-	existingClientsByID := make(map[string]protocol.ClientSpec)
-	if existing != nil {
+		existingClientsByID := make(map[string]protocol.ClientSpec)
 		for _, ec := range existing.Clients {
 			if ec.ID != "" {
 				existingClientsByID[ec.ID] = ec
 			}
 		}
-	}
-
-	normalizedClients := make([]protocol.ClientSpec, 0, len(clients))
-	for idx, c := range clients {
-		nc, err := normalizeClientSpec(c, protoName, method, stream, fmt.Sprintf("%s-%d", remark, idx+1))
-		if err != nil {
-			return nil, err
-		}
-		if prev, ok := existingClientsByID[nc.ID]; ok {
-			nc.Up = prev.Up
-			nc.Down = prev.Down
-			if prev.LastResetAt > 0 {
-				nc.LastResetAt = prev.LastResetAt
+		normalizedClients = make([]protocol.ClientSpec, 0, len(clients))
+		for idx, c := range clients {
+			nc, err := normalizeClientSpec(c, protoName, method, stream, fmt.Sprintf("%s-%d", remark, idx+1))
+			if err != nil {
+				return nil, err
 			}
-			if nc.Enable {
-				nc.QuotaDisabled = false
-			} else {
-				nc.QuotaDisabled = prev.QuotaDisabled
+			if prev, ok := existingClientsByID[nc.ID]; ok {
+				nc.Up = prev.Up
+				nc.Down = prev.Down
+				if prev.LastResetAt > 0 {
+					nc.LastResetAt = prev.LastResetAt
+				}
+				if nc.Enable {
+					nc.QuotaDisabled = false
+				} else {
+					nc.QuotaDisabled = prev.QuotaDisabled
+				}
 			}
+			if nc.ResetDay > 0 && nc.LastResetAt == 0 {
+				nc.LastResetAt = time.Now().UnixMilli()
+			}
+			normalizedClients = append(normalizedClients, nc)
 		}
-		if nc.ResetDay > 0 && nc.LastResetAt == 0 {
-			nc.LastResetAt = time.Now().UnixMilli()
-		}
-		normalizedClients = append(normalizedClients, nc)
 	}
 
 	var prevUp, prevDown int64
@@ -774,6 +1430,18 @@ func (s *MasterServer) handleStateExport(w http.ResponseWriter, r *http.Request)
 	if snapshot.Inbounds == nil {
 		snapshot.Inbounds = make(map[string]*protocol.InboundSpec)
 	}
+	if snapshot.Users == nil {
+		snapshot.Users = make(map[string]*protocol.UserSpec)
+	}
+	if snapshot.GlobalOutbounds == nil {
+		snapshot.GlobalOutbounds = make(map[string]*protocol.GlobalOutboundSpec)
+	}
+	if snapshot.RoutingProfiles == nil {
+		snapshot.RoutingProfiles = make(map[string]*protocol.RoutingProfileSpec)
+	}
+	if snapshot.WorkerDefaultOutbound == nil {
+		snapshot.WorkerDefaultOutbound = make(map[string]string)
+	}
 	if snapshot.Versions == nil {
 		snapshot.Versions = make(map[string]int64)
 	}
@@ -810,12 +1478,16 @@ func (s *MasterServer) handleStateImport(w http.ResponseWriter, r *http.Request)
 	}
 
 	var payload struct {
-		State     *persistedState                     `json:"state"`
-		Workers   map[string]*protocol.WorkerInfo     `json:"workers"`
-		Inbounds  map[string]*protocol.InboundSpec    `json:"inbounds"`
-		Versions  map[string]int64                    `json:"versions"`
-		Outbounds map[string][]protocol.OutboundSpec  `json:"outbounds"`
-		Rules     map[string][]protocol.RoutingRuleSpec `json:"rules"`
+		State                 *persistedState                         `json:"state"`
+		Workers               map[string]*protocol.WorkerInfo         `json:"workers"`
+		Inbounds              map[string]*protocol.InboundSpec        `json:"inbounds"`
+		Users                 map[string]*protocol.UserSpec           `json:"users"`
+		GlobalOutbounds       map[string]*protocol.GlobalOutboundSpec `json:"globalOutbounds"`
+		RoutingProfiles       map[string]*protocol.RoutingProfileSpec `json:"routingProfiles"`
+		WorkerDefaultOutbound map[string]string                       `json:"workerDefaultOutbound"`
+		Versions              map[string]int64                        `json:"versions"`
+		Outbounds             map[string][]protocol.OutboundSpec      `json:"outbounds"`
+		Rules                 map[string][]protocol.RoutingRuleSpec   `json:"rules"`
 	}
 	if !decodeJSON(w, r, &payload) {
 		return
@@ -826,15 +1498,21 @@ func (s *MasterServer) handleStateImport(w http.ResponseWriter, r *http.Request)
 		imported = *payload.State
 	} else {
 		imported = persistedState{
-			Workers:   payload.Workers,
-			Inbounds:  payload.Inbounds,
-			Versions:  payload.Versions,
-			Outbounds: payload.Outbounds,
-			Rules:     payload.Rules,
+			Workers:               payload.Workers,
+			Inbounds:              payload.Inbounds,
+			Users:                 payload.Users,
+			GlobalOutbounds:       payload.GlobalOutbounds,
+			RoutingProfiles:       payload.RoutingProfiles,
+			WorkerDefaultOutbound: payload.WorkerDefaultOutbound,
+			Versions:              payload.Versions,
+			Outbounds:             payload.Outbounds,
+			Rules:                 payload.Rules,
 		}
 	}
 
-	if imported.Workers == nil && imported.Inbounds == nil && imported.Outbounds == nil && imported.Rules == nil {
+	if imported.Workers == nil && imported.Inbounds == nil && imported.Users == nil &&
+		imported.GlobalOutbounds == nil && imported.RoutingProfiles == nil &&
+		imported.Outbounds == nil && imported.Rules == nil {
 		writeError(w, http.StatusBadRequest, "invalid backup JSON: missing state fields")
 		return
 	}
@@ -844,6 +1522,18 @@ func (s *MasterServer) handleStateImport(w http.ResponseWriter, r *http.Request)
 	}
 	if imported.Inbounds == nil {
 		imported.Inbounds = make(map[string]*protocol.InboundSpec)
+	}
+	if imported.Users == nil {
+		imported.Users = make(map[string]*protocol.UserSpec)
+	}
+	if imported.GlobalOutbounds == nil {
+		imported.GlobalOutbounds = make(map[string]*protocol.GlobalOutboundSpec)
+	}
+	if imported.RoutingProfiles == nil {
+		imported.RoutingProfiles = make(map[string]*protocol.RoutingProfileSpec)
+	}
+	if imported.WorkerDefaultOutbound == nil {
+		imported.WorkerDefaultOutbound = make(map[string]string)
 	}
 	if imported.Versions == nil {
 		imported.Versions = make(map[string]int64)
@@ -879,8 +1569,11 @@ func (s *MasterServer) handleStateImport(w http.ResponseWriter, r *http.Request)
 		imported.NetDiagHistory = make(map[string][]protocol.NetDiagHistoryPoint)
 	}
 	s.state = imported
+	s.migrateLegacyClientsToUsersLocked()
+	s.migrateLegacyOutboundsToGlobalLocked()
+	s.migrateLegacyRulesToProfilesLocked()
 	for _, ib := range s.state.Inbounds {
-		if ib != nil {
+		if ib != nil && isInternalRelayInbound(ib) {
 			s.hydrateShareLinksLocked(ib)
 		}
 	}
@@ -900,12 +1593,14 @@ func (s *MasterServer) handleStateImport(w http.ResponseWriter, r *http.Request)
 	s.saveStateLocked()
 	workersCount := len(s.state.Workers)
 	inboundsCount := len(s.state.Inbounds)
+	usersCount := len(s.state.Users)
 	s.mu.Unlock()
 
-	log.Printf("[master] imported state snapshot (workers=%d, inbounds=%d)", workersCount, inboundsCount)
+	log.Printf("[master] imported state snapshot (workers=%d, inbounds=%d, users=%d)", workersCount, inboundsCount, usersCount)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":       true,
 		"workersCount":  workersCount,
 		"inboundsCount": inboundsCount,
+		"usersCount":    usersCount,
 	})
 }

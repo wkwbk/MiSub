@@ -7,10 +7,16 @@ import MoreActionsMenu from '@/components/shared/MoreActionsMenu.vue';
 import QRCodeModal from '@/components/modals/QRCodeModal.vue';
 import HostSidebar from '@/components/agents/HostSidebar.vue';
 import HostTelemetryBar from '@/components/agents/HostTelemetryBar.vue';
+import HostOverviewCard from '@/components/agents/HostOverviewCard.vue';
 import InboundListTab from '@/components/agents/InboundListTab.vue';
-import OutboundListTab from '@/components/agents/OutboundListTab.vue';
-import RoutingRulesTab from '@/components/agents/RoutingRulesTab.vue';
+import UserListTab from '@/components/agents/UserListTab.vue';
+import GlobalOutboundsTab from '@/components/agents/GlobalOutboundsTab.vue';
+import RoutingProfilesTab from '@/components/agents/RoutingProfilesTab.vue';
 import InboundEditorModal from '@/components/agents/modals/InboundEditorModal.vue';
+import InboundTemplateModal from '@/components/agents/modals/InboundTemplateModal.vue';
+import UserEditorModal from '@/components/agents/modals/UserEditorModal.vue';
+import GlobalOutboundModal from '@/components/agents/modals/GlobalOutboundModal.vue';
+import RoutingProfileEditorModal from '@/components/agents/modals/RoutingProfileEditorModal.vue';
 import DiagnosticsModal from '@/components/agents/modals/DiagnosticsModal.vue';
 import OnboardHostModal from '@/components/agents/modals/OnboardHostModal.vue';
 import WorkerLogsModal from '@/components/agents/modals/WorkerLogsModal.vue';
@@ -23,11 +29,13 @@ import { readRawPreference, writeRawPreference } from '@/utils/local-preference.
 import { useToastStore } from '@/stores/useToastStore.js';
 import type {
   AgentConfig,
-  ClientSpec,
+  GlobalOutboundSpec,
   HealthInfo,
   InboundSpec,
   OutboundSpec,
-  RoutingRuleSpec,
+  RoutingProfileSpec,
+  UserInboundLink,
+  UserSpec,
   WorkerCommandAction,
   WorkerInfo,
 } from '@/components/agents/types.js';
@@ -41,11 +49,14 @@ const loadingData = ref(false);
 const health = ref<HealthInfo | null>(null);
 const workers = ref<WorkerInfo[]>([]);
 const selectedWorkerId = ref('');
-const activeWorkerTab = ref<'inbounds' | 'outbounds' | 'routing'>('inbounds');
+const activeMainTab = ref<'hosts' | 'inbounds' | 'users' | 'outbounds' | 'routing'>('hosts');
 const inbounds = ref<InboundSpec[]>([]);
+const users = ref<UserSpec[]>([]);
+const globalOutbounds = ref<GlobalOutboundSpec[]>([]);
+const routingProfiles = ref<RoutingProfileSpec[]>([]);
 const outbounds = ref<OutboundSpec[]>([]);
-const routingRules = ref<RoutingRuleSpec[]>([]);
-const expandedInboundIds = ref<Record<string, boolean>>({});
+const inboundFilterWorkerId = ref('');
+const userFilterInboundId = ref('');
 
 // Modals & control state
 const masterOpsRef = ref<InstanceType<typeof MasterOpsModals> | null>(null);
@@ -55,6 +66,16 @@ const onboardModalOpen = ref(false);
 const inboundModalOpen = ref(false);
 const editingInbound = ref<InboundSpec | null>(null);
 const cloningInbound = ref<InboundSpec | null>(null);
+const templateModalOpen = ref(false);
+const templateDefaultWorkerIds = ref<string[]>([]);
+const userModalOpen = ref(false);
+const editingUser = ref<UserSpec | null>(null);
+const userModalInitialTab = ref<'basic' | 'inbounds'>('basic');
+const globalOutboundModalOpen = ref(false);
+const editingGlobalOutbound = ref<GlobalOutboundSpec | null>(null);
+const routingProfileModalOpen = ref(false);
+const editingRoutingProfile = ref<RoutingProfileSpec | null>(null);
+const cloningRoutingProfile = ref<RoutingProfileSpec | null>(null);
 const configPreviewModalOpen = ref(false);
 const configPreviewWorker = ref<WorkerInfo | null>(null);
 const commandBusyWorker = ref('');
@@ -97,6 +118,10 @@ const anyModalOpen = computed(
     diagnosticsModalOpen.value ||
     onboardModalOpen.value ||
     inboundModalOpen.value ||
+    templateModalOpen.value ||
+    userModalOpen.value ||
+    globalOutboundModalOpen.value ||
+    routingProfileModalOpen.value ||
     configPreviewModalOpen.value ||
     upgradeModalOpen.value ||
     logsModalOpen.value ||
@@ -114,10 +139,6 @@ const shouldPoll = computed(
 
 const onlineWorkers = computed(() => workers.value.filter((w) => w.online));
 const selectedWorker = computed(() => workers.value.find((w) => w.id === selectedWorkerId.value) || workers.value[0] || null);
-const workerInbounds = computed(() => {
-  const wk = selectedWorker.value;
-  return wk ? inbounds.value.filter((ib) => ib.workerId === wk.id) : inbounds.value;
-});
 
 function setFlash(msg: string, isError = false) {
   if (!msg) return;
@@ -143,16 +164,13 @@ async function loadConfig() {
 async function loadWorkerNetworkConfig(workerId: string) {
   if (!workerId) {
     outbounds.value = [];
-    routingRules.value = [];
     return;
   }
   try {
-    const [oRes, rRes] = await Promise.all([
-      request<{ success: boolean; outbounds?: OutboundSpec[] }>(`/api/agent/workers/${encodeURIComponent(workerId)}/outbounds`),
-      request<{ success: boolean; rules?: RoutingRuleSpec[] }>(`/api/agent/workers/${encodeURIComponent(workerId)}/routing`),
-    ]);
+    const oRes = await request<{ success: boolean; outbounds?: OutboundSpec[] }>(
+      `/api/agent/workers/${encodeURIComponent(workerId)}/outbounds`,
+    );
     outbounds.value = Array.isArray(oRes.outbounds) ? oRes.outbounds : [];
-    routingRules.value = Array.isArray(rRes.rules) ? rRes.rules : [];
   } catch (err) {
     setFlash(err instanceof Error ? err.message : String(err), true);
   }
@@ -161,14 +179,26 @@ async function loadWorkerNetworkConfig(workerId: string) {
 async function refreshAll() {
   loadingData.value = true;
   try {
-    const [wRes, iRes, hRes] = await Promise.all([
+    const [wRes, iRes, uRes, gobRes, rpRes, hRes] = await Promise.all([
       request<{ success: boolean; workers?: WorkerInfo[] }>('/api/agent/workers'),
       request<{ success: boolean; inbounds?: InboundSpec[] }>('/api/agent/inbounds'),
+      request<{ success: boolean; users?: UserSpec[] }>('/api/agent/users').catch(() => ({ success: false, users: undefined })),
+      request<{ success: boolean; outbounds?: GlobalOutboundSpec[] }>('/api/agent/outbounds').catch(() => ({ success: false, outbounds: undefined })),
+      request<{ success: boolean; profiles?: RoutingProfileSpec[] }>('/api/agent/routing-profiles').catch(() => ({ success: false, profiles: undefined })),
       request<HealthInfo>('/api/agent/health').catch(() => null),
     ]);
     if (hRes) health.value = hRes;
     workers.value = Array.isArray(wRes.workers) ? wRes.workers : [];
     inbounds.value = Array.isArray(iRes.inbounds) ? iRes.inbounds : [];
+    if (Array.isArray(uRes.users)) {
+      users.value = uRes.users;
+    }
+    if (Array.isArray(gobRes.outbounds)) {
+      globalOutbounds.value = gobRes.outbounds;
+    }
+    if (Array.isArray(rpRes.profiles)) {
+      routingProfiles.value = rpRes.profiles;
+    }
     if (!selectedWorkerId.value && workers.value.length > 0) {
       selectedWorkerId.value = workers.value[0].id;
     } else if (selectedWorkerId.value && !workers.value.some((w) => w.id === selectedWorkerId.value)) {
@@ -190,9 +220,12 @@ async function silentRefresh() {
   }
   silentRefreshInFlight = true;
   try {
-    const [wRes, iRes] = await Promise.all([
+    const [wRes, iRes, uRes, gobRes, rpRes] = await Promise.all([
       request<{ success: boolean; workers?: WorkerInfo[] }>('/api/agent/workers'),
       request<{ success: boolean; inbounds?: InboundSpec[] }>('/api/agent/inbounds'),
+      request<{ success: boolean; users?: UserSpec[] }>('/api/agent/users').catch(() => ({ success: false, users: undefined })),
+      request<{ success: boolean; outbounds?: GlobalOutboundSpec[] }>('/api/agent/outbounds').catch(() => ({ success: false, outbounds: undefined })),
+      request<{ success: boolean; profiles?: RoutingProfileSpec[] }>('/api/agent/routing-profiles').catch(() => ({ success: false, profiles: undefined })),
     ]);
     if (Array.isArray(wRes.workers)) {
       workers.value = wRes.workers;
@@ -208,6 +241,15 @@ async function silentRefresh() {
     }
     if (Array.isArray(iRes.inbounds)) {
       inbounds.value = iRes.inbounds;
+    }
+    if (Array.isArray(uRes.users)) {
+      users.value = uRes.users;
+    }
+    if (Array.isArray(gobRes.outbounds)) {
+      globalOutbounds.value = gobRes.outbounds;
+    }
+    if (Array.isArray(rpRes.profiles)) {
+      routingProfiles.value = rpRes.profiles;
     }
   } catch {
     // Silent background poll avoids overwriting active flash banners
@@ -274,19 +316,93 @@ function openCloneInbound(ib: InboundSpec) {
   inboundModalOpen.value = true;
 }
 
-async function handleInboundSaved(inboundId: string | undefined, message: string) {
-  if (inboundId) expandedInboundIds.value[inboundId] = true;
+async function handleInboundSaved(_inboundId: string | undefined, message: string) {
   setFlash(message);
   await refreshAll();
 }
 
-function openClientQr(ib: InboundSpec, c: ClientSpec) {
-  if (!c.shareLink) {
-    setFlash('该用户尚未生成分享链接（可能已停用或未启用）', true);
+function openCreateUser() {
+  editingUser.value = null;
+  userModalInitialTab.value = 'basic';
+  userModalOpen.value = true;
+}
+
+function openEditUser(user: UserSpec, initialTab: 'basic' | 'inbounds' = 'basic') {
+  editingUser.value = user;
+  userModalInitialTab.value = initialTab;
+  userModalOpen.value = true;
+}
+
+async function handleUserSaved(_userId: string | undefined, message: string) {
+  setFlash(message);
+  await refreshAll();
+}
+
+function jumpToUsersForInbound(inboundId: string) {
+  userFilterInboundId.value = inboundId;
+  activeMainTab.value = 'users';
+}
+
+function jumpToInboundsForWorker(workerId: string) {
+  inboundFilterWorkerId.value = workerId;
+  activeMainTab.value = 'inbounds';
+}
+
+function openDeployTemplate(workerId?: string) {
+  templateDefaultWorkerIds.value = workerId ? [workerId] : (selectedWorker.value ? [selectedWorker.value.id] : []);
+  templateModalOpen.value = true;
+}
+
+async function handleTemplateDeployed(message: string) {
+  setFlash(message);
+  await refreshAll();
+}
+
+function openCreateGlobalOutbound() {
+  editingGlobalOutbound.value = null;
+  globalOutboundModalOpen.value = true;
+}
+
+function openEditGlobalOutbound(ob: GlobalOutboundSpec) {
+  editingGlobalOutbound.value = ob;
+  globalOutboundModalOpen.value = true;
+}
+
+async function handleGlobalOutboundSaved(message: string) {
+  setFlash(message);
+  await refreshAll();
+}
+
+function openCreateRoutingProfile() {
+  editingRoutingProfile.value = null;
+  cloningRoutingProfile.value = null;
+  routingProfileModalOpen.value = true;
+}
+
+function openEditRoutingProfile(rp: RoutingProfileSpec) {
+  editingRoutingProfile.value = rp;
+  cloningRoutingProfile.value = null;
+  routingProfileModalOpen.value = true;
+}
+
+function openCloneRoutingProfile(rp: RoutingProfileSpec) {
+  editingRoutingProfile.value = null;
+  cloningRoutingProfile.value = rp;
+  routingProfileModalOpen.value = true;
+}
+
+async function handleRoutingProfileSaved(message: string) {
+  setFlash(message);
+  await refreshAll();
+}
+
+function openUserQr(user: UserSpec, link: UserInboundLink) {
+  if (!link.shareLink) {
+    setFlash('该用户在此入站下尚未生成分享链接（可能已停用或未启用）', true);
     return;
   }
-  qrModalTitle.value = `${ib.remark || ib.tag} - ${c.email}`;
-  qrModalUrl.value = c.shareLink;
+  qrModalTitle.value = `${link.remark || link.inboundId} - ${user.email}`;
+  qrModalUrl.value = link.shareLink;
   qrModalOpen.value = true;
 }
 
@@ -530,8 +646,64 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <!-- Master-Detail Multi-Host Workspace -->
-    <div class="flex flex-col lg:flex-row gap-4 items-start">
+    <!-- Top-Level 5-Domain Decoupled Workspace Switcher -->
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="inline-flex max-w-full flex-nowrap items-center overflow-x-auto no-scrollbar rounded-md border border-line bg-inset p-0.5 gap-0.5" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeMainTab === 'hosts'"
+          class="shrink-0 whitespace-nowrap rounded-sm px-3 py-1 text-xs font-medium transition-colors"
+          :class="activeMainTab === 'hosts' ? 'bg-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'"
+          @click="activeMainTab = 'hosts'"
+        >
+          主机 ({{ workers.length }})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeMainTab === 'inbounds'"
+          class="shrink-0 whitespace-nowrap rounded-sm px-3 py-1 text-xs font-medium transition-colors"
+          :class="activeMainTab === 'inbounds' ? 'bg-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'"
+          @click="activeMainTab = 'inbounds'"
+        >
+          入站 ({{ inbounds.length }})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeMainTab === 'users'"
+          class="shrink-0 whitespace-nowrap rounded-sm px-3 py-1 text-xs font-medium transition-colors"
+          :class="activeMainTab === 'users' ? 'bg-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'"
+          @click="activeMainTab = 'users'"
+        >
+          用户 ({{ users.length }})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeMainTab === 'outbounds'"
+          class="shrink-0 whitespace-nowrap rounded-sm px-3 py-1 text-xs font-medium transition-colors"
+          :class="activeMainTab === 'outbounds' ? 'bg-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'"
+          @click="activeMainTab = 'outbounds'"
+        >
+          出站 ({{ globalOutbounds.length }})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeMainTab === 'routing'"
+          class="shrink-0 whitespace-nowrap rounded-sm px-3 py-1 text-xs font-medium transition-colors"
+          :class="activeMainTab === 'routing' ? 'bg-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'"
+          @click="activeMainTab = 'routing'"
+        >
+          路由策略 ({{ routingProfiles.length }})
+        </button>
+      </div>
+    </div>
+
+    <!-- 1. Hosts Workspace -->
+    <div v-if="activeMainTab === 'hosts'" class="flex flex-col lg:flex-row gap-4 items-start">
       <HostSidebar :workers="workers" :selected-worker-id="selectedWorker?.id || ''" :hide-ip="hidePublicIp" @select="selectWorker" @onboard="onboardModalOpen = true" @toggle-hide-ip="toggleHidePublicIp" />
 
       <main class="flex-1 min-w-0 w-full space-y-4">
@@ -552,61 +724,88 @@ onUnmounted(() => {
             @delete="openDeleteWorkerModal(selectedWorker)"
           />
 
-          <section class="rounded-md border border-line bg-surface p-4 space-y-4 shadow-none">
-            <div class="flex flex-wrap items-center justify-between gap-3">
-              <div class="inline-flex rounded-md border border-line bg-inset p-0.5 gap-0.5">
-                <button type="button" class="rounded-sm px-3 py-1 text-xs font-medium transition-colors" :class="activeWorkerTab === 'inbounds' ? 'bg-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'" @click="activeWorkerTab = 'inbounds'">
-                  入站列表 ({{ workerInbounds.length }})
-                </button>
-                <button type="button" class="rounded-sm px-3 py-1 text-xs font-medium transition-colors" :class="activeWorkerTab === 'outbounds' ? 'bg-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'" @click="activeWorkerTab = 'outbounds'">
-                  出站列表 ({{ outbounds.length }})
-                </button>
-                <button type="button" class="rounded-sm px-3 py-1 text-xs font-medium transition-colors" :class="activeWorkerTab === 'routing' ? 'bg-active text-fg font-semibold' : 'text-fg-muted hover:text-fg hover:bg-hover/60'" @click="activeWorkerTab = 'routing'">
-                  路由规则 ({{ routingRules.length }})
-                </button>
-              </div>
-              <button v-if="activeWorkerTab === 'inbounds'" type="button" class="inline-flex h-8 px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50" :disabled="workers.length === 0" @click="openCreateInbound">
-                + 新建入站
-              </button>
-            </div>
-
-            <InboundListTab
-              v-if="activeWorkerTab === 'inbounds'"
-              :inbounds="workerInbounds"
-              :workers="workers"
-              :expanded-ids="expandedInboundIds"
-              @toggle-expand="(id) => { expandedInboundIds[id] = !expandedInboundIds[id]; }"
-              @create="openCreateInbound"
-              @edit="openEditInbound"
-              @clone="openCloneInbound"
-              @client-qr="openClientQr"
-              @refresh="refreshAll"
-              @flash="setFlash"
-            />
-            <OutboundListTab
-              v-else-if="activeWorkerTab === 'outbounds'"
-              :worker="selectedWorker"
-              :outbounds="outbounds"
-              @update:outbounds="(list) => { outbounds = list; }"
-              @flash="setFlash"
-            />
-            <RoutingRulesTab
-              v-else
-              :worker="selectedWorker"
-              :inbounds="workerInbounds"
-              :outbounds="outbounds"
-              :rules="routingRules"
-              @update:rules="(list) => { routingRules = list; }"
-              @update:outbounds="(list) => { outbounds = list; }"
-              @preview-config="configPreviewWorker = selectedWorker; configPreviewModalOpen = true"
-              @flash="setFlash"
-            />
-          </section>
+          <HostOverviewCard
+            :worker="selectedWorker"
+            :inbounds="inbounds"
+            :outbounds="outbounds"
+            :routing-profiles="routingProfiles"
+            @update:outbounds="(list) => { outbounds = list; }"
+            @manage-inbounds="jumpToInboundsForWorker"
+            @deploy-template="openDeployTemplate"
+            @manage-outbounds="activeMainTab = 'outbounds'"
+            @manage-routing="activeMainTab = 'routing'"
+            @preview-config="configPreviewWorker = selectedWorker; configPreviewModalOpen = true"
+            @refresh="refreshAll"
+            @flash="setFlash"
+          />
         </template>
       </main>
     </div>
 
-    <InboundEditorModal v-model:show="inboundModalOpen" :editing-inbound="editingInbound" :cloning-inbound="cloningInbound" :workers="workers" :default-worker-id="selectedWorker?.id || ''" :inbounds-count="inbounds.length" :hide-ip="hidePublicIp" @saved="handleInboundSaved" @refresh-workers="refreshAll" @open-cloudflare-certs="inboundModalOpen = false; openCloudflareModal('certs')" @flash="setFlash" />
+    <!-- 2. Global Inbounds Table -->
+    <section v-else-if="activeMainTab === 'inbounds'" class="rounded-md border border-line bg-surface p-4 space-y-4 shadow-none">
+      <InboundListTab
+        :inbounds="inbounds"
+        :workers="workers"
+        :filter-worker-id="inboundFilterWorkerId"
+        @update:filter-worker-id="(id) => { inboundFilterWorkerId = id; }"
+        @create="openCreateInbound"
+        @deploy-template="openDeployTemplate(inboundFilterWorkerId || undefined)"
+        @edit="openEditInbound"
+        @clone="openCloneInbound"
+        @view-users="jumpToUsersForInbound"
+        @refresh="refreshAll"
+        @flash="setFlash"
+      />
+    </section>
+
+    <!-- 3. Global Multi-Host Users Workspace -->
+    <section v-else-if="activeMainTab === 'users'" class="rounded-md border border-line bg-surface p-4 space-y-4 shadow-none">
+      <UserListTab
+        :users="users"
+        :inbounds="inbounds"
+        :workers="workers"
+        :filter-inbound-id="userFilterInboundId"
+        @create="openCreateUser"
+        @edit="(u) => openEditUser(u, 'basic')"
+        @edit-inbounds="(u) => openEditUser(u, 'inbounds')"
+        @user-qr="openUserQr"
+        @clear-inbound-filter="userFilterInboundId = ''"
+        @refresh="refreshAll"
+        @flash="setFlash"
+      />
+    </section>
+
+    <!-- 4. Global Reusable Outbounds Library -->
+    <section v-else-if="activeMainTab === 'outbounds'" class="rounded-md border border-line bg-surface p-4 space-y-4 shadow-none">
+      <GlobalOutboundsTab
+        :outbounds="globalOutbounds"
+        :workers="workers"
+        @create="openCreateGlobalOutbound"
+        @edit="openEditGlobalOutbound"
+        @refresh="refreshAll"
+        @flash="setFlash"
+      />
+    </section>
+
+    <!-- 5. Global Routing Profiles -->
+    <section v-else class="rounded-md border border-line bg-surface p-4 space-y-4 shadow-none">
+      <RoutingProfilesTab
+        :profiles="routingProfiles"
+        :workers="workers"
+        @create="openCreateRoutingProfile"
+        @edit="openEditRoutingProfile"
+        @clone="openCloneRoutingProfile"
+        @refresh="refreshAll"
+        @flash="setFlash"
+      />
+    </section>
+
+    <InboundEditorModal v-model:show="inboundModalOpen" :editing-inbound="editingInbound" :cloning-inbound="cloningInbound" :workers="workers" :default-worker-id="inboundFilterWorkerId || selectedWorker?.id || ''" :inbounds-count="inbounds.length" :hide-ip="hidePublicIp" @saved="handleInboundSaved" @refresh-workers="refreshAll" @open-cloudflare-certs="inboundModalOpen = false; openCloudflareModal('certs')" @flash="setFlash" />
+    <InboundTemplateModal v-model:show="templateModalOpen" :workers="workers" :default-worker-ids="templateDefaultWorkerIds" :hide-ip="hidePublicIp" @deployed="handleTemplateDeployed" @flash="setFlash" />
+    <UserEditorModal v-model:show="userModalOpen" :editing-user="editingUser" :initial-tab="userModalInitialTab" :workers="workers" :inbounds="inbounds" :default-inbound-ids="userFilterInboundId ? [userFilterInboundId] : []" :hide-ip="hidePublicIp" @saved="handleUserSaved" @flash="setFlash" />
+    <GlobalOutboundModal v-model:show="globalOutboundModalOpen" :editing-outbound="editingGlobalOutbound" :workers="workers" :hide-ip="hidePublicIp" @saved="handleGlobalOutboundSaved" @flash="setFlash" />
+    <RoutingProfileEditorModal v-model:show="routingProfileModalOpen" :editing-profile="editingRoutingProfile" :cloning-profile="cloningRoutingProfile" :workers="workers" :global-outbounds="globalOutbounds" :hide-ip="hidePublicIp" @saved="handleRoutingProfileSaved" @flash="setFlash" />
     <CloudflareDnsModal v-model:show="cloudflareModalOpen" :workers="workers" :hide-ip="hidePublicIp" :initial-tab="cloudflareModalTab" @refresh-workers="refreshAll" @flash="setFlash" />
     <DiagnosticsModal v-model:show="diagnosticsModalOpen" :inbounds="inbounds" :default-probe-core="health?.probeCore" @flash="setFlash" />
     <OnboardHostModal v-model:show="onboardModalOpen" :endpoint="endpoint" :has-token="hasToken" :temp-token="token" @flash="setFlash" />

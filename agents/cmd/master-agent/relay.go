@@ -45,7 +45,8 @@ func (s *MasterServer) nextAvailablePortLocked(workerID string, startPort int) i
 }
 
 func (s *MasterServer) ensureLandingInboundLocked(targetWk *protocol.WorkerInfo) (*protocol.InboundSpec, protocol.ClientSpec, bool, error) {
-	nowMs := time.Now().UnixMilli()
+	now := time.Now()
+	nowMs := now.UnixMilli()
 	var preferred, fallback *protocol.InboundSpec
 	var preferredClient, fallbackClient protocol.ClientSpec
 
@@ -56,10 +57,11 @@ func (s *MasterServer) ensureLandingInboundLocked(targetWk *protocol.WorkerInfo)
 		if !strings.EqualFold(ib.Protocol, "vless") || !strings.EqualFold(ib.StreamSettings.Security, "reality") || ib.StreamSettings.RealitySettings == nil {
 			continue
 		}
+		mat := s.materializeInboundLocked(ib, now)
 		var activeClient *protocol.ClientSpec
-		for i := range ib.Clients {
-			if xraycfg.IsClientActive(ib.Clients[i], nowMs) {
-				cp := ib.Clients[i]
+		for i := range mat.Clients {
+			if xraycfg.IsClientActive(mat.Clients[i], nowMs) {
+				cp := mat.Clients[i]
 				activeClient = &cp
 				break
 			}

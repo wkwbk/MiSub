@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { reactive, ref, watch } from 'vue';
-import { Bell, Send } from '@lucide/vue';
+import { Send } from '@lucide/vue';
 import { request } from '@/lib/http.js';
 import Modal from '@/components/ui/Modal.vue';
 import Switch from '@/components/ui/Switch.vue';
@@ -135,18 +135,19 @@ watch(
 <template>
   <Modal
     :show="show"
-    size="md"
+    size="lg"
     confirm-text="保存设置"
     :confirm-loading="saving"
+    :close-on-confirm="false"
     @update:show="(val) => emit('update:show', val)"
     @confirm="saveConfig"
   >
     <template #title>
-      <div class="flex items-center gap-2">
-        <Bell class="h-4 w-4 text-emerald-500" />
-        <h3 class="text-base font-semibold text-fg">
-          告警通知设置（Master）
-        </h3>
+      <div>
+        <h3 class="text-base font-semibold text-fg">告警通知设置</h3>
+        <p class="text-xs text-fg-muted mt-0.5">
+          由 Master Agent 在服务端实时评估事件并推送（同类告警 30 分钟冷却防抖）
+        </p>
       </div>
     </template>
 
@@ -156,19 +157,19 @@ watch(
       </div>
 
       <div v-else class="space-y-4 text-xs">
-        <div class="modal-section-card p-3 flex items-center justify-between gap-3">
-          <div>
+        <div class="modal-section-card rounded-md px-3.5 py-3 flex items-center justify-between gap-4">
+          <div class="min-w-0">
             <p class="font-semibold text-fg">启用自动告警通知</p>
             <p class="text-[11px] text-fg-muted mt-0.5">
-              由 Master Agent 在服务端实时评估事件并防抖发送（同类告警 30 分钟冷却）。
+              开启后将按下方勾选的事件规则自动推送至 Telegram 与 Webhook。
             </p>
           </div>
-          <Switch v-model="form.enabled" />
+          <Switch v-model="form.enabled" aria-label="启用自动告警通知" />
         </div>
 
         <!-- Telegram -->
-        <div class="modal-section-card p-3.5 space-y-2.5">
-          <div class="flex items-center justify-between">
+        <div class="modal-section-card rounded-md p-3.5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
             <span class="font-semibold text-fg">Telegram Bot 推送</span>
             <span
               v-if="hasTelegramToken && !clearTelegramToken"
@@ -179,7 +180,7 @@ watch(
           </div>
 
           <div class="space-y-1">
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between gap-2">
               <span class="text-fg-muted">Bot Token</span>
               <button
                 v-if="hasTelegramToken"
@@ -211,8 +212,8 @@ watch(
         </div>
 
         <!-- Webhook -->
-        <div class="modal-section-card p-3.5 space-y-2.5">
-          <div class="flex items-center justify-between">
+        <div class="modal-section-card rounded-md p-3.5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
             <span class="font-semibold text-fg">自定义 Webhook 推送</span>
             <span
               v-if="hasWebhookSecret && !clearWebhookSecret"
@@ -233,7 +234,7 @@ watch(
           </label>
 
           <div class="space-y-1">
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between gap-2">
               <span class="text-fg-muted">可选签名 Secret（写入 X-MiSub-Signature 请求头）</span>
               <button
                 v-if="hasWebhookSecret"
@@ -255,18 +256,54 @@ watch(
         </div>
 
         <!-- Trigger Events -->
-        <div class="modal-section-card p-3.5 space-y-2">
-          <span class="block font-semibold text-fg mb-1">订阅告警事件</span>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Switch v-model="form.events.workerOffline" label="主机离线 (>30s 无心跳)" />
-            <Switch v-model="form.events.coreError" label="Xray / sing-box 运行报错" />
-            <Switch v-model="form.events.certExpiring" label="TLS 证书临期 (≤ 7 天)" />
-            <Switch v-model="form.events.quotaWarning" label="用户流量达到 90% / 100%" />
-            <Switch v-model="form.events.maxIpAlert" label="并发在线 IP 超限 (连续 2 次)" />
+        <div class="modal-section-card rounded-md overflow-hidden">
+          <div class="px-3.5 py-2.5 border-b border-line/70 font-semibold text-fg">
+            订阅告警事件
+          </div>
+          <div class="modal-row-list">
+            <div class="flex items-center justify-between gap-4 px-3.5 py-2.5">
+              <div class="min-w-0">
+                <p class="font-medium text-fg">主机离线</p>
+                <p class="text-[11px] text-fg-muted mt-0.5">超过 30 秒未收到心跳</p>
+              </div>
+              <Switch v-model="form.events.workerOffline" aria-label="主机离线告警" />
+            </div>
+
+            <div class="flex items-center justify-between gap-4 px-3.5 py-2.5">
+              <div class="min-w-0">
+                <p class="font-medium text-fg">内核运行异常</p>
+                <p class="text-[11px] text-fg-muted mt-0.5">Xray 或 sing-box 启动 / 运行报错</p>
+              </div>
+              <Switch v-model="form.events.coreError" aria-label="内核运行异常告警" />
+            </div>
+
+            <div class="flex items-center justify-between gap-4 px-3.5 py-2.5">
+              <div class="min-w-0">
+                <p class="font-medium text-fg">TLS 证书临期</p>
+                <p class="text-[11px] text-fg-muted mt-0.5">托管证书剩余有效期 ≤ 7 天</p>
+              </div>
+              <Switch v-model="form.events.certExpiring" aria-label="TLS 证书临期告警" />
+            </div>
+
+            <div class="flex items-center justify-between gap-4 px-3.5 py-2.5">
+              <div class="min-w-0">
+                <p class="font-medium text-fg">用户流量配额告警</p>
+                <p class="text-[11px] text-fg-muted mt-0.5">已用流量达到 90% 或 100% 上限</p>
+              </div>
+              <Switch v-model="form.events.quotaWarning" aria-label="用户流量配额告警" />
+            </div>
+
+            <div class="flex items-center justify-between gap-4 px-3.5 py-2.5">
+              <div class="min-w-0">
+                <p class="font-medium text-fg">并发在线 IP 超限</p>
+                <p class="text-[11px] text-fg-muted mt-0.5">活跃 IP 数连续 2 次心跳超出限制</p>
+              </div>
+              <Switch v-model="form.events.maxIpAlert" aria-label="并发在线 IP 超限告警" />
+            </div>
           </div>
         </div>
 
-        <div class="flex items-center justify-between gap-2 pt-1">
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
           <span class="text-[11px] text-fg-muted">提示：测试按钮将使用服务端已保存的配置发送测试消息。</span>
           <button
             type="button"

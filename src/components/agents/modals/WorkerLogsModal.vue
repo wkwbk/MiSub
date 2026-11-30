@@ -166,34 +166,37 @@ function submitUpgrade() {
   <!-- Upgrade Core Modal -->
   <Modal
     :show="upgradeShow"
-    size="sm"
+    size="md"
     confirm-text="下发升级"
     :confirm-loading="commandBusy"
+    :close-on-confirm="false"
     @update:show="(val) => emit('update:upgradeShow', val)"
     @confirm="submitUpgrade"
   >
     <template #title>
-      <h3 class="text-base font-semibold text-fg">
-        升级维护 · {{ upgradeWorker?.name }}
-      </h3>
+      <div>
+        <h3 class="text-base font-semibold text-fg">
+          升级维护 · {{ upgradeWorker?.name }}
+        </h3>
+        <p class="text-xs text-fg-muted mt-0.5">
+          拉取官方 Release 并按当前主机架构校验替换（支持内核、Worker 与分流规则库）
+        </p>
+      </div>
     </template>
     <template #body>
       <div class="space-y-3 text-xs">
-        <p class="text-fg-muted">
-          将从官方 Release 仓库拉取最新版本匹配当前系统架构并校验替换，支持内核升级、Worker 自身热升级与分流规则库更新。
-        </p>
         <div class="space-y-1">
           <span class="block text-fg-muted">选择目标组件</span>
           <Select v-model="upgradeTarget" :options="UPGRADE_CORE_OPTIONS" size="sm" />
         </div>
-        <div class="rounded-md border border-line modal-inset-surface p-2.5 space-y-1">
-          <Switch
-            v-model="useMasterProxy"
-            label="经 Master 缓存中转下载（推荐国内机器开启）"
-          />
-          <p class="text-[11px] text-fg-muted pl-1">
-            由 Master 代理拉取并本地缓存 GitHub Release，Worker 通过内网或带鉴权专线直接下载。
-          </p>
+        <div class="modal-section-card rounded-md px-3.5 py-2.5 flex items-center justify-between gap-4">
+          <div class="min-w-0">
+            <p class="font-medium text-fg">经 Master 缓存中转下载</p>
+            <p class="text-[11px] text-fg-muted mt-0.5">
+              推荐国内机器开启；由 Master 代理缓存后带鉴权下发
+            </p>
+          </div>
+          <Switch v-model="useMasterProxy" aria-label="经 Master 缓存中转下载" />
         </div>
         <label v-if="!useMasterProxy" class="block space-y-1">
           <span class="text-fg-muted">可选 GitHub 下载代理前缀（未使用 Master 中转时生效）</span>

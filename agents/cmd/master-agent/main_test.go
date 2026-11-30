@@ -59,22 +59,38 @@ func TestLoadStatePersistsAndRestoresInbounds(t *testing.T) {
 	if createRec.Code != http.StatusCreated {
 		t.Fatalf("create inbound failed (%d): %s", createRec.Code, createRec.Body.String())
 	}
+	var createResp struct {
+		Inbound protocol.InboundSpec `json:"inbound"`
+	}
+	_ = json.Unmarshal(createRec.Body.Bytes(), &createResp)
+
+	// Create decoupled user bound to the inbound
+	usrBody, _ := json.Marshal(protocol.UpsertUserRequest{
+		Email:      "alice@example.com",
+		InboundIDs: []string{createResp.Inbound.ID},
+	})
+	usrRec := httptest.NewRecorder()
+	srv1.handleUsers(usrRec, httptest.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewReader(usrBody)))
+	if usrRec.Code != http.StatusCreated {
+		t.Fatalf("create user failed (%d): %s", usrRec.Code, usrRec.Body.String())
+	}
 
 	// Reload from disk in a fresh MasterServer instance
 	srv2, err := NewMasterServer("tok", "tok", "", dir)
 	if err != nil {
 		t.Fatalf("NewMasterServer 2 failed: %v", err)
 	}
-	if len(srv2.state.Inbounds) != 1 {
-		t.Fatalf("expected 1 persisted inbound, got %d", len(srv2.state.Inbounds))
+	if len(srv2.state.Inbounds) != 1 || len(srv2.state.Users) != 1 {
+		t.Fatalf("expected 1 persisted inbound & 1 user, got inbounds=%d users=%d", len(srv2.state.Inbounds), len(srv2.state.Users))
 	}
-	for _, ib := range srv2.state.Inbounds {
-		if ib.Protocol != "vless" || ib.StreamSettings.Security != "reality" {
-			t.Fatalf("unexpected restored inbound: %+v", ib)
-		}
-		if len(ib.Clients) != 1 || !strings.Contains(ib.Clients[0].ShareLink, "pbk=TEST_PUB") {
-			t.Fatalf("expected restored client with shareLink, got %+v", ib.Clients)
-		}
+	inbGetRec := httptest.NewRecorder()
+	srv2.handleInbounds(inbGetRec, httptest.NewRequest(http.MethodGet, "/api/v1/inbounds", nil))
+	var inbList struct {
+		Inbounds []protocol.InboundSpec `json:"inbounds"`
+	}
+	_ = json.Unmarshal(inbGetRec.Body.Bytes(), &inbList)
+	if len(inbList.Inbounds) != 1 || len(inbList.Inbounds[0].Clients) != 1 || !strings.Contains(inbList.Inbounds[0].Clients[0].ShareLink, "pbk=TEST_PUB") {
+		t.Fatalf("expected materialized client with shareLink, got %+v", inbList.Inbounds)
 	}
 }
 
@@ -410,9 +426,10 @@ func TestDualCoreConfigAndSingboxLifecycle(t *testing.T) {
 	if hy2Rec.Code != http.StatusCreated {
 		t.Fatalf("create hy2 failed: %d %s", hy2Rec.Code, hy2Rec.Body.String())
 	}
-	if !strings.Contains(hy2Rec.Body.String(), "hysteria2://") {
-		t.Fatalf("expected hysteria2:// shareLink in response: %s", hy2Rec.Body.String())
+	var hy2Resp struct {
+		Inbound protocol.InboundSpec `json:"inbound"`
 	}
+	_ = json.Unmarshal(hy2Rec.Body.Bytes(), &hy2Resp)
 
 	vlessBody, _ := json.Marshal(protocol.UpsertInboundRequest{
 		WorkerID: "dual-1",
@@ -424,6 +441,23 @@ func TestDualCoreConfigAndSingboxLifecycle(t *testing.T) {
 	srv.handleInbounds(vlessRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", bytes.NewReader(vlessBody)))
 	if vlessRec.Code != http.StatusCreated {
 		t.Fatalf("create vless failed: %d %s", vlessRec.Code, vlessRec.Body.String())
+	}
+	var vlessResp struct {
+		Inbound protocol.InboundSpec `json:"inbound"`
+	}
+	_ = json.Unmarshal(vlessRec.Body.Bytes(), &vlessResp)
+
+	usrBody, _ := json.Marshal(protocol.UpsertUserRequest{
+		Email:      "dual-user",
+		InboundIDs: []string{hy2Resp.Inbound.ID, vlessResp.Inbound.ID},
+	})
+	usrRec := httptest.NewRecorder()
+	srv.handleUsers(usrRec, httptest.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewReader(usrBody)))
+	if usrRec.Code != http.StatusCreated {
+		t.Fatalf("create user failed: %d %s", usrRec.Code, usrRec.Body.String())
+	}
+	if !strings.Contains(usrRec.Body.String(), "hysteria2://") {
+		t.Fatalf("expected hysteria2:// link in user response: %s", usrRec.Body.String())
 	}
 
 	hbBody, _ := json.Marshal(protocol.WorkerHeartbeatRequest{
@@ -486,6 +520,14 @@ func TestToggleConfigPreviewAndStateBackupRestore(t *testing.T) {
 	_ = json.Unmarshal(createRec.Body.Bytes(), &createPayload)
 	if !createPayload.Inbound.Enabled {
 		t.Fatal("expected created inbound to be enabled")
+	}
+
+	bkUserRec := httptest.NewRecorder()
+	srv.handleUsers(bkUserRec, httptest.NewRequest(http.MethodPost, "/api/v1/users", strings.NewReader(`{
+		"email":"bk-user","inboundIds":["`+createPayload.Inbound.ID+`"]
+	}`)))
+	if bkUserRec.Code != http.StatusCreated {
+		t.Fatalf("create bk-user failed: %d %s", bkUserRec.Code, bkUserRec.Body.String())
 	}
 
 	// Toggle inbound OFF with empty body (flips enabled)
@@ -819,11 +861,15 @@ func TestShareHostPortAndRelaySafetyGuards(t *testing.T) {
 		} `json:"relay"`
 	}
 	_ = json.Unmarshal(abRec.Body.Bytes(), &abResp)
-	if !strings.Contains(abResp.Inbound.ShareLink, "@cdn.a.example.com:443?") {
-		t.Fatalf("expected shareHost/sharePort override in shareLink, got %s", abResp.Inbound.ShareLink)
-	}
 	if abResp.Inbound.RelayLandingInboundID == "" || abResp.Inbound.RelayLandingInboundID != abResp.Relay.LandingInboundID {
 		t.Fatalf("expected RelayLandingInboundID stored, got %+v", abResp.Inbound)
+	}
+	abUserRec := httptest.NewRecorder()
+	srv.handleUsers(abUserRec, httptest.NewRequest(http.MethodPost, "/api/v1/users", strings.NewReader(`{
+		"email":"relay-user","inboundIds":["`+abResp.Inbound.ID+`"]
+	}`)))
+	if abUserRec.Code != http.StatusCreated || !strings.Contains(abUserRec.Body.String(), "@cdn.a.example.com:443?") {
+		t.Fatalf("expected shareHost/sharePort override in user shareLink, got (%d) %s", abUserRec.Code, abUserRec.Body.String())
 	}
 
 	// Deleting landing inbound on wk-b must be blocked with 409 Conflict
@@ -999,9 +1045,16 @@ func TestPortConflictMonthlyResetBatchOpsOnlineUsersAndIPStrategy(t *testing.T) 
 	}
 
 	// 2. Online user tracking & hydration
+	uRec := httptest.NewRecorder()
+	srv.handleUsers(uRec, httptest.NewRequest(http.MethodPost, "/api/v1/users", strings.NewReader(`{
+		"email":"ops-user","inboundIds":["`+tcpCreated.Inbound.ID+`"]
+	}`)))
+	if uRec.Code != http.StatusCreated {
+		t.Fatalf("create user failed: %d %s", uRec.Code, uRec.Body.String())
+	}
 	hbBody, _ := json.Marshal(protocol.WorkerHeartbeatRequest{
 		ID:          "ops-1",
-		OnlineUsers: map[string]int{tcpCreated.Inbound.Clients[0].Email: 2},
+		OnlineUsers: map[string]int{"ops-user": 2},
 	})
 	hbRec := httptest.NewRecorder()
 	srv.handleWorkerHeartbeat(hbRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/heartbeat", bytes.NewReader(hbBody)))
@@ -1074,28 +1127,33 @@ func TestPortConflictMonthlyResetBatchOpsOnlineUsersAndIPStrategy(t *testing.T) 
 	lastMonth := time.Date(2026, 10, 5, 1, 0, 0, 0, time.UTC).UnixMilli()
 	resetTime := time.Date(2026, 11, 10, 0, 5, 0, 0, time.UTC)
 	srv.mu.Lock()
-	targetIb := srv.state.Inbounds[tcpCreated.Inbound.ID]
-	targetIb.Clients = []protocol.ClientSpec{
-		{ID: "q-client", Email: "quota-user", Enable: false, QuotaDisabled: true, Up: 500, Down: 700, ResetDay: 10, LastResetAt: lastMonth},
-		{ID: "m-client", Email: "manual-off", Enable: false, QuotaDisabled: false, Up: 300, Down: 400, ResetDay: 10, LastResetAt: lastMonth},
+	srv.state.Users["q-user"] = &protocol.UserSpec{
+		ID: "q-user", Email: "quota-user", Enable: false, QuotaDisabled: true,
+		Up: 500, Down: 700, ResetDay: 10, LastResetAt: lastMonth,
+		InboundIDs: []string{tcpCreated.Inbound.ID},
+	}
+	srv.state.Users["m-user"] = &protocol.UserSpec{
+		ID: "m-user", Email: "manual-off", Enable: false, QuotaDisabled: false,
+		Up: 300, Down: 400, ResetDay: 10, LastResetAt: lastMonth,
+		InboundIDs: []string{tcpCreated.Inbound.ID},
 	}
 	srv.runLifecycleTickLocked(resetTime)
-	qClient := targetIb.Clients[0]
-	mClient := targetIb.Clients[1]
+	qUser := *srv.state.Users["q-user"]
+	mUser := *srv.state.Users["m-user"]
 	srv.mu.Unlock()
 
-	if qClient.Up != 0 || qClient.Down != 0 || !qClient.Enable || qClient.QuotaDisabled {
-		t.Fatalf("expected quota-disabled client reset & re-enabled, got %+v", qClient)
+	if qUser.Up != 0 || qUser.Down != 0 || !qUser.Enable || qUser.QuotaDisabled {
+		t.Fatalf("expected quota-disabled user reset & re-enabled, got %+v", qUser)
 	}
-	if mClient.Up != 0 || mClient.Down != 0 || mClient.Enable {
-		t.Fatalf("expected manually disabled client traffic reset while staying disabled, got %+v", mClient)
+	if mUser.Up != 0 || mUser.Down != 0 || mUser.Enable {
+		t.Fatalf("expected manually disabled user traffic reset while staying disabled, got %+v", mUser)
 	}
 
 	// Second tick in same month should not reset again
 	srv.mu.Lock()
-	targetIb.Clients[0].Up = 123
+	srv.state.Users["q-user"].Up = 123
 	srv.runLifecycleTickLocked(resetTime.Add(2 * time.Hour))
-	upAfterSecondTick := targetIb.Clients[0].Up
+	upAfterSecondTick := srv.state.Users["q-user"].Up
 	srv.mu.Unlock()
 	if upAfterSecondTick != 123 {
 		t.Fatalf("expected no double-reset in same month, got Up=%d", upAfterSecondTick)
@@ -1147,9 +1205,10 @@ func TestSniMuxAnyTLSPortHoppingGHProxyNotifyAndNetDiag(t *testing.T) {
 	if anyMuxRec.Code != http.StatusCreated {
 		t.Fatalf("create AnyTLS SniMux failed: %d %s", anyMuxRec.Code, anyMuxRec.Body.String())
 	}
-	if !strings.Contains(anyMuxRec.Body.String(), "anytls://") {
-		t.Fatalf("expected anytls:// shareLink, got %s", anyMuxRec.Body.String())
+	var anyMuxResp struct {
+		Inbound protocol.InboundSpec `json:"inbound"`
 	}
+	_ = json.Unmarshal(anyMuxRec.Body.Bytes(), &anyMuxResp)
 
 	// Duplicate SNI on same port must return 409 Conflict
 	dupSNIRec := httptest.NewRecorder()
@@ -1170,8 +1229,20 @@ func TestSniMuxAnyTLSPortHoppingGHProxyNotifyAndNetDiag(t *testing.T) {
 	if hy2HopRec.Code != http.StatusCreated {
 		t.Fatalf("create HY2 portHopping failed: %d %s", hy2HopRec.Code, hy2HopRec.Body.String())
 	}
-	if !strings.Contains(hy2HopRec.Body.String(), "mport=20000-30000") {
-		t.Fatalf("expected mport=20000-30000 in HY2 shareLink: %s", hy2HopRec.Body.String())
+	var hy2HopResp struct {
+		Inbound protocol.InboundSpec `json:"inbound"`
+	}
+	_ = json.Unmarshal(hy2HopRec.Body.Bytes(), &hy2HopResp)
+
+	advUserRec := httptest.NewRecorder()
+	srv.handleUsers(advUserRec, httptest.NewRequest(http.MethodPost, "/api/v1/users", strings.NewReader(`{
+		"email":"adv-user","inboundScope":"all"
+	}`)))
+	if advUserRec.Code != http.StatusCreated {
+		t.Fatalf("create adv user failed: %d %s", advUserRec.Code, advUserRec.Body.String())
+	}
+	if !strings.Contains(advUserRec.Body.String(), "anytls://") || !strings.Contains(advUserRec.Body.String(), "mport=20000-30000") {
+		t.Fatalf("expected anytls:// and mport=20000-30000 in user links: %s", advUserRec.Body.String())
 	}
 
 	// 2. Heartbeat receives SniMux + PortHopping + loopback rewrites and saves NetDiag & TrafficHistory
@@ -1260,5 +1331,163 @@ func TestSniMuxAnyTLSPortHoppingGHProxyNotifyAndNetDiag(t *testing.T) {
 	srv.handleStateExport(expRec, httptest.NewRequest(http.MethodGet, "/api/v1/state/export", nil))
 	if strings.Contains(expRec.Body.String(), "wh-secret") {
 		t.Fatal("state export leaked webhookSecret!")
+	}
+}
+
+func TestLegacyClientsAutoMigrateAndSharedQuota(t *testing.T) {
+	srv, err := NewMasterServer("admin-tok", "worker-tok", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMasterServer: %v", err)
+	}
+
+	legacyPayload := `{
+		"workers": {
+			"wk-1": {"id":"wk-1","name":"HK-1","publicHost":"198.51.100.1"},
+			"wk-2": {"id":"wk-2","name":"JP-2","publicHost":"198.51.100.2"}
+		},
+		"inbounds": {
+			"ib-1": {
+				"id":"ib-1","workerId":"wk-1","tag":"vless-443","remark":"HK-VLESS","protocol":"vless","port":443,"enabled":true,
+				"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"dest":"www.microsoft.com:443","serverNames":["www.microsoft.com"],"privateKey":"p","publicKey":"k","shortIds":["a"]}},
+				"clients":[{"id":"c1","email":"Alice","uuid":"11111111-1111-4111-8111-111111111111","enable":true,"totalGB":1000,"up":100,"down":200,"subSync":true}]
+			},
+			"ib-2": {
+				"id":"ib-2","workerId":"wk-2","tag":"hy2-8443","remark":"JP-HY2","protocol":"hysteria2","port":8443,"enabled":true,
+				"streamSettings":{"network":"udp","security":"tls"},
+				"clients":[{"id":"c2","email":"alice","password":"pw-alice","enable":true,"totalGB":1000,"up":50,"down":150,"subSync":true}]
+			}
+		}
+	}`
+	impRec := httptest.NewRecorder()
+	srv.handleStateImport(impRec, httptest.NewRequest(http.MethodPost, "/api/v1/state/import", strings.NewReader(legacyPayload)))
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("legacy import failed: %d %s", impRec.Code, impRec.Body.String())
+	}
+
+	if len(srv.state.Users) != 1 {
+		t.Fatalf("expected 2 same-email legacy clients merged into 1 global user, got %d", len(srv.state.Users))
+	}
+	var migrated *protocol.UserSpec
+	for _, u := range srv.state.Users {
+		migrated = u
+	}
+	if len(migrated.InboundIDs) != 2 || migrated.Up != 150 || migrated.Down != 350 {
+		t.Fatalf("unexpected migrated user: %+v", migrated)
+	}
+
+	// Report 600 bytes on wk-1 (150+350+600 = 1100 >= 1000) -> global quota exceeded, bumps BOTH wk-1 and wk-2
+	ver2Before := srv.state.Versions["wk-2"]
+	hbBody, _ := json.Marshal(protocol.WorkerHeartbeatRequest{
+		ID: "wk-1",
+		Traffic: &protocol.TrafficReport{
+			Users: map[string]protocol.TrafficCounter{migrated.Email: {Up: 200, Down: 400}},
+		},
+	})
+	hbRec := httptest.NewRecorder()
+	srv.handleWorkerHeartbeat(hbRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/heartbeat", bytes.NewReader(hbBody)))
+	if hbRec.Code != http.StatusOK {
+		t.Fatalf("heartbeat failed: %d", hbRec.Code)
+	}
+	if migrated.Enable || !migrated.QuotaDisabled {
+		t.Fatalf("expected user auto-disabled by shared quota, got %+v", migrated)
+	}
+	if srv.state.Versions["wk-2"] <= ver2Before {
+		t.Fatalf("expected wk-2 version bumped when shared user exceeded quota on wk-1")
+	}
+}
+
+func TestGlobalOutboundsRoutingProfilesTemplatesAndAutoGrant(t *testing.T) {
+	srv, err := NewMasterServer("admin-tok", "worker-tok", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMasterServer: %v", err)
+	}
+
+	for _, wk := range []protocol.WorkerRegisterRequest{
+		{ID: "wk-hk", Name: "HK-01", PublicHost: "198.51.100.11", SingboxInstalled: true},
+		{ID: "wk-jp", Name: "JP-01", PublicHost: "198.51.100.12", SingboxInstalled: true},
+	} {
+		b, _ := json.Marshal(wk)
+		rec := httptest.NewRecorder()
+		srv.handleWorkerRegister(rec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/register", bytes.NewReader(b)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("register %s failed: %d", wk.ID, rec.Code)
+		}
+	}
+
+	// 1. Auto-grant user with scope="all" + protocol="hysteria2" user
+	allUserRec := httptest.NewRecorder()
+	srv.handleUsers(allUserRec, httptest.NewRequest(http.MethodPost, "/api/v1/users", strings.NewReader(`{
+		"email":"vip-all","inboundScope":"all","totalGB":5000
+	}`)))
+	if allUserRec.Code != http.StatusCreated {
+		t.Fatalf("create all-scope user failed: %d %s", allUserRec.Code, allUserRec.Body.String())
+	}
+
+	hy2UserRec := httptest.NewRecorder()
+	srv.handleUsers(hy2UserRec, httptest.NewRequest(http.MethodPost, "/api/v1/users", strings.NewReader(`{
+		"email":"hy2-only","inboundScope":"protocols","allowedProtocols":["hysteria2"]
+	}`)))
+	if hy2UserRec.Code != http.StatusCreated {
+		t.Fatalf("create protocol-scope user failed: %d %s", hy2UserRec.Code, hy2UserRec.Body.String())
+	}
+
+	// 2. Deploy inbound templates onto both hosts
+	tmplRec := httptest.NewRecorder()
+	srv.handleInboundSubroutes(tmplRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds/deploy-template", strings.NewReader(`{
+		"workerIds":["wk-hk","wk-jp"],"presets":["reality-vision","hysteria2"]
+	}`)))
+	if tmplRec.Code != http.StatusCreated {
+		t.Fatalf("deploy template failed: %d %s", tmplRec.Code, tmplRec.Body.String())
+	}
+	var tmplResp struct {
+		CreatedInbounds []protocol.InboundSpec `json:"createdInbounds"`
+	}
+	_ = json.Unmarshal(tmplRec.Body.Bytes(), &tmplResp)
+	if len(tmplResp.CreatedInbounds) != 4 {
+		t.Fatalf("expected 4 deployed inbounds, got %d", len(tmplResp.CreatedInbounds))
+	}
+	for _, ib := range tmplResp.CreatedInbounds {
+		if ib.Protocol == "hysteria2" && len(ib.Clients) != 2 {
+			t.Fatalf("expected 2 auto-granted users on HY2 inbound %s, got %d", ib.ID, len(ib.Clients))
+		}
+		if ib.Protocol == "vless" && len(ib.Clients) != 1 {
+			t.Fatalf("expected 1 auto-granted user on VLESS inbound %s, got %d", ib.ID, len(ib.Clients))
+		}
+	}
+
+	// 3. Create Global Outbound scoped only to wk-jp
+	gobRec := httptest.NewRecorder()
+	srv.handleGlobalOutbounds(gobRec, httptest.NewRequest(http.MethodPost, "/api/v1/outbounds", strings.NewReader(`{
+		"tag":"jp-socks-exit","protocol":"socks","remark":"JP Exit","applyAllWorkers":false,"workerIds":["wk-jp"],
+		"settings":{"servers":[{"address":"127.0.0.1","port":1080}]}
+	}`)))
+	if gobRec.Code != http.StatusCreated {
+		t.Fatalf("create global outbound failed: %d %s", gobRec.Code, gobRec.Body.String())
+	}
+
+	// 4. Create Routing Profile applied to ALL workers, referencing jp-socks-exit + blocked
+	rpRec := httptest.NewRecorder()
+	srv.handleRoutingProfiles(rpRec, httptest.NewRequest(http.MethodPost, "/api/v1/routing-profiles", strings.NewReader(`{
+		"name":"Global Policy","priority":10,"applyAllWorkers":true,
+		"rules":[
+			{"remark":"Block BT","enabled":true,"protocol":["bittorrent"],"outboundTag":"blocked"},
+			{"remark":"OpenAI JP","enabled":true,"domain":["geosite:openai"],"outboundTag":"jp-socks-exit"}
+		]
+	}`)))
+	if rpRec.Code != http.StatusCreated {
+		t.Fatalf("create routing profile failed: %d %s", rpRec.Code, rpRec.Body.String())
+	}
+
+	// Verify wk-jp config includes jp-socks-exit & OpenAI rule; wk-hk safely skips OpenAI rule referencing unmounted outbound
+	jpPrev := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(jpPrev, httptest.NewRequest(http.MethodGet, "/api/v1/workers/wk-jp/config-preview", nil))
+	if !strings.Contains(jpPrev.Body.String(), "jp-socks-exit") || !strings.Contains(jpPrev.Body.String(), "geosite:openai") {
+		t.Fatalf("expected jp-socks-exit & openai rule on wk-jp: %s", jpPrev.Body.String())
+	}
+
+	hkPrev := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(hkPrev, httptest.NewRequest(http.MethodGet, "/api/v1/workers/wk-hk/config-preview", nil))
+	if strings.Contains(hkPrev.Body.String(), "jp-socks-exit") || !strings.Contains(hkPrev.Body.String(), "bittorrent") {
+		t.Fatalf("expected wk-hk to keep bittorrent rule and skip unmounted jp-socks-exit rule: %s", hkPrev.Body.String())
 	}
 }

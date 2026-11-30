@@ -65,10 +65,13 @@ import {
   handleAgentCloudflareZones,
   handleAgentConfigGet,
   handleAgentConfigSave,
+  handleAgentGlobalOutboundToggle,
+  handleAgentGlobalOutbounds,
   handleAgentHealth,
   handleAgentInboundClientOp,
   handleAgentInboundCreate,
   handleAgentInboundDelete,
+  handleAgentInboundDeployTemplate,
   handleAgentInboundsBatch,
   handleAgentInboundsList,
   handleAgentInboundToggle,
@@ -80,9 +83,18 @@ import {
   handleAgentProbe,
   handleAgentRealityKeyPair,
   handleAgentResetTraffic,
+  handleAgentRoutingProfileToggle,
+  handleAgentRoutingProfiles,
   handleAgentStateExport,
   handleAgentStateImport,
   handleAgentUUID,
+  handleAgentUserCreate,
+  handleAgentUserDelete,
+  handleAgentUserResetTraffic,
+  handleAgentUserToggle,
+  handleAgentUserUpdate,
+  handleAgentUsersBatch,
+  handleAgentUsersList,
   handleAgentWorkerCertIssue,
   handleAgentWorkerCommand,
   handleAgentWorkerConfigPreview,
@@ -522,6 +534,9 @@ function createApiRouter() {
   apiApp.post('/agent/inbounds/batch', (c) =>
     handleAgentInboundsBatch(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)),
   );
+  apiApp.post('/agent/inbounds/deploy-template', (c) =>
+    handleAgentInboundDeployTemplate(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)),
+  );
   apiApp.put('/agent/inbounds/:id', (c) =>
     handleAgentInboundUpdate(c.req.raw, c.env, c.req.param('id'), getBoundContext(c.req.raw, c.env)),
   );
@@ -563,6 +578,47 @@ function createApiRouter() {
       c.req.param('clientId'),
       getBoundContext(c.req.raw, c.env),
     ),
+  );
+  apiApp.get('/agent/users', (c) => handleAgentUsersList(c.env));
+  apiApp.post('/agent/users', (c) =>
+    handleAgentUserCreate(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.post('/agent/users/batch', (c) =>
+    handleAgentUsersBatch(c.req.raw, c.env, getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.put('/agent/users/:id', (c) =>
+    handleAgentUserUpdate(c.req.raw, c.env, c.req.param('id'), getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.delete('/agent/users/:id', (c) =>
+    handleAgentUserDelete(c.env, c.req.param('id'), getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.post('/agent/users/:id/toggle', (c) =>
+    handleAgentUserToggle(c.req.raw, c.env, c.req.param('id'), getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.post('/agent/users/:id/reset-traffic', (c) =>
+    handleAgentUserResetTraffic(c.req.raw, c.env, c.req.param('id'), getBoundContext(c.req.raw, c.env)),
+  );
+  apiApp.get('/agent/outbounds', (c) => handleAgentGlobalOutbounds(c.req.raw, c.env));
+  apiApp.post('/agent/outbounds', (c) => handleAgentGlobalOutbounds(c.req.raw, c.env));
+  apiApp.put('/agent/outbounds/:id', (c) =>
+    handleAgentGlobalOutbounds(c.req.raw, c.env, c.req.param('id')),
+  );
+  apiApp.delete('/agent/outbounds/:id', (c) =>
+    handleAgentGlobalOutbounds(c.req.raw, c.env, c.req.param('id')),
+  );
+  apiApp.post('/agent/outbounds/:id/toggle', (c) =>
+    handleAgentGlobalOutboundToggle(c.req.raw, c.env, c.req.param('id')),
+  );
+  apiApp.get('/agent/routing-profiles', (c) => handleAgentRoutingProfiles(c.req.raw, c.env));
+  apiApp.post('/agent/routing-profiles', (c) => handleAgentRoutingProfiles(c.req.raw, c.env));
+  apiApp.put('/agent/routing-profiles/:id', (c) =>
+    handleAgentRoutingProfiles(c.req.raw, c.env, c.req.param('id')),
+  );
+  apiApp.delete('/agent/routing-profiles/:id', (c) =>
+    handleAgentRoutingProfiles(c.req.raw, c.env, c.req.param('id')),
+  );
+  apiApp.post('/agent/routing-profiles/:id/toggle', (c) =>
+    handleAgentRoutingProfileToggle(c.req.raw, c.env, c.req.param('id')),
   );
   apiApp.post('/agent/xray/reality-keypair', (c) => handleAgentRealityKeyPair(c.env));
   apiApp.get('/agent/xray/uuid', (c) => handleAgentUUID(c.env));

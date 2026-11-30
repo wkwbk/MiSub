@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref } from 'vue';
+import { nextTick, onUnmounted, ref, watch } from 'vue';
 import type { CSSProperties } from 'vue';
 import { MoreHorizontal } from '@lucide/vue';
 import { usePopoverGuard } from '@/composables/usePopoverGuard.js';
@@ -93,7 +93,7 @@ function closeMenu(options: { restoreFocus?: boolean } = {}) {
   }
 }
 
-function handleClickOutside(event: MouseEvent) {
+function handlePointerDownOutside(event: PointerEvent) {
   const target = event.target as Node | null;
   const isClickInTrigger = triggerRef.value && triggerRef.value.contains(target);
   const isClickInMenu = menuRef.value && menuRef.value.contains(target);
@@ -136,12 +136,16 @@ usePopoverGuard({
   onReposition: updatePosition,
 });
 
-onMounted(() => {
-  document.addEventListener('click', handleClickOutside);
+watch(isOpen, (open) => {
+  if (open) {
+    document.addEventListener('pointerdown', handlePointerDownOutside, true);
+  } else {
+    document.removeEventListener('pointerdown', handlePointerDownOutside, true);
+  }
 });
 
 onUnmounted(() => {
-  document.removeEventListener('click', handleClickOutside);
+  document.removeEventListener('pointerdown', handlePointerDownOutside, true);
 });
 </script>
 

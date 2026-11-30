@@ -140,11 +140,7 @@ func (s *MasterServer) handleInbounds(w http.ResponseWriter, r *http.Request) {
 		s.mu.RLock()
 		list := make([]protocol.InboundSpec, 0, len(s.state.Inbounds))
 		for _, ib := range s.state.Inbounds {
-			cp := *ib
-			cp.Clients = append([]protocol.ClientSpec(nil), ib.Clients...)
-			s.hydrateShareLinksLocked(&cp)
-			s.hydrateOnlineStateLocked(&cp, now)
-			list = append(list, cp)
+			list = append(list, s.materializeInboundLocked(ib, now))
 		}
 		s.mu.RUnlock()
 		sort.Slice(list, func(i, j int) bool { return list[i].CreatedAt > list[j].CreatedAt })
@@ -188,7 +184,6 @@ func (s *MasterServer) handleInbounds(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		s.hydrateShareLinksLocked(ib)
 		s.state.Inbounds[ib.ID] = ib
 		relayInfo, err := s.reconcileInboundRelayLocked(ib, "", targetRelayID)
 		if err != nil {
@@ -197,17 +192,19 @@ func (s *MasterServer) handleInbounds(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		now := time.Now()
 		s.state.Versions[wk.ID]++
 		ver := s.state.Versions[wk.ID]
-		s.activeSnapshot[wk.ID] = s.workerActiveSignatureLocked(wk.ID, time.Now().UnixMilli())
+		s.activeSnapshot[wk.ID] = s.workerActiveSignatureLocked(wk.ID, now.UnixMilli())
 		s.saveStateLocked()
+		mat := s.materializeInboundLocked(ib, now)
 		s.mu.Unlock()
 
 		log.Printf("[master] created inbound %s (%s/%s/%s :%d, clients=%d, relay=%q) on worker %s (v%d)",
-			ib.ID, ib.Protocol, ib.StreamSettings.Network, ib.StreamSettings.Security, ib.Port, len(ib.Clients), ib.RelayTargetWorkerID, wk.ID, ver)
+			mat.ID, mat.Protocol, mat.StreamSettings.Network, mat.StreamSettings.Security, mat.Port, len(mat.Clients), mat.RelayTargetWorkerID, wk.ID, ver)
 		respPayload := map[string]any{
 			"success":       true,
-			"inbound":       ib,
+			"inbound":       mat,
 			"configVersion": ver,
 		}
 		if relayInfo != nil {
@@ -231,6 +228,10 @@ func (s *MasterServer) handleInboundSubroutes(w http.ResponseWriter, r *http.Req
 
 	if len(parts) == 1 && inboundID == "batch" {
 		s.handleInboundsBatch(w, r)
+		return
+	}
+	if len(parts) == 1 && inboundID == "deploy-template" {
+		s.handleDeployInboundTemplate(w, r)
 		return
 	}
 	if len(parts) == 2 && parts[1] == "reset-traffic" {
@@ -264,10 +265,7 @@ func (s *MasterServer) handleInboundSubroutes(w http.ResponseWriter, r *http.Req
 			writeError(w, http.StatusNotFound, "inbound not found")
 			return
 		}
-		cp := *ib
-		cp.Clients = append([]protocol.ClientSpec(nil), ib.Clients...)
-		s.hydrateShareLinksLocked(&cp)
-		s.hydrateOnlineStateLocked(&cp, now)
+		cp := s.materializeInboundLocked(ib, now)
 		s.mu.RUnlock()
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "inbound": cp})
 
@@ -312,7 +310,6 @@ func (s *MasterServer) handleInboundSubroutes(w http.ResponseWriter, r *http.Req
 				return
 			}
 		}
-		s.hydrateShareLinksLocked(updated)
 		relayInfo, err := s.reconcileInboundRelayLocked(updated, oldWorkerID, targetRelayID)
 		if err != nil {
 			s.mu.Unlock()
@@ -322,19 +319,21 @@ func (s *MasterServer) handleInboundSubroutes(w http.ResponseWriter, r *http.Req
 		s.state.Inbounds[inboundID] = updated
 		s.state.Versions[wk.ID]++
 		ver := s.state.Versions[wk.ID]
-		nowMs := time.Now().UnixMilli()
+		now := time.Now()
+		nowMs := now.UnixMilli()
 		s.activeSnapshot[wk.ID] = s.workerActiveSignatureLocked(wk.ID, nowMs)
 		if oldWorkerID != wk.ID {
 			s.state.Versions[oldWorkerID]++
 			s.activeSnapshot[oldWorkerID] = s.workerActiveSignatureLocked(oldWorkerID, nowMs)
 		}
 		s.saveStateLocked()
+		mat := s.materializeInboundLocked(updated, now)
 		s.mu.Unlock()
 
-		log.Printf("[master] updated inbound %s on worker %s (v%d, relay=%q)", inboundID, wk.ID, ver, updated.RelayTargetWorkerID)
+		log.Printf("[master] updated inbound %s on worker %s (v%d, relay=%q)", inboundID, wk.ID, ver, mat.RelayTargetWorkerID)
 		respPayload := map[string]any{
 			"success":       true,
-			"inbound":       updated,
+			"inbound":       mat,
 			"configVersion": ver,
 		}
 		if relayInfo != nil {
@@ -357,6 +356,7 @@ func (s *MasterServer) handleInboundSubroutes(w http.ResponseWriter, r *http.Req
 		}
 		deletedClients := append([]protocol.ClientSpec(nil), ib.Clients...)
 		delete(s.state.Inbounds, inboundID)
+		s.pruneInboundsFromUsersLocked([]string{inboundID})
 		s.removeRelayRuleLocked(ib.WorkerID, inboundID)
 		s.state.Versions[ib.WorkerID]++
 		ver := s.state.Versions[ib.WorkerID]
@@ -526,22 +526,25 @@ func (s *MasterServer) handleResetInboundTraffic(w http.ResponseWriter, r *http.
 	}
 	ib.Up = 0
 	ib.Down = 0
-	nowMs := time.Now().UnixMilli()
-	for i := range ib.Clients {
-		ib.Clients[i].Up = 0
-		ib.Clients[i].Down = 0
-		ib.Clients[i].QuotaDisabled = false
-		if ib.Clients[i].ResetDay > 0 {
-			ib.Clients[i].LastResetAt = nowMs
+	now := time.Now()
+	nowMs := now.UnixMilli()
+	if isInternalRelayInbound(ib) {
+		for i := range ib.Clients {
+			ib.Clients[i].Up = 0
+			ib.Clients[i].Down = 0
+			ib.Clients[i].QuotaDisabled = false
+			if ib.Clients[i].ResetDay > 0 {
+				ib.Clients[i].LastResetAt = nowMs
+			}
 		}
 	}
-	ib.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	s.hydrateShareLinksLocked(ib)
+	ib.UpdatedAt = now.UTC().Format(time.RFC3339)
 	s.saveStateLocked()
+	mat := s.materializeInboundLocked(ib, now)
 	s.mu.Unlock()
 
 	log.Printf("[master] reset traffic for inbound %s", inboundID)
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "inbound": ib})
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "inbound": mat})
 }
 
 func (s *MasterServer) handleResetClientTraffic(w http.ResponseWriter, r *http.Request, inboundID, clientID string) {
@@ -702,17 +705,15 @@ func (s *MasterServer) handleToggleInbound(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+	now := time.Now()
 	ib.Enabled = nextEnabled
-	ib.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	s.hydrateShareLinksLocked(ib)
+	ib.UpdatedAt = now.UTC().Format(time.RFC3339)
 	s.state.Versions[ib.WorkerID]++
 	ver := s.state.Versions[ib.WorkerID]
-	s.activeSnapshot[ib.WorkerID] = s.workerActiveSignatureLocked(ib.WorkerID, time.Now().UnixMilli())
+	s.activeSnapshot[ib.WorkerID] = s.workerActiveSignatureLocked(ib.WorkerID, now.UnixMilli())
 	s.saveStateLocked()
 
-	cp := *ib
-	cp.Clients = append([]protocol.ClientSpec(nil), ib.Clients...)
-	s.hydrateOnlineStateLocked(&cp, time.Now())
+	cp := s.materializeInboundLocked(ib, now)
 	s.mu.Unlock()
 
 	log.Printf("[master] toggled inbound %s enabled=%v on worker %s (v%d)", inboundID, cp.Enabled, cp.WorkerID, ver)
@@ -781,11 +782,7 @@ func (s *MasterServer) handleInboundsBatch(w http.ResponseWriter, r *http.Reques
 				ib.UpdatedAt = now.UTC().Format(time.RFC3339)
 				affectedWorkers[ib.WorkerID] = true
 			}
-			s.hydrateShareLinksLocked(ib)
-			cp := *ib
-			cp.Clients = append([]protocol.ClientSpec(nil), ib.Clients...)
-			s.hydrateOnlineStateLocked(&cp, now)
-			updatedInbounds = append(updatedInbounds, cp)
+			updatedInbounds = append(updatedInbounds, s.materializeInboundLocked(ib, now))
 
 		case "disable":
 			if ib.Enabled {
@@ -793,11 +790,7 @@ func (s *MasterServer) handleInboundsBatch(w http.ResponseWriter, r *http.Reques
 				ib.UpdatedAt = now.UTC().Format(time.RFC3339)
 				affectedWorkers[ib.WorkerID] = true
 			}
-			s.hydrateShareLinksLocked(ib)
-			cp := *ib
-			cp.Clients = append([]protocol.ClientSpec(nil), ib.Clients...)
-			s.hydrateOnlineStateLocked(&cp, now)
-			updatedInbounds = append(updatedInbounds, cp)
+			updatedInbounds = append(updatedInbounds, s.materializeInboundLocked(ib, now))
 
 		case "delete":
 			if deps := s.findRelayDependentsLocked(ib); len(deps) > 0 {
@@ -805,6 +798,7 @@ func (s *MasterServer) handleInboundsBatch(w http.ResponseWriter, r *http.Reques
 				continue
 			}
 			delete(s.state.Inbounds, id)
+			s.pruneInboundsFromUsersLocked([]string{id})
 			s.removeRelayRuleLocked(ib.WorkerID, id)
 			affectedWorkers[ib.WorkerID] = true
 			deletedIDs = append(deletedIDs, id)

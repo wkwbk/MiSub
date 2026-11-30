@@ -26,20 +26,26 @@ func (s *MasterServer) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	totalInbounds := len(s.state.Inbounds)
+	totalUsers := len(s.state.Users)
+	totalGlobalOutbounds := len(s.state.GlobalOutbounds)
+	totalRoutingProfiles := len(s.state.RoutingProfiles)
 	s.mu.RUnlock()
 
 	core := probe.DetectCore(s.probeCoreBin)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"success":       true,
-		"version":       masterVersion,
-		"uptimeSeconds": int64(time.Since(s.startedAt).Seconds()),
-		"workersTotal":  totalWorkers,
-		"workersOnline": onlineWorkers,
-		"inboundsTotal": totalInbounds,
-		"probeCore":     core.Engine,
-		"probeCorePath": core.Path,
-		"timestamp":     time.Now().UTC().Format(time.RFC3339),
+		"success":              true,
+		"version":              masterVersion,
+		"uptimeSeconds":        int64(time.Since(s.startedAt).Seconds()),
+		"workersTotal":         totalWorkers,
+		"workersOnline":        onlineWorkers,
+		"inboundsTotal":        totalInbounds,
+		"usersTotal":           totalUsers,
+		"globalOutboundsTotal": totalGlobalOutbounds,
+		"routingProfilesTotal": totalRoutingProfiles,
+		"probeCore":            core.Engine,
+		"probeCorePath":        core.Path,
+		"timestamp":            time.Now().UTC().Format(time.RFC3339),
 	})
 }
 
@@ -102,6 +108,8 @@ func (s *MasterServer) handleWorkerDelete(w http.ResponseWriter, _ *http.Request
 		}
 	}
 	sort.Strings(deletedInboundIDs)
+	s.pruneInboundsFromUsersLocked(deletedInboundIDs)
+	s.pruneWorkerFromGlobalResourcesLocked(workerID)
 
 	delete(s.state.Workers, workerID)
 	delete(s.state.Outbounds, workerID)
@@ -111,6 +119,7 @@ func (s *MasterServer) handleWorkerDelete(w http.ResponseWriter, _ *http.Request
 	delete(s.workerLogs, workerID)
 	delete(s.pendingCommands, workerID)
 	delete(s.workerOnlineUsers, workerID)
+	delete(s.workerOnlineUserIPs, workerID)
 	delete(s.workerWasOnline, workerID)
 	delete(s.state.TrafficHistory, workerID)
 	delete(s.state.NetDiagHistory, workerID)
@@ -301,17 +310,16 @@ func (s *MasterServer) handleWorkerConfigPreview(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusNotFound, "worker not found")
 		return
 	}
+	now := time.Now()
 	inbounds := make([]protocol.InboundSpec, 0)
 	for _, ib := range s.state.Inbounds {
 		if ib.WorkerID == workerID {
-			cp := *ib
-			cp.Clients = append([]protocol.ClientSpec(nil), ib.Clients...)
-			inbounds = append(inbounds, cp)
+			inbounds = append(inbounds, s.materializeInboundLocked(ib, now))
 		}
 	}
 	sort.Slice(inbounds, func(i, j int) bool { return inbounds[i].Port < inbounds[j].Port })
-	outbounds := s.ensureDefaultOutboundsLocked(workerID)
-	rules := append([]protocol.RoutingRuleSpec(nil), s.state.Rules[workerID]...)
+	outbounds := s.compileWorkerOutboundsLocked(workerID)
+	rules := s.compileWorkerRoutingRulesLocked(workerID, outbounds)
 	ver := s.state.Versions[workerID]
 	workerName := wk.Name
 	s.mu.Unlock()
@@ -349,9 +357,9 @@ func (s *MasterServer) handleWorkerOutbounds(w http.ResponseWriter, r *http.Requ
 
 	switch r.Method {
 	case http.MethodGet:
-		cp := append([]protocol.OutboundSpec(nil), list...)
+		compiled := s.compileWorkerOutboundsLocked(workerID)
 		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"success": true, "outbounds": cp})
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "outbounds": compiled})
 
 	case http.MethodPost:
 		var req struct {
@@ -472,6 +480,38 @@ func (s *MasterServer) handleWorkerOutbounds(w http.ResponseWriter, r *http.Requ
 			}
 		}
 		if idx < 0 {
+			// Check if the caller is selecting a compiled global outbound as this worker's default outbound.
+			var matchedGlobal *protocol.GlobalOutboundSpec
+			for _, gob := range s.state.GlobalOutbounds {
+				if globalOutboundMatchesWorker(gob, workerID) && (gob.ID == outboundID || gob.Tag == outboundID) {
+					matchedGlobal = gob
+					break
+				}
+			}
+			if matchedGlobal != nil && req.IsDefault != nil && *req.IsDefault {
+				if s.state.WorkerDefaultOutbound == nil {
+					s.state.WorkerDefaultOutbound = make(map[string]string)
+				}
+				s.state.WorkerDefaultOutbound[workerID] = matchedGlobal.Tag
+				for i := range list {
+					list[i].IsDefault = false
+				}
+				s.state.Outbounds[workerID] = list
+				s.state.Versions[workerID]++
+				ver := s.state.Versions[workerID]
+				s.saveStateLocked()
+				compiled := s.compileWorkerOutboundsLocked(workerID)
+				var updated protocol.OutboundSpec
+				for _, ob := range compiled {
+					if ob.Tag == matchedGlobal.Tag {
+						updated = ob
+						break
+					}
+				}
+				s.mu.Unlock()
+				writeJSON(w, http.StatusOK, map[string]any{"success": true, "outbound": updated, "outbounds": compiled, "configVersion": ver})
+				return
+			}
 			s.mu.Unlock()
 			writeError(w, http.StatusNotFound, "outbound not found")
 			return
@@ -486,13 +526,20 @@ func (s *MasterServer) handleWorkerOutbounds(w http.ResponseWriter, r *http.Requ
 			list[idx].DomainStrategy = ds
 		}
 		if req.IsDefault != nil {
+			if s.state.WorkerDefaultOutbound == nil {
+				s.state.WorkerDefaultOutbound = make(map[string]string)
+			}
 			if *req.IsDefault {
 				for i := range list {
 					list[i].IsDefault = false
 				}
 				list[idx].IsDefault = true
+				s.state.WorkerDefaultOutbound[workerID] = list[idx].Tag
 			} else {
 				list[idx].IsDefault = false
+				if s.state.WorkerDefaultOutbound[workerID] == list[idx].Tag {
+					delete(s.state.WorkerDefaultOutbound, workerID)
+				}
 			}
 		}
 		if strings.TrimSpace(req.Tag) != "" {
@@ -512,9 +559,10 @@ func (s *MasterServer) handleWorkerOutbounds(w http.ResponseWriter, r *http.Requ
 		ver := s.state.Versions[workerID]
 		s.saveStateLocked()
 		updated := list[idx]
+		compiled := s.compileWorkerOutboundsLocked(workerID)
 		s.mu.Unlock()
 
-		writeJSON(w, http.StatusOK, map[string]any{"success": true, "outbound": updated, "outbounds": list, "configVersion": ver})
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "outbound": updated, "outbounds": compiled, "configVersion": ver})
 
 	case http.MethodDelete:
 		if outboundID == "" {
@@ -574,9 +622,9 @@ func (s *MasterServer) handleWorkerRouting(w http.ResponseWriter, r *http.Reques
 
 	switch r.Method {
 	case http.MethodGet:
-		cp := append([]protocol.RoutingRuleSpec(nil), rules...)
+		compiled := s.compileWorkerRoutingRulesLocked(workerID, s.compileWorkerOutboundsLocked(workerID))
 		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"success": true, "rules": cp})
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "rules": compiled})
 
 	case http.MethodPost:
 		var req struct {
@@ -867,9 +915,27 @@ func (s *MasterServer) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 		delete(s.workerOnlineUsers, req.ID)
 	}
 
+	if len(req.OnlineUserIPs) > 0 {
+		clonedIPs := make(map[string][]string, len(req.OnlineUserIPs))
+		for email, ips := range req.OnlineUserIPs {
+			clean := strings.TrimSpace(email)
+			if clean != "" && len(ips) > 0 {
+				clonedIPs[clean] = append([]string(nil), ips...)
+			}
+		}
+		if len(clonedIPs) > 0 {
+			s.workerOnlineUserIPs[req.ID] = clonedIPs
+		} else {
+			delete(s.workerOnlineUserIPs, req.ID)
+		}
+	} else {
+		delete(s.workerOnlineUserIPs, req.ID)
+	}
+
 	now := time.Now()
 	nowMs := now.UnixMilli()
 	stateDirty := false
+	bumpedWorkers := make(map[string]struct{})
 	if req.NetDiag != nil {
 		diagCopy := *req.NetDiag
 		diagCopy.Results = append([]protocol.NetDiagItem(nil), req.NetDiag.Results...)
@@ -898,10 +964,12 @@ func (s *MasterServer) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 	if req.Traffic != nil {
 		hasInboundMap := len(req.Traffic.Inbounds) > 0
 		var workerDeltaUp, workerDeltaDown int64
+		workerInboundIDs := make(map[string]bool)
 		for _, ib := range s.state.Inbounds {
 			if ib.WorkerID != req.ID {
 				continue
 			}
+			workerInboundIDs[ib.ID] = true
 			if hasInboundMap {
 				if ibDelta, ok := req.Traffic.Inbounds[ib.Tag]; ok && (ibDelta.Up > 0 || ibDelta.Down > 0) {
 					ib.Up += ibDelta.Up
@@ -910,51 +978,80 @@ func (s *MasterServer) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 					workerDeltaDown += ibDelta.Down
 					stateDirty = true
 				}
-			}
-			for i := range ib.Clients {
-				c := &ib.Clients[i]
-				if uDelta, ok := req.Traffic.Users[c.Email]; ok && (uDelta.Up > 0 || uDelta.Down > 0) {
-					c.Up += uDelta.Up
-					c.Down += uDelta.Down
-					if !hasInboundMap {
+			} else {
+				for _, u := range s.state.Users {
+					if !userMatchesInbound(u, ib) {
+						continue
+					}
+					if uDelta, ok := req.Traffic.Users[u.Email]; ok && (uDelta.Up > 0 || uDelta.Down > 0) {
 						ib.Up += uDelta.Up
 						ib.Down += uDelta.Down
-						workerDeltaUp += uDelta.Up
-						workerDeltaDown += uDelta.Down
+						stateDirty = true
 					}
-					stateDirty = true
-				}
-				if c.TotalGB > 0 && c.Enable {
-					used := c.Up + c.Down
-					if used*10 >= c.TotalGB*9 && used < c.TotalGB {
-						pendingAlerts = append(pendingAlerts, pendingAlert{
-							key:       fmt.Sprintf("quota90:%s:%s", req.ID, c.ID),
-							eventType: "quota_warning",
-							title:     fmt.Sprintf("用户流量达 90%% · %s", c.Email),
-							body:      fmt.Sprintf("主机 %s 入站「%s」用户 %s 已用 %.2f GB / %.2f GB。", wk.Name, ib.Remark, c.Email, float64(used)/(1024*1024*1024), float64(c.TotalGB)/(1024*1024*1024)),
-						})
-					}
-				}
-				quotaExceeded := c.TotalGB > 0 && (c.Up+c.Down) >= c.TotalGB
-				expired := c.ExpiryTime > 0 && c.ExpiryTime <= nowMs
-				if c.Enable && (quotaExceeded || expired) {
-					c.Enable = false
-					if quotaExceeded && !expired {
-						c.QuotaDisabled = true
-						pendingAlerts = append(pendingAlerts, pendingAlert{
-							key:       fmt.Sprintf("quota100:%s:%s", req.ID, c.ID),
-							eventType: "quota_warning",
-							title:     fmt.Sprintf("用户流量耗尽已停用 · %s", c.Email),
-							body:      fmt.Sprintf("主机 %s 入站「%s」用户 %s 已触发配额上限并自动停用。", wk.Name, ib.Remark, c.Email),
-						})
-					}
-					s.state.Versions[req.ID]++
-					stateDirty = true
-					log.Printf("[master] auto-disabled client %s on worker %s (quotaExceeded=%v expired=%v, used=%d/%d)",
-						c.Email, req.ID, quotaExceeded, expired, c.Up+c.Down, c.TotalGB)
 				}
 			}
 		}
+
+		for _, u := range s.state.Users {
+			if u == nil {
+				continue
+			}
+			effectiveIDs := s.userAuthorizedInboundIDsLocked(u)
+			hasOnWorker := false
+			for _, ibID := range effectiveIDs {
+				if workerInboundIDs[ibID] {
+					hasOnWorker = true
+					break
+				}
+			}
+			if !hasOnWorker {
+				continue
+			}
+			if uDelta, ok := req.Traffic.Users[u.Email]; ok && (uDelta.Up > 0 || uDelta.Down > 0) {
+				u.Up += uDelta.Up
+				u.Down += uDelta.Down
+				if !hasInboundMap {
+					workerDeltaUp += uDelta.Up
+					workerDeltaDown += uDelta.Down
+				}
+				stateDirty = true
+			}
+			if u.TotalGB > 0 && u.Enable {
+				used := u.Up + u.Down
+				if used*10 >= u.TotalGB*9 && used < u.TotalGB {
+					pendingAlerts = append(pendingAlerts, pendingAlert{
+						key:       fmt.Sprintf("quota90:%s", u.ID),
+						eventType: "quota_warning",
+						title:     fmt.Sprintf("用户流量达 90%% · %s", u.Email),
+						body:      fmt.Sprintf("用户 %s（经主机 %s 上报）已用 %.2f GB / %.2f GB。", u.Email, wk.Name, float64(used)/(1024*1024*1024), float64(u.TotalGB)/(1024*1024*1024)),
+					})
+				}
+			}
+			quotaExceeded := u.TotalGB > 0 && (u.Up+u.Down) >= u.TotalGB
+			expired := u.ExpiryTime > 0 && u.ExpiryTime <= nowMs
+			if u.Enable && (quotaExceeded || expired) {
+				u.Enable = false
+				if quotaExceeded && !expired {
+					u.QuotaDisabled = true
+					pendingAlerts = append(pendingAlerts, pendingAlert{
+						key:       fmt.Sprintf("quota100:%s", u.ID),
+						eventType: "quota_warning",
+						title:     fmt.Sprintf("用户流量耗尽已停用 · %s", u.Email),
+						body:      fmt.Sprintf("用户 %s 已触发全局配额上限并自动停用，所有授权入站同步下线。", u.Email),
+					})
+				}
+				for _, ibID := range effectiveIDs {
+					if ib := s.state.Inbounds[ibID]; ib != nil && ib.WorkerID != "" {
+						bumpedWorkers[ib.WorkerID] = struct{}{}
+					}
+				}
+				bumpedWorkers[req.ID] = struct{}{}
+				stateDirty = true
+				log.Printf("[master] auto-disabled user %s on worker %s (quotaExceeded=%v expired=%v, used=%d/%d)",
+					u.Email, req.ID, quotaExceeded, expired, u.Up+u.Down, u.TotalGB)
+			}
+		}
+
 		if workerDeltaUp > 0 || workerDeltaDown > 0 {
 			hourKey := now.Format("2006-01-02 15:00")
 			if s.state.TrafficHistory == nil {
@@ -979,37 +1076,62 @@ func (s *MasterServer) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	// Evaluate per-client concurrent online IP limit (2 consecutive over-limit strikes -> alert)
+	// Evaluate per-user concurrent online IP limit across all online workers (2 consecutive over-limit strikes -> alert)
 	if len(req.OnlineUserIPs) > 0 {
-		for _, ib := range s.state.Inbounds {
-			if ib.WorkerID != req.ID || !ib.Enabled {
+		for _, u := range s.state.Users {
+			if u == nil || !u.Enable || u.MaxOnlineIPs <= 0 {
 				continue
 			}
-			for _, c := range ib.Clients {
-				if !c.Enable || c.MaxOnlineIPs <= 0 {
+			hasActiveInboundOnWorker := false
+			for _, ibID := range s.userAuthorizedInboundIDsLocked(u) {
+				if ib := s.state.Inbounds[ibID]; ib != nil && ib.WorkerID == req.ID && ib.Enabled {
+					hasActiveInboundOnWorker = true
+					break
+				}
+			}
+			if !hasActiveInboundOnWorker {
+				continue
+			}
+			ipSet := make(map[string]struct{})
+			for wkID, targetWk := range s.state.Workers {
+				if targetWk == nil || now.Sub(targetWk.LastSeen) > 30*time.Second {
 					continue
 				}
-				ips := req.OnlineUserIPs[c.Email]
-				strikeKey := req.ID + ":" + c.ID
-				if len(ips) > c.MaxOnlineIPs {
-					s.ipLimitStrikes[strikeKey]++
-					if s.ipLimitStrikes[strikeKey] >= 2 {
-						pendingAlerts = append(pendingAlerts, pendingAlert{
-							key:       "maxip:" + strikeKey,
-							eventType: "max_ip_alert",
-							title:     fmt.Sprintf("并发 IP 超限告警 · %s", c.Email),
-							body:      fmt.Sprintf("主机 %s 用户 %s 当前活跃 IP 数 %d（上限 %d）：%s", wk.Name, c.Email, len(ips), c.MaxOnlineIPs, strings.Join(ips, ", ")),
-						})
+				for _, ip := range s.workerOnlineUserIPs[wkID][u.Email] {
+					cleanIP := strings.TrimSpace(ip)
+					if cleanIP != "" {
+						ipSet[cleanIP] = struct{}{}
 					}
-				} else {
-					delete(s.ipLimitStrikes, strikeKey)
 				}
+			}
+			if len(ipSet) > u.MaxOnlineIPs {
+				uniqueIPs := make([]string, 0, len(ipSet))
+				for ip := range ipSet {
+					uniqueIPs = append(uniqueIPs, ip)
+				}
+				sort.Strings(uniqueIPs)
+				s.ipLimitStrikes[u.ID]++
+				if s.ipLimitStrikes[u.ID] >= 2 {
+					pendingAlerts = append(pendingAlerts, pendingAlert{
+						key:       "maxip:" + u.ID,
+						eventType: "max_ip_alert",
+						title:     fmt.Sprintf("并发 IP 超限告警 · %s", u.Email),
+						body:      fmt.Sprintf("用户 %s 当前全网活跃 IP 数 %d（上限 %d）：%s", u.Email, len(uniqueIPs), u.MaxOnlineIPs, strings.Join(uniqueIPs, ", ")),
+					})
+				}
+			} else {
+				delete(s.ipLimitStrikes, u.ID)
 			}
 		}
 	}
 
+	if len(bumpedWorkers) > 0 {
+		s.bumpWorkersLocked(bumpedWorkers, nowMs)
+	}
 	if stateDirty {
-		s.activeSnapshot[req.ID] = s.workerActiveSignatureLocked(req.ID, nowMs)
+		if _, alreadyBumped := bumpedWorkers[req.ID]; !alreadyBumped {
+			s.activeSnapshot[req.ID] = s.workerActiveSignatureLocked(req.ID, nowMs)
+		}
 		s.saveStateLocked()
 	}
 
@@ -1023,13 +1145,13 @@ func (s *MasterServer) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Requ
 		inbounds := make([]protocol.InboundSpec, 0)
 		for _, ib := range s.state.Inbounds {
 			if ib.WorkerID == req.ID {
-				inbounds = append(inbounds, *ib)
+				inbounds = append(inbounds, s.materializeInboundLocked(ib, now))
 			}
 		}
 		effectiveInbounds, muxConfigs := planWorkerSniMux(inbounds)
 		sniMuxConfigs = muxConfigs
-		outbounds := s.ensureDefaultOutboundsLocked(req.ID)
-		rules := s.state.Rules[req.ID]
+		outbounds := s.compileWorkerOutboundsLocked(req.ID)
+		rules := s.compileWorkerRoutingRulesLocked(req.ID, outbounds)
 		cfg, err := xraycfg.RenderXrayConfig(effectiveInbounds, outbounds, rules)
 		if err != nil {
 			s.mu.Unlock()

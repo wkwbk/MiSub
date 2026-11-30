@@ -266,10 +266,12 @@ async function syncInboundClientsToMiSub(
 
     const nodeId = `${prefix}${client.id}`;
     activeIds.add(nodeId);
+    const remarkName = typeof inbound.remark === 'string' ? inbound.remark.trim() : '';
+    const clientName = typeof client.email === 'string' ? client.email.trim() : '';
     const nodeName =
-      (client.email && client.email.trim()) ||
-      (inbound.remark && inbound.remark.trim()) ||
-      `Agent-${inbound.port || ''}`;
+      remarkName && clientName && remarkName !== clientName
+        ? `${remarkName} · ${clientName}`
+        : clientName || remarkName || `Agent-${inbound.port || ''}`;
     const nodeItem: ManualNodeItem = {
       id: nodeId,
       name: nodeName,
@@ -466,6 +468,242 @@ function inboundSyncHook(env: Env, context: BoundRequestContext | null, includeF
       ? { ...syncStats, syncedToMiSub: syncStats.syncedCount > 0 }
       : syncStats;
   };
+}
+
+function affectedInboundsSyncHook(env: Env, context: BoundRequestContext | null) {
+  return async (result: UpstreamResult) => {
+    let syncedCount = 0;
+    let removedCount = 0;
+    const affected = Array.isArray(result.data.affectedInbounds)
+      ? (result.data.affectedInbounds as unknown as UpstreamInbound[])
+      : [];
+    for (const ib of affected) {
+      const stats = await syncInboundClientsToMiSub(env, context, ib);
+      syncedCount += stats.syncedCount;
+      removedCount += stats.removedCount;
+    }
+    return { syncedCount, removedCount };
+  };
+}
+
+export async function handleAgentInboundDeployTemplate(
+  request: Request,
+  env: Env,
+  context: BoundRequestContext | null,
+): Promise<Response> {
+  const rawBody = await readJsonObject(request).catch(() => null);
+  if (!rawBody || !Array.isArray(rawBody.workerIds) || !Array.isArray(rawBody.presets)) {
+    return createErrorResponse('请选择目标主机与模板预设', 400);
+  }
+  return proxyToMasterAgent(env, '/api/v1/inbounds/deploy-template', {
+    method: 'POST',
+    body: rawBody,
+    timeoutMs: 25000,
+    successStatus: 201,
+    onSuccess: async (result) => {
+      let syncedCount = 0;
+      let removedCount = 0;
+      const createdInbounds = Array.isArray(result.data.createdInbounds)
+        ? (result.data.createdInbounds as unknown as UpstreamInbound[])
+        : [];
+      for (const ib of createdInbounds) {
+        const stats = await syncInboundClientsToMiSub(env, context, ib);
+        syncedCount += stats.syncedCount;
+        removedCount += stats.removedCount;
+      }
+      return { syncedCount, removedCount };
+    },
+  });
+}
+
+export async function handleAgentGlobalOutbounds(
+  request: Request,
+  env: Env,
+  outboundId?: string,
+): Promise<Response> {
+  const basePath = '/api/v1/outbounds';
+  const targetPath = outboundId ? `${basePath}/${encodeURIComponent(outboundId.trim())}` : basePath;
+
+  if (request.method === 'GET' && !outboundId) {
+    return proxyToMasterAgent(env, targetPath, {
+      extra: { configured: true },
+      unconfiguredResponse: createJsonResponse({ success: true, outbounds: [], configured: false }),
+    });
+  }
+
+  let body: Record<string, unknown> | undefined;
+  if (request.method === 'POST' || request.method === 'PUT') {
+    const parsed = await readJsonObject(request).catch(() => null);
+    if (!parsed) {
+      return createErrorResponse('Invalid JSON payload', 400);
+    }
+    body = parsed;
+  }
+
+  return proxyToMasterAgent(env, targetPath, {
+    method: request.method,
+    body,
+    successStatus: request.method === 'POST' ? 201 : undefined,
+  });
+}
+
+export async function handleAgentGlobalOutboundToggle(
+  request: Request,
+  env: Env,
+  outboundId: string,
+): Promise<Response> {
+  const rawBody = (await readJsonObject(request).catch(() => null)) || {};
+  return proxyToMasterAgent(env, `/api/v1/outbounds/${encodeURIComponent(outboundId.trim())}/toggle`, {
+    method: 'POST',
+    body: rawBody,
+  });
+}
+
+export async function handleAgentRoutingProfiles(
+  request: Request,
+  env: Env,
+  profileId?: string,
+): Promise<Response> {
+  const basePath = '/api/v1/routing-profiles';
+  const targetPath = profileId ? `${basePath}/${encodeURIComponent(profileId.trim())}` : basePath;
+
+  if (request.method === 'GET' && !profileId) {
+    return proxyToMasterAgent(env, targetPath, {
+      extra: { configured: true },
+      unconfiguredResponse: createJsonResponse({ success: true, profiles: [], configured: false }),
+    });
+  }
+
+  let body: Record<string, unknown> | undefined;
+  if (request.method === 'POST' || request.method === 'PUT') {
+    const parsed = await readJsonObject(request).catch(() => null);
+    if (!parsed) {
+      return createErrorResponse('Invalid JSON payload', 400);
+    }
+    body = parsed;
+  }
+
+  return proxyToMasterAgent(env, targetPath, {
+    method: request.method,
+    body,
+    successStatus: request.method === 'POST' ? 201 : undefined,
+  });
+}
+
+export async function handleAgentRoutingProfileToggle(
+  request: Request,
+  env: Env,
+  profileId: string,
+): Promise<Response> {
+  const rawBody = (await readJsonObject(request).catch(() => null)) || {};
+  return proxyToMasterAgent(env, `/api/v1/routing-profiles/${encodeURIComponent(profileId.trim())}/toggle`, {
+    method: 'POST',
+    body: rawBody,
+  });
+}
+
+export function handleAgentUsersList(env: Env): Promise<Response> {
+  return proxyToMasterAgent(env, '/api/v1/users', {
+    extra: { configured: true },
+    unconfiguredResponse: createJsonResponse({ success: true, users: [], configured: false }),
+  });
+}
+
+export async function handleAgentUserCreate(
+  request: Request,
+  env: Env,
+  context: BoundRequestContext | null,
+): Promise<Response> {
+  const rawBody = await readJsonObject(request).catch(() => null);
+  if (!rawBody) {
+    return createErrorResponse('Invalid JSON payload', 400);
+  }
+  return proxyToMasterAgent(env, '/api/v1/users', {
+    method: 'POST',
+    body: rawBody,
+    successStatus: 201,
+    onSuccess: affectedInboundsSyncHook(env, context),
+  });
+}
+
+export async function handleAgentUserUpdate(
+  request: Request,
+  env: Env,
+  userId: string,
+  context: BoundRequestContext | null,
+): Promise<Response> {
+  const rawBody = await readJsonObject(request).catch(() => null);
+  if (!rawBody) {
+    return createErrorResponse('Invalid JSON payload', 400);
+  }
+  const id = encodeURIComponent(userId.trim());
+  return proxyToMasterAgent(env, `/api/v1/users/${id}`, {
+    method: 'PUT',
+    body: rawBody,
+    onSuccess: affectedInboundsSyncHook(env, context),
+  });
+}
+
+export function handleAgentUserDelete(
+  env: Env,
+  userId: string,
+  context: BoundRequestContext | null,
+): Promise<Response> {
+  const id = encodeURIComponent(userId.trim());
+  return proxyToMasterAgent(env, `/api/v1/users/${id}`, {
+    method: 'DELETE',
+    onSuccess: affectedInboundsSyncHook(env, context),
+  });
+}
+
+export async function handleAgentUserToggle(
+  request: Request,
+  env: Env,
+  userId: string,
+  context: BoundRequestContext | null,
+): Promise<Response> {
+  const rawBody = (await readJsonObject(request).catch(() => null)) || {};
+  const id = encodeURIComponent(userId.trim());
+  return proxyToMasterAgent(env, `/api/v1/users/${id}/toggle`, {
+    method: 'POST',
+    body: rawBody,
+    onSuccess: affectedInboundsSyncHook(env, context),
+  });
+}
+
+export async function handleAgentUserResetTraffic(
+  request: Request,
+  env: Env,
+  userId: string,
+  context: BoundRequestContext | null,
+): Promise<Response> {
+  const rawBody = (await readJsonObject(request).catch(() => null)) || {};
+  const id = encodeURIComponent(userId.trim());
+  return proxyToMasterAgent(env, `/api/v1/users/${id}/reset-traffic`, {
+    method: 'POST',
+    body: rawBody,
+    onSuccess: affectedInboundsSyncHook(env, context),
+  });
+}
+
+export async function handleAgentUsersBatch(
+  request: Request,
+  env: Env,
+  context: BoundRequestContext | null,
+): Promise<Response> {
+  const rawBody = await readJsonObject(request).catch(() => null);
+  if (!rawBody || typeof rawBody.action !== 'string' || !Array.isArray(rawBody.ids)) {
+    return createErrorResponse('Invalid batch payload', 400);
+  }
+  return proxyToMasterAgent(env, '/api/v1/users/batch', {
+    method: 'POST',
+    body: {
+      action: rawBody.action,
+      ids: rawBody.ids,
+    },
+    timeoutMs: 25000,
+    onSuccess: affectedInboundsSyncHook(env, context),
+  });
 }
 
 export async function handleAgentInboundCreate(
