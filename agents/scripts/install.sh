@@ -291,6 +291,50 @@ generate_random_token() {
   fi
 }
 
+sanitize_id_slug() {
+  local raw="${1:-}"
+  printf '%s' "$raw" \
+    | tr '[:upper:]' '[:lower:]' \
+    | sed -E 's/[^a-z0-9-]+/-/g; s/-+/-/g; s/^-+//; s/-+$//' \
+    | cut -c1-24
+}
+
+build_default_worker_id() {
+  local worker_name="${1:-}"
+  local host_name="${2:-}"
+  local public_host="${3:-}"
+
+  local slug
+  slug="$(sanitize_id_slug "$worker_name")"
+  if [[ -z "$slug" ]]; then
+    slug="$(sanitize_id_slug "$host_name")"
+  fi
+  if [[ -z "$slug" ]]; then
+    slug="node"
+  fi
+
+  local machine_id=""
+  if [[ -r /etc/machine-id ]]; then
+    machine_id="$(tr -d ' \r\n' </etc/machine-id 2>/dev/null || true)"
+  elif [[ -r /var/lib/dbus/machine-id ]]; then
+    machine_id="$(tr -d ' \r\n' </var/lib/dbus/machine-id 2>/dev/null || true)"
+  fi
+
+  local seed="${machine_id}|${public_host}|${worker_name}"
+  local suffix=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    suffix="$(printf '%s' "$seed" | sha256sum | cut -c1-6)"
+  elif command -v shasum >/dev/null 2>&1; then
+    suffix="$(printf '%s' "$seed" | shasum -a 256 | cut -c1-6)"
+  elif command -v md5sum >/dev/null 2>&1; then
+    suffix="$(printf '%s' "$seed" | md5sum | cut -c1-6)"
+  else
+    suffix="$(generate_random_token | cut -c1-6)"
+  fi
+
+  printf 'worker-%s-%s' "$slug" "$suffix"
+}
+
 cmd_worker() {
   require_root
   require_systemd
@@ -299,7 +343,7 @@ cmd_worker() {
   host_name="$(hostname)"
   local master_url=""
   local token=""
-  local worker_id="worker-${host_name}"
+  local worker_id=""
   local worker_name="${host_name}"
   local region="AUTO"
   local public_host=""
@@ -352,6 +396,18 @@ cmd_worker() {
       exit 1
     fi
     log_info "Detected public IPv4: ${public_host}"
+  fi
+
+  if [[ -z "$worker_id" ]]; then
+    local existing_id=""
+    if [[ -r /etc/misub-worker/worker.env ]]; then
+      existing_id="$(sed -n 's/^MISUB_WORKER_ID=//p' /etc/misub-worker/worker.env | head -n 1 | tr -d ' \r\n' || true)"
+    fi
+    if [[ -n "$existing_id" && "$existing_id" != "worker-${host_name}" ]]; then
+      worker_id="$existing_id"
+    else
+      worker_id="$(build_default_worker_id "$worker_name" "$host_name" "$public_host")"
+    fi
   fi
 
   local arch tag
