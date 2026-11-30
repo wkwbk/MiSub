@@ -241,6 +241,7 @@ defineExpose({
   triggerImport,
   exportingState,
   importingState,
+  importConfirmModalOpen,
 });
 </script>
 

@@ -40,23 +40,43 @@ type CertInfo struct {
 	UpdatedAt string `json:"updatedAt,omitempty"`
 }
 
+// ManagedCertInfo describes a certificate centrally issued/managed on Master Agent.
+type ManagedCertInfo struct {
+	Domain          string   `json:"domain"`
+	Email           string   `json:"email,omitempty"`
+	Issuer          string   `json:"issuer,omitempty"`
+	NotAfter        string   `json:"notAfter,omitempty"`
+	DaysLeft        int      `json:"daysLeft"`
+	UpdatedAt       string   `json:"updatedAt,omitempty"`
+	Method          string   `json:"method,omitempty"`
+	TargetWorkerIDs []string `json:"targetWorkerIds,omitempty"`
+}
+
 // HostMetrics carries real-time host resource and network throughput stats.
 type HostMetrics struct {
-	CPUPercent    float64 `json:"cpuPercent"`
-	MemUsedBytes  uint64  `json:"memUsedBytes"`
-	MemTotalBytes uint64  `json:"memTotalBytes"`
-	UptimeSec     uint64  `json:"uptimeSec"`
-	RxBytesPerSec uint64  `json:"rxBytesPerSec"`
-	TxBytesPerSec uint64  `json:"txBytesPerSec"`
+	CPUPercent     float64 `json:"cpuPercent"`
+	MemUsedBytes   uint64  `json:"memUsedBytes"`
+	MemTotalBytes  uint64  `json:"memTotalBytes"`
+	SwapUsedBytes  uint64  `json:"swapUsedBytes"`
+	SwapTotalBytes uint64  `json:"swapTotalBytes"`
+	DiskUsedBytes  uint64  `json:"diskUsedBytes"`
+	DiskTotalBytes uint64  `json:"diskTotalBytes"`
+	TCPConnections int     `json:"tcpConnections"`
+	UDPConnections int     `json:"udpConnections"`
+	UptimeSec      uint64  `json:"uptimeSec"`
+	RxBytesPerSec  uint64  `json:"rxBytesPerSec"`
+	TxBytesPerSec  uint64  `json:"txBytesPerSec"`
 }
 
 // WorkerCommand represents a queued control action sent from Master to Worker.
 type WorkerCommand struct {
 	ID          string    `json:"id"`
-	Action      string    `json:"action"` // restart_xray | upgrade_xray | issue_cert
+	Action      string    `json:"action"` // restart_xray | upgrade_xray | issue_cert | sync_cert
 	ProxyPrefix string    `json:"proxyPrefix,omitempty"`
 	Domain      string    `json:"domain,omitempty"`
 	Email       string    `json:"email,omitempty"`
+	CertPEM     string    `json:"certPem,omitempty"`
+	KeyPEM      string    `json:"keyPem,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
 }
 

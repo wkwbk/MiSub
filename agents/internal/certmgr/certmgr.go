@@ -19,13 +19,14 @@ import (
 
 const DefaultLetsEncryptDirectory = "https://acme-v02.api.letsencrypt.org/directory"
 
-// Manager manages TLS certificates on a Worker node under CertsDir/{domain}/(fullchain.pem|privkey.pem).
+// Manager manages TLS certificates on a Worker node or Master Agent under CertsDir/{safeDomain}/(fullchain.pem|privkey.pem).
 type Manager struct {
-	CertsDir     string
-	ACMEBin      string
-	DirectoryURL string
-	HTTPAddr     string
-	HTTPClient   *http.Client
+	CertsDir           string
+	ACMEBin            string
+	DirectoryURL       string
+	HTTPAddr           string
+	DNSPropagationWait time.Duration
+	HTTPClient         *http.Client
 }
 
 // NewManager creates a Manager with normalized paths and defaults.
@@ -84,10 +85,36 @@ func ValidateDomain(domain string) error {
 	return nil
 }
 
+// ValidateCertDomain validates both single hostnames and wildcard domains (e.g. *.example.com).
+func ValidateCertDomain(domain string) error {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	if strings.HasPrefix(d, "*.") {
+		return ValidateDomain(strings.TrimPrefix(d, "*."))
+	}
+	return ValidateDomain(d)
+}
+
+// SafeDomainDir converts a domain (including wildcard *.example.com) into a filesystem-safe directory name.
+func SafeDomainDir(domain string) string {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	if strings.HasPrefix(d, "*.") {
+		return "_wildcard." + strings.TrimPrefix(d, "*.")
+	}
+	return d
+}
+
+// DomainFromDirName converts a directory name back into its normalized domain (restoring *. for _wildcard.).
+func DomainFromDirName(dirName string) string {
+	d := strings.ToLower(strings.TrimSpace(dirName))
+	if strings.HasPrefix(d, "_wildcard.") {
+		return "*." + strings.TrimPrefix(d, "_wildcard.")
+	}
+	return d
+}
+
 // CertPaths returns the standard fullchain.pem and privkey.pem paths for a normalized domain.
 func (m *Manager) CertPaths(domain string) (certFile, keyFile string) {
-	d := strings.ToLower(strings.TrimSpace(domain))
-	domainDir := filepath.Join(m.CertsDir, d)
+	domainDir := filepath.Join(m.CertsDir, SafeDomainDir(domain))
 	return filepath.Join(domainDir, "fullchain.pem"), filepath.Join(domainDir, "privkey.pem")
 }
 
@@ -102,8 +129,8 @@ func (m *Manager) ListCerts() []protocol.CertInfo {
 		if !e.IsDir() {
 			continue
 		}
-		domain := e.Name()
-		if err := ValidateDomain(domain); err != nil {
+		domain := DomainFromDirName(e.Name())
+		if err := ValidateCertDomain(domain); err != nil {
 			continue
 		}
 		info, err := m.ReadCertInfo(domain)
@@ -121,7 +148,7 @@ func (m *Manager) ListCerts() []protocol.CertInfo {
 // ReadCertInfo reads and parses X.509 certificate metadata for domain.
 func (m *Manager) ReadCertInfo(domain string) (*protocol.CertInfo, error) {
 	d := strings.ToLower(strings.TrimSpace(domain))
-	if err := ValidateDomain(d); err != nil {
+	if err := ValidateCertDomain(d); err != nil {
 		return nil, err
 	}
 	certFile, keyFile := m.CertPaths(d)
@@ -172,6 +199,62 @@ func (m *Manager) ReadCertInfo(domain string) (*protocol.CertInfo, error) {
 		DaysLeft:  daysLeft,
 		UpdatedAt: updatedAt,
 	}, nil
+}
+
+// InstallCertPEM validates and atomically writes PEM certificate & private key files for domain.
+func (m *Manager) InstallCertPEM(domain string, certPEM, keyPEM []byte) (*protocol.CertInfo, error) {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	if err := ValidateCertDomain(d); err != nil {
+		return nil, err
+	}
+	if len(certPEM) == 0 || len(keyPEM) == 0 {
+		return nil, fmt.Errorf("certificate and private key PEM contents are required")
+	}
+
+	var certBlock *pem.Block
+	rest := certPEM
+	for {
+		certBlock, rest = pem.Decode(rest)
+		if certBlock == nil || certBlock.Type == "CERTIFICATE" {
+			break
+		}
+	}
+	if certBlock == nil {
+		return nil, fmt.Errorf("invalid certPem: missing CERTIFICATE block")
+	}
+	if _, err := x509.ParseCertificate(certBlock.Bytes); err != nil {
+		return nil, fmt.Errorf("invalid certPem X.509 certificate: %w", err)
+	}
+	if keyBlock, _ := pem.Decode(keyPEM); keyBlock == nil {
+		return nil, fmt.Errorf("invalid keyPem: missing PEM block")
+	}
+
+	certFile, keyFile := m.CertPaths(d)
+	if err := atomicWriteFile(keyFile, keyPEM, 0o600); err != nil {
+		return nil, err
+	}
+	if err := atomicWriteFile(certFile, certPEM, 0o600); err != nil {
+		return nil, err
+	}
+	return m.ReadCertInfo(d)
+}
+
+// ReadCertPEM reads fullchain.pem and privkey.pem bytes for domain.
+func (m *Manager) ReadCertPEM(domain string) (certPEM, keyPEM []byte, err error) {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	if err := ValidateCertDomain(d); err != nil {
+		return nil, nil, err
+	}
+	certFile, keyFile := m.CertPaths(d)
+	certPEM, err = os.ReadFile(certFile)
+	if err != nil {
+		return nil, nil, err
+	}
+	keyPEM, err = os.ReadFile(keyFile)
+	if err != nil {
+		return nil, nil, err
+	}
+	return certPEM, keyPEM, nil
 }
 
 func (m *Manager) findAcmeSh() string {

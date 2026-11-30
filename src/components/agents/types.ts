@@ -20,6 +20,12 @@ export interface WorkerMetrics {
   cpuPercent: number;
   memUsedBytes: number;
   memTotalBytes: number;
+  swapUsedBytes?: number;
+  swapTotalBytes?: number;
+  diskUsedBytes?: number;
+  diskTotalBytes?: number;
+  tcpConnections?: number;
+  udpConnections?: number;
   uptimeSec: number;
   rxBytesPerSec: number;
   txBytesPerSec: number;
@@ -230,4 +236,30 @@ export interface WorkerLogsMeta {
   xrayVersion?: string;
   lastError?: string;
   lastCommandResult?: WorkerCommandResult;
+}
+
+export interface CloudflareZone {
+  id: string;
+  name: string;
+  status: string;
+}
+
+export interface CloudflareDnsRecord {
+  id?: string;
+  type: 'A' | 'AAAA' | 'CNAME' | 'TXT' | string;
+  name: string;
+  content: string;
+  ttl: number;
+  proxied?: boolean;
+}
+
+export interface ManagedCertInfo {
+  domain: string;
+  email?: string;
+  issuer?: string;
+  notAfter?: string;
+  daysLeft: number;
+  updatedAt?: string;
+  method?: string;
+  targetWorkerIds?: string[];
 }

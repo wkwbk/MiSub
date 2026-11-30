@@ -9,9 +9,11 @@ import (
 	"os"
 	"strings"
 	"sync"
+
+	"github.com/misub/agents/internal/certmgr"
 )
 
-const masterVersion = "0.3.0-mvp"
+const masterVersion = "0.3.0-beta.2"
 
 func (s *MasterServer) authMiddleware(expected string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -89,6 +91,7 @@ func main() {
 	workerToken := flag.String("worker-token", envOrDefault("MISUB_WORKER_TOKEN", ""), "Bearer token for Worker Agents (defaults to --token)")
 	coreBin := flag.String("core-bin", envOrDefault("MISUB_PROBE_CORE_BIN", ""), "Optional path to sing-box or mihomo binary for real multi-protocol probing")
 	dataDir := flag.String("data-dir", envOrDefault("MISUB_MASTER_DATA", "./data/master"), "Directory for persisted master state")
+	certsDir := flag.String("certs-dir", envOrDefault("MISUB_MASTER_CERTS_DIR", "./certs"), "Directory for centrally managed ACME DNS-01 certificates")
 	flag.Parse()
 
 	wToken := strings.TrimSpace(*workerToken)
@@ -100,7 +103,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("[master] init failed: %v", err)
 	}
+	if strings.TrimSpace(*certsDir) != "" {
+		srv.certMgr = certmgr.NewManager(*certsDir, "")
+	}
 	srv.StartExpiryWatcher()
+	srv.StartCertRenewalWatcher()
 
 	mux := http.NewServeMux()
 	// Panel-facing routes
@@ -114,6 +121,11 @@ func main() {
 	mux.HandleFunc("/api/v1/probe", srv.authMiddleware(srv.adminToken, srv.handleProbe))
 	mux.HandleFunc("/api/v1/state/export", srv.authMiddleware(srv.adminToken, srv.handleStateExport))
 	mux.HandleFunc("/api/v1/state/import", srv.authMiddleware(srv.adminToken, srv.handleStateImport))
+	mux.HandleFunc("/api/v1/cloudflare/config", srv.authMiddleware(srv.adminToken, srv.handleCloudflareConfig))
+	mux.HandleFunc("/api/v1/cloudflare/zones", srv.authMiddleware(srv.adminToken, srv.handleCloudflareZones))
+	mux.HandleFunc("/api/v1/cloudflare/zones/", srv.authMiddleware(srv.adminToken, srv.handleCloudflareZoneSubroutes))
+	mux.HandleFunc("/api/v1/certs", srv.authMiddleware(srv.adminToken, srv.handleMasterCerts))
+	mux.HandleFunc("/api/v1/certs/", srv.authMiddleware(srv.adminToken, srv.handleMasterCertSubroutes))
 
 	// Worker-facing routes (workers connect outbound to master)
 	mux.HandleFunc("/api/v1/worker/register", srv.authMiddleware(srv.workerToken, srv.handleWorkerRegister))

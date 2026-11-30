@@ -39,8 +39,11 @@ func (s *SingboxSupervisor) Installed() (bool, string) {
 	if err != nil {
 		return true, "unknown"
 	}
-	firstLine := strings.TrimSpace(strings.Split(string(out), "\n")[0])
-	return true, firstLine
+	ver := parseCoreVersion(string(out))
+	if ver == "" {
+		ver = "unknown"
+	}
+	return true, ver
 }
 
 // ApplyConfig writes sing-box config (resolving local self-signed certs if needed) and starts/restarts sing-box,

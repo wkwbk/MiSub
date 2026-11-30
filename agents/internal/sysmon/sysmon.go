@@ -1,6 +1,7 @@
 package sysmon
 
 import (
+	"bufio"
 	"math"
 	"os"
 	"runtime"
@@ -70,10 +71,18 @@ func (s *Sampler) sampleLinux(now time.Time) *protocol.HostMetrics {
 	}
 
 	if raw, err := os.ReadFile("/proc/meminfo"); err == nil {
-		used, total := ParseProcMeminfo(string(raw))
+		rawText := string(raw)
+		used, total := ParseProcMeminfo(rawText)
 		m.MemUsedBytes = used
 		m.MemTotalBytes = total
+		swapUsed, swapTotal := ParseProcSwapinfo(rawText)
+		m.SwapUsedBytes = swapUsed
+		m.SwapTotalBytes = swapTotal
 	}
+
+	m.DiskUsedBytes, m.DiskTotalBytes = readRootDiskUsage()
+	m.TCPConnections = countProcNetFile("/proc/net/tcp") + countProcNetFile("/proc/net/tcp6")
+	m.UDPConnections = countProcNetFile("/proc/net/udp") + countProcNetFile("/proc/net/udp6")
 
 	if raw, err := os.ReadFile("/proc/uptime"); err == nil {
 		m.UptimeSec = ParseProcUptime(string(raw))
@@ -191,6 +200,70 @@ func ParseProcMeminfo(raw string) (used, total uint64) {
 	}
 	usedKB := memTotalKB - availKB
 	return usedKB * 1024, memTotalKB * 1024
+}
+
+// ParseProcSwapinfo extracts used and total swap space in bytes from /proc/meminfo.
+func ParseProcSwapinfo(raw string) (used, total uint64) {
+	var swapTotalKB, swapFreeKB uint64
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		key := strings.TrimSuffix(fields[0], ":")
+		val, err := strconv.ParseUint(fields[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		switch key {
+		case "SwapTotal":
+			swapTotalKB = val
+		case "SwapFree":
+			swapFreeKB = val
+		}
+	}
+	if swapTotalKB == 0 {
+		return 0, 0
+	}
+	if swapFreeKB > swapTotalKB {
+		swapFreeKB = swapTotalKB
+	}
+	return (swapTotalKB - swapFreeKB) * 1024, swapTotalKB * 1024
+}
+
+// CountProcNetEntries counts socket entries in a /proc/net/{tcp,udp}[6] snapshot,
+// excluding the column header line.
+func CountProcNetEntries(raw string) int {
+	n := 0
+	for _, line := range strings.Split(raw, "\n") {
+		if strings.TrimSpace(line) != "" {
+			n++
+		}
+	}
+	if n > 1 {
+		return n - 1
+	}
+	return 0
+}
+
+func countProcNetFile(path string) int {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+
+	sc := bufio.NewScanner(f)
+	n := 0
+	for sc.Scan() {
+		if strings.TrimSpace(sc.Text()) != "" {
+			n++
+		}
+	}
+	if n > 1 {
+		return n - 1
+	}
+	return 0
 }
 
 // ParseProcNetDev sums receive and transmit bytes across all non-loopback interfaces.

@@ -20,7 +20,29 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/misub/agents/internal/protocol"
 )
+
+// DNS01Provider provisions temporary TXT records for ACME DNS-01 challenges.
+type DNS01Provider interface {
+	PresentTXT(ctx context.Context, domain, fqdn, value string) (cleanup func(context.Context) error, err error)
+}
+
+// DNS01RecordName returns the _acme-challenge FQDN for a single or wildcard domain.
+func DNS01RecordName(domain string) string {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	d = strings.TrimSuffix(d, ".")
+	d = strings.TrimPrefix(d, "*.")
+	return "_acme-challenge." + d
+}
+
+// DNS01ChallengeValue computes base64url(sha256(token + "." + thumbprint)) per RFC 8555 Section 8.4.
+func DNS01ChallengeValue(token, thumbprint string) string {
+	keyAuth := token + "." + thumbprint
+	sum := sha256.Sum256([]byte(keyAuth))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
 
 type acmeDirectory struct {
 	NewNonce   string `json:"newNonce"`
@@ -37,7 +59,11 @@ type acmeOrder struct {
 }
 
 type acmeAuthz struct {
-	Status     string          `json:"status"`
+	Status     string `json:"status"`
+	Identifier struct {
+		Type  string `json:"type"`
+		Value string `json:"value"`
+	} `json:"identifier"`
 	Challenges []acmeChallenge `json:"challenges"`
 }
 
@@ -212,7 +238,7 @@ func (c *acmeClient) postJWS(ctx context.Context, targetURL string, payload any,
 	return nil, 0, fmt.Errorf("ACME request to %s failed after badNonce retries", targetURL)
 }
 
-func (m *Manager) issueBuiltinACME(ctx context.Context, domain, email string, logFn func(string)) error {
+func (m *Manager) startACMEOrder(ctx context.Context, domain, email string) (*acmeClient, acmeOrder, string, string, error) {
 	dirURL := strings.TrimSpace(m.DirectoryURL)
 	if dirURL == "" {
 		dirURL = DefaultLetsEncryptDirectory
@@ -224,22 +250,22 @@ func (m *Manager) issueBuiltinACME(ctx context.Context, domain, email string, lo
 
 	reqDir, err := http.NewRequestWithContext(ctx, http.MethodGet, dirURL, nil)
 	if err != nil {
-		return err
+		return nil, acmeOrder{}, "", "", err
 	}
 	respDir, err := clientHTTP.Do(reqDir)
 	if err != nil {
-		return fmt.Errorf("fetch ACME directory %s: %w", dirURL, err)
+		return nil, acmeOrder{}, "", "", fmt.Errorf("fetch ACME directory %s: %w", dirURL, err)
 	}
 	var dir acmeDirectory
 	err = json.NewDecoder(respDir.Body).Decode(&dir)
 	_ = respDir.Body.Close()
 	if err != nil || dir.NewNonce == "" || dir.NewAccount == "" || dir.NewOrder == "" {
-		return fmt.Errorf("invalid ACME directory from %s: %v", dirURL, err)
+		return nil, acmeOrder{}, "", "", fmt.Errorf("invalid ACME directory from %s: %v", dirURL, err)
 	}
 
 	acctKey, err := m.loadOrCreateAccountKey()
 	if err != nil {
-		return err
+		return nil, acmeOrder{}, "", "", err
 	}
 	ac := &acmeClient{
 		httpClient: clientHTTP,
@@ -255,11 +281,11 @@ func (m *Manager) issueBuiltinACME(ctx context.Context, domain, email string, lo
 	}
 	hdr, _, err := ac.postJWS(ctx, dir.NewAccount, acctPayload, true, nil)
 	if err != nil {
-		return fmt.Errorf("ACME newAccount: %w", err)
+		return nil, acmeOrder{}, "", "", fmt.Errorf("ACME newAccount: %w", err)
 	}
 	ac.kid = strings.TrimSpace(hdr.Get("Location"))
 	if ac.kid == "" {
-		return fmt.Errorf("ACME newAccount missing Location header")
+		return nil, acmeOrder{}, "", "", fmt.Errorf("ACME newAccount missing Location header")
 	}
 
 	orderPayload := map[string]any{
@@ -268,11 +294,86 @@ func (m *Manager) issueBuiltinACME(ctx context.Context, domain, email string, lo
 	var order acmeOrder
 	orderHdr, _, err := ac.postJWS(ctx, dir.NewOrder, orderPayload, false, &order)
 	if err != nil {
-		return fmt.Errorf("ACME newOrder: %w", err)
+		return nil, acmeOrder{}, "", "", fmt.Errorf("ACME newOrder: %w", err)
 	}
 	orderURL := strings.TrimSpace(orderHdr.Get("Location"))
-
 	_, thumbprint := jwkMapAndThumbprint(&acctKey.PublicKey)
+	return ac, order, orderURL, thumbprint, nil
+}
+
+func (m *Manager) finalizeAndSaveCert(ctx context.Context, ac *acmeClient, order acmeOrder, orderURL, domain string, logFn func(string)) error {
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject:  pkix.Name{CommonName: domain},
+		DNSNames: []string{domain},
+	}, leafKey)
+	if err != nil {
+		return err
+	}
+
+	var finOrder acmeOrder
+	if _, _, err := ac.postJWS(ctx, order.Finalize, map[string]string{
+		"csr": base64.RawURLEncoding.EncodeToString(csrDER),
+	}, false, &finOrder); err != nil {
+		return fmt.Errorf("ACME finalize: %w", err)
+	}
+
+	if finOrder.Status != "valid" || finOrder.Certificate == "" {
+		if orderURL == "" {
+			return fmt.Errorf("ACME order pending without Location header")
+		}
+		deadline := time.Now().Add(45 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, _, err := ac.postJWS(ctx, orderURL, nil, false, &finOrder); err != nil {
+				return fmt.Errorf("poll order: %w", err)
+			}
+			if finOrder.Status == "valid" && finOrder.Certificate != "" {
+				break
+			}
+			if finOrder.Status == "invalid" {
+				return fmt.Errorf("ACME order invalid: %v", finOrder.Error)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(1200 * time.Millisecond):
+			}
+		}
+	}
+	if finOrder.Certificate == "" {
+		return fmt.Errorf("ACME order finished without certificate URL (status=%s)", finOrder.Status)
+	}
+
+	_, _, certBytes, err := ac.postRawJWS(ctx, finOrder.Certificate)
+	if err != nil {
+		return fmt.Errorf("download certificate chain: %w", err)
+	}
+
+	leafDER, err := x509.MarshalECPrivateKey(leafKey)
+	if err != nil {
+		return err
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: leafDER})
+
+	certFile, keyFile := m.CertPaths(domain)
+	if err := atomicWriteFile(keyFile, keyPEM, 0o600); err != nil {
+		return err
+	}
+	if err := atomicWriteFile(certFile, certBytes, 0o644); err != nil {
+		return err
+	}
+	logFn(fmt.Sprintf("[certmgr] issued certificate saved to %s", certFile))
+	return nil
+}
+
+func (m *Manager) issueBuiltinACME(ctx context.Context, domain, email string, logFn func(string)) error {
+	ac, order, orderURL, thumbprint, err := m.startACMEOrder(ctx, domain, email)
+	if err != nil {
+		return err
+	}
 
 	// Start temporary HTTP-01 challenge listener only for the authorization phase
 	challenges := make(map[string]string)
@@ -328,72 +429,101 @@ func (m *Manager) issueBuiltinACME(ctx context.Context, domain, email string, lo
 		}
 	}
 
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return err
+	return m.finalizeAndSaveCert(ctx, ac, order, orderURL, domain, logFn)
+}
+
+// IssueCertDNS01 issues or renews a single or wildcard TLS certificate via ACME DNS-01.
+func (m *Manager) IssueCertDNS01(ctx context.Context, domain, email string, dnsProvider DNS01Provider, logFn func(string)) (*protocol.CertInfo, error) {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	if err := ValidateCertDomain(d); err != nil {
+		return nil, err
 	}
-	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
-		Subject:  pkix.Name{CommonName: domain},
-		DNSNames: []string{domain},
-	}, leafKey)
+	if dnsProvider == nil {
+		return nil, fmt.Errorf("dnsProvider is required for DNS-01 issuance")
+	}
+	if logFn == nil {
+		logFn = func(string) {}
+	}
+	logFn(fmt.Sprintf("[certmgr] issuing %s via ACME v2 DNS-01", d))
+
+	ac, order, orderURL, thumbprint, err := m.startACMEOrder(ctx, d, strings.TrimSpace(email))
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	var finOrder acmeOrder
-	if _, _, err := ac.postJWS(ctx, order.Finalize, map[string]string{
-		"csr": base64.RawURLEncoding.EncodeToString(csrDER),
-	}, false, &finOrder); err != nil {
-		return fmt.Errorf("ACME finalize: %w", err)
+	waitDur := m.DNSPropagationWait
+	if waitDur == 0 {
+		waitDur = 15 * time.Second
 	}
 
-	if finOrder.Status != "valid" || finOrder.Certificate == "" {
-		if orderURL == "" {
-			return fmt.Errorf("ACME order pending without Location header")
+	for _, authzURL := range order.Authorizations {
+		var az acmeAuthz
+		if _, _, err := ac.postJWS(ctx, authzURL, nil, false, &az); err != nil {
+			return nil, fmt.Errorf("fetch authz %s: %w", authzURL, err)
 		}
-		deadline := time.Now().Add(45 * time.Second)
-		for time.Now().Before(deadline) {
-			if _, _, err := ac.postJWS(ctx, orderURL, nil, false, &finOrder); err != nil {
-				return fmt.Errorf("poll order: %w", err)
-			}
-			if finOrder.Status == "valid" && finOrder.Certificate != "" {
+		if az.Status == "valid" {
+			continue
+		}
+		var dnsChal *acmeChallenge
+		for i := range az.Challenges {
+			if az.Challenges[i].Type == "dns-01" {
+				dnsChal = &az.Challenges[i]
 				break
 			}
-			if finOrder.Status == "invalid" {
-				return fmt.Errorf("ACME order invalid: %v", finOrder.Error)
+		}
+		if dnsChal == nil {
+			return nil, fmt.Errorf("no dns-01 challenge offered in %s", authzURL)
+		}
+
+		ident := strings.TrimSpace(az.Identifier.Value)
+		if ident == "" {
+			ident = d
+		}
+		fqdn := DNS01RecordName(ident)
+		txtVal := DNS01ChallengeValue(dnsChal.Token, thumbprint)
+
+		cleanup, err := dnsProvider.PresentTXT(ctx, ident, fqdn, txtVal)
+		if err != nil {
+			return nil, fmt.Errorf("create DNS-01 TXT record %s: %w", fqdn, err)
+		}
+		logFn(fmt.Sprintf("[certmgr] created DNS-01 TXT %s", fqdn))
+
+		if err := func() error {
+			if cleanup != nil {
+				defer func() {
+					cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					if cErr := cleanup(cleanCtx); cErr != nil {
+						logFn(fmt.Sprintf("[certmgr] warn: failed to clean DNS-01 TXT %s: %v", fqdn, cErr))
+					} else {
+						logFn(fmt.Sprintf("[certmgr] cleaned DNS-01 TXT %s", fqdn))
+					}
+				}()
 			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(1200 * time.Millisecond):
+
+			if waitDur > 0 {
+				logFn(fmt.Sprintf("[certmgr] waiting %s for DNS propagation...", waitDur))
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(waitDur):
+				}
 			}
+
+			if _, _, err := ac.postJWS(ctx, dnsChal.URL, map[string]any{}, false, nil); err != nil {
+				return fmt.Errorf("trigger dns-01 challenge: %w", err)
+			}
+
+			return ac.pollStatus(ctx, authzURL, func(s string) bool { return s == "valid" }, "authz")
+		}(); err != nil {
+			return nil, err
 		}
 	}
-	if finOrder.Certificate == "" {
-		return fmt.Errorf("ACME order finished without certificate URL (status=%s)", finOrder.Status)
-	}
 
-	certHdr, _, certBytes, err := ac.postRawJWS(ctx, finOrder.Certificate)
-	_ = certHdr
-	if err != nil {
-		return fmt.Errorf("download certificate chain: %w", err)
+	if err := m.finalizeAndSaveCert(ctx, ac, order, orderURL, d, logFn); err != nil {
+		return nil, err
 	}
-
-	leafDER, err := x509.MarshalECPrivateKey(leafKey)
-	if err != nil {
-		return err
-	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: leafDER})
-
-	certFile, keyFile := m.CertPaths(domain)
-	if err := atomicWriteFile(keyFile, keyPEM, 0o600); err != nil {
-		return err
-	}
-	if err := atomicWriteFile(certFile, certBytes, 0o644); err != nil {
-		return err
-	}
-	logFn(fmt.Sprintf("[certmgr] issued certificate saved to %s", certFile))
-	return nil
+	return m.ReadCertInfo(d)
 }
 
 func (c *acmeClient) pollStatus(ctx context.Context, targetURL string, isDone func(string) bool, label string) error {

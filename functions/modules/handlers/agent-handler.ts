@@ -315,6 +315,30 @@ async function removeInboundNodesFromMiSub(
   return removed;
 }
 
+async function removeWorkerNodesFromMiSub(
+  env: Env,
+  context: BoundRequestContext | null,
+  workerId: string,
+  deletedInboundIds: string[],
+): Promise<number> {
+  const repos = createRepositories(env, context);
+  if (!repos.storage || repos.storage.type === 'noop') return 0;
+  const inboundPrefixes = deletedInboundIds.map((id) => `agent:${id}:`);
+  const workerNotesPrefix = `Worker: ${workerId} `;
+  const allNodes = await repos.nodes.getAllManualNodes({ fresh: true });
+  let removed = 0;
+  for (const node of allNodes) {
+    if (typeof node.id !== 'string' || !node.id.startsWith('agent:')) continue;
+    const matchesInbound = inboundPrefixes.some((prefix) => node.id.startsWith(prefix));
+    const matchesWorkerNotes = typeof node.notes === 'string' && node.notes.startsWith(workerNotesPrefix);
+    if (matchesInbound || matchesWorkerNotes) {
+      await repos.nodes.deleteById(node.id);
+      removed++;
+    }
+  }
+  return removed;
+}
+
 export async function handleAgentConfigGet(env: Env): Promise<Response> {
   try {
     const { config } = await loadAgentConfig(env);
@@ -406,6 +430,24 @@ export function handleAgentWorkers(env: Env): Promise<Response> {
   return proxyToMasterAgent(env, '/api/v1/workers', {
     extra: { configured: true },
     unconfiguredResponse: createJsonResponse({ success: true, workers: [], configured: false }),
+  });
+}
+
+export function handleAgentWorkerDelete(
+  env: Env,
+  workerId: string,
+  context: BoundRequestContext | null,
+): Promise<Response> {
+  const cleanId = workerId.trim();
+  return proxyToMasterAgent(env, `/api/v1/workers/${encodeURIComponent(cleanId)}`, {
+    method: 'DELETE',
+    onSuccess: async (result) => {
+      const deletedInboundIds = Array.isArray(result.data.deletedInboundIds)
+        ? result.data.deletedInboundIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        : [];
+      const removedNodesCount = await removeWorkerNodesFromMiSub(env, context, cleanId, deletedInboundIds);
+      return { removedNodesCount };
+    },
   });
 }
 
@@ -670,5 +712,91 @@ export async function handleAgentWorkerCertIssue(
       domain: rawBody.domain.trim(),
       email: typeof rawBody.email === 'string' ? rawBody.email.trim() : undefined,
     },
+  });
+}
+
+export async function handleAgentCloudflareConfig(request: Request, env: Env): Promise<Response> {
+  if (request.method === 'GET') {
+    return proxyToMasterAgent(env, '/api/v1/cloudflare/config', { method: 'GET', timeoutMs: 20000 });
+  }
+  const rawBody = await readJsonObject(request).catch(() => null);
+  if (!rawBody) {
+    return createErrorResponse('Invalid JSON payload', 400);
+  }
+  return proxyToMasterAgent(env, '/api/v1/cloudflare/config', {
+    method: 'POST',
+    body: {
+      token: typeof rawBody.token === 'string' ? rawBody.token.trim() : '',
+      clear: Boolean(rawBody.clear),
+    },
+    timeoutMs: 20000,
+  });
+}
+
+export function handleAgentCloudflareZones(env: Env): Promise<Response> {
+  return proxyToMasterAgent(env, '/api/v1/cloudflare/zones', { method: 'GET', timeoutMs: 20000 });
+}
+
+export async function handleAgentCloudflareDns(
+  request: Request,
+  env: Env,
+  zoneId: string,
+  recordId?: string,
+): Promise<Response> {
+  const basePath = `/api/v1/cloudflare/zones/${encodeURIComponent(zoneId.trim())}/dns`;
+  const targetPath = recordId ? `${basePath}/${encodeURIComponent(recordId.trim())}` : basePath;
+
+  let body: Record<string, unknown> | undefined;
+  if (request.method === 'POST' || request.method === 'PUT') {
+    const parsed = await readJsonObject(request).catch(() => null);
+    if (!parsed) {
+      return createErrorResponse('Invalid JSON payload', 400);
+    }
+    body = parsed;
+  }
+
+  return proxyToMasterAgent(env, targetPath, {
+    method: request.method,
+    body,
+    timeoutMs: 20000,
+    successStatus: request.method === 'POST' ? 201 : undefined,
+  });
+}
+
+export async function handleAgentMasterCerts(request: Request, env: Env): Promise<Response> {
+  if (request.method === 'GET') {
+    return proxyToMasterAgent(env, '/api/v1/certs', { method: 'GET', timeoutMs: 12000 });
+  }
+  const rawBody = await readJsonObject(request).catch(() => null);
+  if (!rawBody || typeof rawBody.domain !== 'string' || !rawBody.domain.trim()) {
+    return createErrorResponse('请提供需要签发证书的域名（支持 *.example.com）', 400);
+  }
+  return proxyToMasterAgent(env, '/api/v1/certs', {
+    method: 'POST',
+    body: {
+      domain: rawBody.domain.trim(),
+      email: typeof rawBody.email === 'string' ? rawBody.email.trim() : undefined,
+    },
+    timeoutMs: 90000,
+    successStatus: 201,
+  });
+}
+
+export async function handleAgentMasterCertPush(
+  request: Request,
+  env: Env,
+  domain: string,
+): Promise<Response> {
+  const rawBody = (await readJsonObject(request).catch(() => null)) || {};
+  const workerIds = Array.isArray(rawBody.workerIds)
+    ? rawBody.workerIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    : [];
+  return proxyToMasterAgent(env, `/api/v1/certs/${encodeURIComponent(domain.trim())}/push`, {
+    method: 'POST',
+    body: {
+      workerIds,
+      all: Boolean(rawBody.all),
+    },
+    timeoutMs: 20000,
   });
 }

@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
-import { Activity, Download, RefreshCw, Settings, Upload } from '@lucide/vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { Activity, Download, Globe, RefreshCw, Settings, Upload } from '@lucide/vue';
 import { request } from '@/lib/http.js';
+import Modal from '@/components/ui/Modal.vue';
+import Switch from '@/components/ui/Switch.vue';
 import QRCodeModal from '@/components/modals/QRCodeModal.vue';
 import HostSidebar from '@/components/agents/HostSidebar.vue';
 import HostTelemetryBar from '@/components/agents/HostTelemetryBar.vue';
@@ -13,6 +15,8 @@ import DiagnosticsModal from '@/components/agents/modals/DiagnosticsModal.vue';
 import OnboardHostModal from '@/components/agents/modals/OnboardHostModal.vue';
 import WorkerLogsModal from '@/components/agents/modals/WorkerLogsModal.vue';
 import MasterOpsModals from '@/components/agents/modals/MasterOpsModals.vue';
+import CloudflareDnsModal from '@/components/agents/modals/CloudflareDnsModal.vue';
+import { HIDE_IP_STORAGE_KEY, formatPublicHost } from '@/components/agents/constants.js';
 import type {
   AgentConfig,
   ClientSpec,
@@ -56,6 +60,59 @@ const logsModalWorker = ref<WorkerInfo | null>(null);
 const qrModalOpen = ref(false);
 const qrModalUrl = ref('');
 const qrModalTitle = ref('');
+const deleteWorkerModalOpen = ref(false);
+const deleteTargetWorker = ref<WorkerInfo | null>(null);
+const deletingWorker = ref(false);
+const cloudflareModalOpen = ref(false);
+const cloudflareModalTab = ref<'dns' | 'certs' | 'credentials'>('dns');
+
+function openCloudflareModal(tab: 'dns' | 'certs' | 'credentials' = 'dns') {
+  cloudflareModalTab.value = tab;
+  cloudflareModalOpen.value = true;
+}
+
+function readHideIp(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(HIDE_IP_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+const hidePublicIp = ref(readHideIp());
+
+function toggleHidePublicIp() {
+  hidePublicIp.value = !hidePublicIp.value;
+  try {
+    localStorage.setItem(HIDE_IP_STORAGE_KEY, hidePublicIp.value ? '1' : '0');
+  } catch {
+    // Ignore storage quota/security errors
+  }
+}
+
+const autoRefreshEnabled = ref(true);
+const isPageVisible = ref(typeof document === 'undefined' ? true : document.visibilityState === 'visible');
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let silentRefreshInFlight = false;
+
+const anyModalOpen = computed(
+  () =>
+    masterConfigModalOpen.value ||
+    diagnosticsModalOpen.value ||
+    onboardModalOpen.value ||
+    inboundModalOpen.value ||
+    configPreviewModalOpen.value ||
+    upgradeModalOpen.value ||
+    logsModalOpen.value ||
+    qrModalOpen.value ||
+    deleteWorkerModalOpen.value ||
+    cloudflareModalOpen.value ||
+    Boolean(masterOpsRef.value?.importConfirmModalOpen),
+);
+
+const shouldPoll = computed(
+  () => autoRefreshEnabled.value && Boolean(endpoint.value) && isPageVisible.value && !anyModalOpen.value,
+);
 
 const onlineWorkers = computed(() => workers.value.filter((w) => w.online));
 const selectedWorker = computed(() => workers.value.find((w) => w.id === selectedWorkerId.value) || workers.value[0] || null);
@@ -121,6 +178,8 @@ async function refreshAll() {
     inbounds.value = Array.isArray(iRes.inbounds) ? iRes.inbounds : [];
     if (!selectedWorkerId.value && workers.value.length > 0) {
       selectedWorkerId.value = workers.value[0].id;
+    } else if (selectedWorkerId.value && !workers.value.some((w) => w.id === selectedWorkerId.value)) {
+      selectedWorkerId.value = workers.value[0]?.id || '';
     }
     if (selectedWorker.value) {
       await loadWorkerNetworkConfig(selectedWorker.value.id);
@@ -129,6 +188,73 @@ async function refreshAll() {
     setFlash(err instanceof Error ? err.message : String(err), true);
   } finally {
     loadingData.value = false;
+  }
+}
+
+async function silentRefresh() {
+  if (!endpoint.value || silentRefreshInFlight || loadingData.value || anyModalOpen.value || !isPageVisible.value) {
+    return;
+  }
+  silentRefreshInFlight = true;
+  try {
+    const [wRes, iRes] = await Promise.all([
+      request<{ success: boolean; workers?: WorkerInfo[] }>('/api/agent/workers'),
+      request<{ success: boolean; inbounds?: InboundSpec[] }>('/api/agent/inbounds'),
+    ]);
+    if (Array.isArray(wRes.workers)) {
+      workers.value = wRes.workers;
+      if (health.value?.success) {
+        health.value.workersOnline = workers.value.filter((w) => w.online).length;
+        health.value.workersTotal = workers.value.length;
+      }
+      if (!selectedWorkerId.value && workers.value.length > 0) {
+        selectedWorkerId.value = workers.value[0].id;
+      } else if (selectedWorkerId.value && !workers.value.some((w) => w.id === selectedWorkerId.value)) {
+        selectedWorkerId.value = workers.value[0]?.id || '';
+      }
+    }
+    if (Array.isArray(iRes.inbounds)) {
+      inbounds.value = iRes.inbounds;
+    }
+  } catch {
+    // Silent background poll avoids overwriting active flash banners
+  } finally {
+    silentRefreshInFlight = false;
+  }
+}
+
+function stopPolling() {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function startPolling() {
+  stopPolling();
+  pollTimer = setInterval(() => {
+    void silentRefresh();
+  }, 5000);
+}
+
+watch(
+  shouldPoll,
+  (active) => {
+    if (active) {
+      startPolling();
+    } else {
+      stopPolling();
+    }
+  },
+  { immediate: true },
+);
+
+function handleVisibilityChange() {
+  const visible = document.visibilityState === 'visible';
+  const wasHidden = !isPageVisible.value;
+  isPageVisible.value = visible;
+  if (visible && wasHidden && autoRefreshEnabled.value && endpoint.value && !anyModalOpen.value) {
+    void silentRefresh();
   }
 }
 
@@ -187,9 +313,53 @@ async function sendWorkerCommand(wk: WorkerInfo, action: 'restart_xray' | 'upgra
   }
 }
 
+function openDeleteWorkerModal(wk: WorkerInfo) {
+  deleteTargetWorker.value = wk;
+  deleteWorkerModalOpen.value = true;
+}
+
+async function confirmDeleteWorker() {
+  const target = deleteTargetWorker.value;
+  if (!target) return;
+  deletingWorker.value = true;
+  try {
+    const res = await request<{
+      success: boolean;
+      deletedInboundsCount?: number;
+      removedNodesCount?: number;
+      error?: string;
+    }>(`/api/agent/workers/${encodeURIComponent(target.id)}`, { method: 'DELETE' });
+    if (!res.success) {
+      setFlash(res.error || '移除主机失败', true);
+      return;
+    }
+    deleteWorkerModalOpen.value = false;
+    deleteTargetWorker.value = null;
+    if (selectedWorkerId.value === target.id) {
+      selectedWorkerId.value = '';
+    }
+    setFlash(
+      `已移除离线主机「${target.name}」（同步清理 ${res.deletedInboundsCount ?? 0} 条入站与 ${res.removedNodesCount ?? 0} 个 MiSub 节点）`,
+    );
+    await refreshAll();
+  } catch (err) {
+    setFlash(err instanceof Error ? err.message : String(err), true);
+  } finally {
+    deletingWorker.value = false;
+  }
+}
+
 onMounted(async () => {
+  document.addEventListener('visibilitychange', handleVisibilityChange);
   await loadConfig();
   if (endpoint.value) await refreshAll();
+});
+
+onUnmounted(() => {
+  stopPolling();
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }
 });
 </script>
 
@@ -228,12 +398,25 @@ onMounted(async () => {
         <button type="button" class="inline-flex h-8 px-2.5 items-center gap-1.5 rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50" :disabled="masterOpsRef?.importingState || !endpoint" @click="masterOpsRef?.triggerImport()">
           <Upload class="h-3.5 w-3.5" /> 导入恢复
         </button>
+        <button type="button" class="inline-flex h-8 px-2.5 items-center gap-1.5 rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50" :disabled="!endpoint" @click="openCloudflareModal('dns')">
+          <Globe class="h-3.5 w-3.5" /> 域名与证书
+        </button>
         <button type="button" class="inline-flex h-8 px-2.5 items-center gap-1.5 rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors" @click="diagnosticsModalOpen = true">
           <Activity class="h-3.5 w-3.5" /> 高级诊断
         </button>
         <button type="button" class="inline-flex h-8 px-2.5 items-center gap-1.5 rounded-md border border-line bg-transparent text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover hover:text-fg transition-colors disabled:opacity-50" :disabled="loadingData" @click="refreshAll">
           <RefreshCw class="h-3.5 w-3.5" :class="loadingData ? 'animate-spin' : ''" /> {{ loadingData ? '刷新中...' : '刷新' }}
         </button>
+        <div
+          class="inline-flex h-8 px-2.5 items-center gap-2 rounded-md border border-line bg-inset/50"
+          :title="autoRefreshEnabled ? (shouldPoll ? '每 5 秒自动拉取主机与入站状态' : '当前已自动暂停轮询（后台或弹窗开启中）') : '实时轮询已暂停'"
+        >
+          <span
+            class="h-1.5 w-1.5 rounded-full shrink-0"
+            :class="shouldPoll ? 'bg-emerald-500 animate-pulse' : 'bg-fg-subtle'"
+          />
+          <Switch v-model="autoRefreshEnabled" label="实时刷新 (5s)" />
+        </div>
         <button type="button" class="inline-flex h-8 px-3 items-center justify-center rounded-md border border-line-strong bg-active text-xs font-semibold text-fg hover:bg-hover transition-colors disabled:opacity-50" :disabled="workers.length === 0" @click="openCreateInbound">
           + 新建入站
         </button>
@@ -250,7 +433,7 @@ onMounted(async () => {
 
     <!-- Master-Detail Multi-Host Workspace -->
     <div class="flex flex-col lg:flex-row gap-4 items-start">
-      <HostSidebar :workers="workers" :selected-worker-id="selectedWorker?.id || ''" @select="selectWorker" @onboard="onboardModalOpen = true" />
+      <HostSidebar :workers="workers" :selected-worker-id="selectedWorker?.id || ''" :hide-ip="hidePublicIp" @select="selectWorker" @onboard="onboardModalOpen = true" @toggle-hide-ip="toggleHidePublicIp" />
 
       <main class="flex-1 min-w-0 w-full space-y-4">
         <div v-if="!selectedWorker" class="rounded-md border border-line bg-surface p-8 text-center text-xs text-fg-muted">
@@ -261,10 +444,12 @@ onMounted(async () => {
           <HostTelemetryBar
             :worker="selectedWorker"
             :command-busy="commandBusyWorker === selectedWorker.id"
+            :hide-ip="hidePublicIp"
             @restart="sendWorkerCommand(selectedWorker, 'restart_xray')"
             @upgrade="upgradeTargetWorker = selectedWorker; upgradeModalOpen = true"
             @logs="logsModalWorker = selectedWorker; logsModalOpen = true"
             @preview="configPreviewWorker = selectedWorker; configPreviewModalOpen = true"
+            @delete="openDeleteWorkerModal(selectedWorker)"
           />
 
           <section class="rounded-md border border-line bg-surface p-4 space-y-4 shadow-none">
@@ -319,7 +504,8 @@ onMounted(async () => {
       </main>
     </div>
 
-    <InboundEditorModal v-model:show="inboundModalOpen" :editing-inbound="editingInbound" :workers="workers" :default-worker-id="selectedWorker?.id || ''" :inbounds-count="inbounds.length" @saved="handleInboundSaved" @refresh-workers="refreshAll" @flash="setFlash" />
+    <InboundEditorModal v-model:show="inboundModalOpen" :editing-inbound="editingInbound" :workers="workers" :default-worker-id="selectedWorker?.id || ''" :inbounds-count="inbounds.length" :hide-ip="hidePublicIp" @saved="handleInboundSaved" @refresh-workers="refreshAll" @open-cloudflare-certs="inboundModalOpen = false; openCloudflareModal('certs')" @flash="setFlash" />
+    <CloudflareDnsModal v-model:show="cloudflareModalOpen" :workers="workers" :hide-ip="hidePublicIp" :initial-tab="cloudflareModalTab" @refresh-workers="refreshAll" @flash="setFlash" />
     <DiagnosticsModal v-model:show="diagnosticsModalOpen" :inbounds="inbounds" :default-probe-core="health?.probeCore" @flash="setFlash" />
     <OnboardHostModal v-model:show="onboardModalOpen" :endpoint="endpoint" :has-token="hasToken" :temp-token="token" @flash="setFlash" />
     <WorkerLogsModal v-model:logs-show="logsModalOpen" v-model:upgrade-show="upgradeModalOpen" :logs-worker="logsModalWorker" :upgrade-worker="upgradeTargetWorker" :command-busy="Boolean(commandBusyWorker)" @confirm-upgrade="(wk, proxy) => sendWorkerCommand(wk, 'upgrade_xray', proxy)" @flash="setFlash" />
@@ -336,5 +522,33 @@ onMounted(async () => {
       @flash="setFlash"
     />
     <QRCodeModal v-model:show="qrModalOpen" :url="qrModalUrl" :title="qrModalTitle" :subscription="false" />
+    <Modal
+      v-model:show="deleteWorkerModalOpen"
+      size="sm"
+      confirm-variant="danger"
+      confirm-text="确认移除"
+      :confirm-loading="deletingWorker"
+      cancel-text="取消"
+      @confirm="confirmDeleteWorker"
+    >
+      <template #title>
+        <h3 class="text-base font-semibold text-fg">移除离线主机</h3>
+      </template>
+      <template #body>
+        <div class="space-y-2.5 text-xs">
+          <p class="text-fg">
+            确定要移除离线主机
+            <strong class="font-semibold">{{ deleteTargetWorker?.name }}</strong>
+            <span class="font-mono text-fg-muted">
+              ({{ formatPublicHost(deleteTargetWorker?.publicHost, hidePublicIp) }})
+            </span>
+            吗？
+          </p>
+          <p class="text-rose-500">
+            此操作将同时清理 Master Agent 中该主机的 {{ deleteTargetWorker?.inboundsCount ?? 0 }} 条入站、出站/路由规则，以及 D1 中同步的 <code class="px-1 py-0.5 rounded bg-hover">agent:*</code> 节点，且不可撤销。
+          </p>
+        </div>
+      </template>
+    </Modal>
   </div>
 </template>

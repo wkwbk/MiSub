@@ -12,17 +12,32 @@ import (
 	"sync"
 	"time"
 
+	"github.com/misub/agents/internal/certmgr"
 	"github.com/misub/agents/internal/protocol"
 	"github.com/misub/agents/internal/singboxcfg"
 	"github.com/misub/agents/internal/xraycfg"
 )
 
+type cloudflareState struct {
+	APIToken string `json:"apiToken,omitempty"`
+}
+
+type managedCertRecord struct {
+	Domain          string   `json:"domain"`
+	Email           string   `json:"email,omitempty"`
+	Method          string   `json:"method,omitempty"`
+	UpdatedAt       string   `json:"updatedAt,omitempty"`
+	TargetWorkerIDs []string `json:"targetWorkerIds,omitempty"`
+}
+
 type persistedState struct {
-	Workers   map[string]*protocol.WorkerInfo       `json:"workers"`
-	Inbounds  map[string]*protocol.InboundSpec      `json:"inbounds"`
-	Versions  map[string]int64                      `json:"versions"`
-	Outbounds map[string][]protocol.OutboundSpec    `json:"outbounds,omitempty"`
-	Rules     map[string][]protocol.RoutingRuleSpec `json:"rules,omitempty"`
+	Workers      map[string]*protocol.WorkerInfo       `json:"workers"`
+	Inbounds     map[string]*protocol.InboundSpec      `json:"inbounds"`
+	Versions     map[string]int64                      `json:"versions"`
+	Outbounds    map[string][]protocol.OutboundSpec    `json:"outbounds,omitempty"`
+	Rules        map[string][]protocol.RoutingRuleSpec `json:"rules,omitempty"`
+	Cloudflare   *cloudflareState                      `json:"cloudflare,omitempty"`
+	ManagedCerts map[string]*managedCertRecord         `json:"managedCerts,omitempty"`
 }
 
 // MasterServer holds the single source of truth for Workers, Inbounds, Outbounds, Routing, and telemetry.
@@ -32,7 +47,9 @@ type MasterServer struct {
 	adminToken      string
 	workerToken     string
 	probeCoreBin    string
+	cfBaseURL       string
 	statePath       string
+	certMgr         *certmgr.Manager
 	state           persistedState
 	activeSnapshot  map[string]string                   // workerID -> active client signature for expiry detection
 	workerLogs      map[string][]string                 // workerID -> latest up to 50 log lines
@@ -49,15 +66,17 @@ func NewMasterServer(adminToken, workerToken, probeCoreBin, dataDir string) (*Ma
 		workerToken:     workerToken,
 		probeCoreBin:    strings.TrimSpace(probeCoreBin),
 		statePath:       filepath.Join(dataDir, "master-state.json"),
+		certMgr:         certmgr.NewManager(filepath.Join(dataDir, "certs"), ""),
 		activeSnapshot:  make(map[string]string),
 		workerLogs:      make(map[string][]string),
 		pendingCommands: make(map[string][]protocol.WorkerCommand),
 		state: persistedState{
-			Workers:   make(map[string]*protocol.WorkerInfo),
-			Inbounds:  make(map[string]*protocol.InboundSpec),
-			Versions:  make(map[string]int64),
-			Outbounds: make(map[string][]protocol.OutboundSpec),
-			Rules:     make(map[string][]protocol.RoutingRuleSpec),
+			Workers:      make(map[string]*protocol.WorkerInfo),
+			Inbounds:     make(map[string]*protocol.InboundSpec),
+			Versions:     make(map[string]int64),
+			Outbounds:    make(map[string][]protocol.OutboundSpec),
+			Rules:        make(map[string][]protocol.RoutingRuleSpec),
+			ManagedCerts: make(map[string]*managedCertRecord),
 		},
 	}
 	s.loadState()
@@ -89,6 +108,12 @@ func (s *MasterServer) loadState() {
 	}
 	if loaded.Rules != nil {
 		s.state.Rules = loaded.Rules
+	}
+	if loaded.Cloudflare != nil {
+		s.state.Cloudflare = loaded.Cloudflare
+	}
+	if loaded.ManagedCerts != nil {
+		s.state.ManagedCerts = loaded.ManagedCerts
 	}
 	for _, ib := range s.state.Inbounds {
 		if ib != nil {
@@ -587,6 +612,11 @@ func (s *MasterServer) handleStateExport(w http.ResponseWriter, r *http.Request)
 	if snapshot.Rules == nil {
 		snapshot.Rules = make(map[string][]protocol.RoutingRuleSpec)
 	}
+	if snapshot.ManagedCerts == nil {
+		snapshot.ManagedCerts = make(map[string]*managedCertRecord)
+	}
+	// Never export plaintext Cloudflare API credentials outside Master local state.
+	snapshot.Cloudflare = nil
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":    true,
@@ -647,8 +677,14 @@ func (s *MasterServer) handleStateImport(w http.ResponseWriter, r *http.Request)
 	if imported.Rules == nil {
 		imported.Rules = make(map[string][]protocol.RoutingRuleSpec)
 	}
+	if imported.ManagedCerts == nil {
+		imported.ManagedCerts = make(map[string]*managedCertRecord)
+	}
 
 	s.mu.Lock()
+	if imported.Cloudflare == nil {
+		imported.Cloudflare = s.state.Cloudflare
+	}
 	s.state = imported
 	for _, ib := range s.state.Inbounds {
 		if ib != nil {

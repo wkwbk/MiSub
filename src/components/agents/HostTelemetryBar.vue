@@ -1,12 +1,20 @@
 <script setup lang="ts">
-import { Code2, Download, RotateCcw, Terminal } from '@lucide/vue';
+import { Code2, Download, RotateCcw, Terminal, Trash2 } from '@lucide/vue';
 import { formatBytes, formatDuration } from '@misub/core/utils/format-utils.js';
-import { formatRate, getMemPercent } from './constants.js';
+import {
+  formatCoreVersion,
+  formatPublicHost,
+  formatRate,
+  getDiskPercent,
+  getMemPercent,
+  getSwapPercent,
+} from './constants.js';
 import type { WorkerInfo } from './types.js';
 
 defineProps<{
   worker: WorkerInfo;
   commandBusy: boolean;
+  hideIp: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -14,6 +22,7 @@ const emit = defineEmits<{
   upgrade: [];
   logs: [];
   preview: [];
+  delete: [];
 }>();
 </script>
 
@@ -47,31 +56,31 @@ const emit = defineEmits<{
           </span>
         </div>
         <div class="flex flex-wrap items-center gap-3 text-[11px] text-fg-muted font-mono">
-          <span>{{ worker.publicHost }} · {{ worker.os }}/{{ worker.arch }}</span>
-          <span>
+          <span>{{ formatPublicHost(worker.publicHost, hideIp) }} · {{ worker.os }}/{{ worker.arch }}</span>
+          <span :title="worker.xrayVersion || ''">
             Xray:
             <strong class="text-fg font-medium">
               {{
                 worker.dryRun
                   ? 'Dry-Run'
                   : worker.xrayRunning
-                    ? `运行中${worker.xrayVersion ? ` (${worker.xrayVersion})` : ''}`
+                    ? `运行中${formatCoreVersion(worker.xrayVersion) ? ` (${formatCoreVersion(worker.xrayVersion)})` : ''}`
                     : worker.xrayInstalled
-                      ? '已安装未运行'
+                      ? `已安装未运行${formatCoreVersion(worker.xrayVersion) ? ` (${formatCoreVersion(worker.xrayVersion)})` : ''}`
                       : '未安装'
               }}
             </strong>
           </span>
-          <span>
+          <span :title="worker.singboxVersion || ''">
             sing-box:
             <strong class="text-fg font-medium">
               {{
                 worker.dryRun
                   ? 'Dry-Run'
                   : worker.singboxRunning
-                    ? `运行中${worker.singboxVersion ? ` (${worker.singboxVersion})` : ''}`
+                    ? `运行中${formatCoreVersion(worker.singboxVersion) ? ` (${formatCoreVersion(worker.singboxVersion)})` : ''}`
                     : worker.singboxInstalled
-                      ? '按需待命'
+                      ? `按需待命${formatCoreVersion(worker.singboxVersion) ? ` (${formatCoreVersion(worker.singboxVersion)})` : ''}`
                       : '未安装'
               }}
             </strong>
@@ -114,12 +123,22 @@ const emit = defineEmits<{
           <Code2 class="h-3 w-3" />
           预览配置
         </button>
+        <button
+          v-if="!worker.online"
+          type="button"
+          class="inline-flex h-7 px-2.5 items-center gap-1 rounded-md border border-rose-500/40 text-[11px] text-rose-500 hover:bg-rose-500/10 transition-colors disabled:opacity-50"
+          :disabled="commandBusy"
+          @click="emit('delete')"
+        >
+          <Trash2 class="h-3 w-3" />
+          移除主机
+        </button>
       </div>
     </div>
 
     <div
       v-if="worker.metrics"
-      class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 pt-2.5 border-t border-line/70 text-[11px]"
+      class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5 pt-2.5 border-t border-line/70 text-[11px]"
     >
       <div class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1.5 min-w-0">
         <div class="flex items-center justify-between gap-2 whitespace-nowrap">
@@ -135,7 +154,14 @@ const emit = defineEmits<{
         </div>
       </div>
 
-      <div class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1.5 min-w-0">
+      <div
+        class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1.5 min-w-0"
+        :title="
+          worker.metrics.swapTotalBytes && worker.metrics.swapTotalBytes > 0
+            ? `Swap: ${formatBytes(worker.metrics.swapUsedBytes || 0, 1)} / ${formatBytes(worker.metrics.swapTotalBytes, 1)}`
+            : ''
+        "
+      >
         <div class="flex items-center justify-between gap-2 whitespace-nowrap">
           <span class="text-fg-muted shrink-0">内存占用</span>
           <span class="font-mono font-medium text-fg tabular-nums">{{ getMemPercent(worker.metrics) }}%</span>
@@ -148,14 +174,56 @@ const emit = defineEmits<{
         </div>
         <div class="text-[10px] font-mono text-fg-muted truncate tabular-nums">
           {{ formatBytes(worker.metrics.memUsedBytes, 1) }} / {{ formatBytes(worker.metrics.memTotalBytes, 1) }}
+          <template v-if="worker.metrics.swapTotalBytes && worker.metrics.swapTotalBytes > 0">
+            · Swap {{ getSwapPercent(worker.metrics) }}%
+          </template>
+        </div>
+      </div>
+
+      <div class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1.5 min-w-0">
+        <div class="flex items-center justify-between gap-2 whitespace-nowrap">
+          <span class="text-fg-muted shrink-0">磁盘占用</span>
+          <span class="font-mono font-medium text-fg tabular-nums">
+            {{ worker.metrics.diskTotalBytes && worker.metrics.diskTotalBytes > 0 ? `${getDiskPercent(worker.metrics)}%` : '-' }}
+          </span>
+        </div>
+        <div class="h-1.5 w-full rounded-full bg-hover overflow-hidden">
+          <div
+            v-if="worker.metrics.diskTotalBytes && worker.metrics.diskTotalBytes > 0"
+            class="h-full transition-all"
+            :class="
+              getDiskPercent(worker.metrics) >= 85
+                ? 'bg-rose-500'
+                : getDiskPercent(worker.metrics) >= 70
+                  ? 'bg-amber-500'
+                  : 'bg-emerald-500'
+            "
+            :style="{ width: `${getDiskPercent(worker.metrics)}%` }"
+          />
+        </div>
+        <div class="text-[10px] font-mono text-fg-muted truncate tabular-nums">
+          {{
+            worker.metrics.diskTotalBytes && worker.metrics.diskTotalBytes > 0
+              ? `${formatBytes(worker.metrics.diskUsedBytes || 0, 1)} / ${formatBytes(worker.metrics.diskTotalBytes, 1)}`
+              : '未采集'
+          }}
+        </div>
+      </div>
+
+      <div class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1 min-w-0">
+        <span class="text-fg-muted whitespace-nowrap">TCP / UDP</span>
+        <div class="flex flex-col gap-0.5 text-[11px] font-mono font-medium text-fg tabular-nums">
+          <span class="truncate">TCP {{ worker.metrics.tcpConnections ?? 0 }}</span>
+          <span class="truncate text-fg-muted">UDP {{ worker.metrics.udpConnections ?? 0 }}</span>
         </div>
       </div>
 
       <div class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1 min-w-0">
         <span class="text-fg-muted whitespace-nowrap">实时网速</span>
-        <span class="font-mono font-medium text-fg tabular-nums truncate">
-          ↓ {{ formatRate(worker.metrics.rxBytesPerSec) }} / ↑ {{ formatRate(worker.metrics.txBytesPerSec) }}
-        </span>
+        <div class="flex flex-col gap-0.5 text-[11px] font-mono font-medium text-fg tabular-nums">
+          <span class="truncate">↓ {{ formatRate(worker.metrics.rxBytesPerSec) }}</span>
+          <span class="truncate text-fg-muted">↑ {{ formatRate(worker.metrics.txBytesPerSec) }}</span>
+        </div>
       </div>
 
       <div class="rounded-md border border-line/70 bg-inset/50 px-3 py-2 flex flex-col justify-between gap-1 min-w-0">

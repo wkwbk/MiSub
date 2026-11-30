@@ -2,7 +2,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -545,5 +552,225 @@ func TestToggleConfigPreviewAndStateBackupRestore(t *testing.T) {
 	}
 	if srv2.state.Versions["bk-1"] <= toggleResp.ConfigVersion {
 		t.Fatalf("expected imported worker version bumped above %d, got %d", toggleResp.ConfigVersion, srv2.state.Versions["bk-1"])
+	}
+}
+
+func TestDeleteWorkerCleansUpStateAndInbounds(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := NewMasterServer("admin-tok", "worker-tok", "", dir)
+	if err != nil {
+		t.Fatalf("NewMasterServer: %v", err)
+	}
+
+	regBody, _ := json.Marshal(protocol.WorkerRegisterRequest{
+		ID:         "old-1",
+		Name:       "Old-Host",
+		PublicHost: "old.example.com",
+	})
+	regRec := httptest.NewRecorder()
+	srv.handleWorkerRegister(regRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/register", bytes.NewReader(regBody)))
+	if regRec.Code != http.StatusOK {
+		t.Fatalf("register failed: %d", regRec.Code)
+	}
+
+	createBody, _ := json.Marshal(protocol.UpsertInboundRequest{
+		WorkerID: "old-1",
+		Remark:   "Old-VLESS",
+		Protocol: "vless",
+		Port:     24443,
+	})
+	createRec := httptest.NewRecorder()
+	srv.handleInbounds(createRec, httptest.NewRequest(http.MethodPost, "/api/v1/inbounds", bytes.NewReader(createBody)))
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create inbound failed: %d %s", createRec.Code, createRec.Body.String())
+	}
+	var createResp struct {
+		Inbound protocol.InboundSpec `json:"inbound"`
+	}
+	_ = json.Unmarshal(createRec.Body.Bytes(), &createResp)
+
+	obRec := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(obRec, httptest.NewRequest(http.MethodPost, "/api/v1/workers/old-1/outbounds", strings.NewReader(`{"protocol":"freedom","tag":"custom-direct"}`)))
+	if obRec.Code != http.StatusCreated {
+		t.Fatalf("add outbound failed: %d %s", obRec.Code, obRec.Body.String())
+	}
+
+	rtRec := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(rtRec, httptest.NewRequest(http.MethodPost, "/api/v1/workers/old-1/routing", strings.NewReader(`{"preset":"block-bt-ads"}`)))
+	if rtRec.Code != http.StatusCreated {
+		t.Fatalf("add routing rule failed: %d %s", rtRec.Code, rtRec.Body.String())
+	}
+
+	cmdRec := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(cmdRec, httptest.NewRequest(http.MethodPost, "/api/v1/workers/old-1/command", strings.NewReader(`{"action":"restart_xray"}`)))
+	if cmdRec.Code != http.StatusOK {
+		t.Fatalf("queue command failed: %d %s", cmdRec.Code, cmdRec.Body.String())
+	}
+
+	hbBody, _ := json.Marshal(protocol.WorkerHeartbeatRequest{
+		ID:         "old-1",
+		RecentLogs: []string{"old log"},
+	})
+	hbRec := httptest.NewRecorder()
+	srv.handleWorkerHeartbeat(hbRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/heartbeat", bytes.NewReader(hbBody)))
+	if hbRec.Code != http.StatusOK {
+		t.Fatalf("heartbeat failed: %d", hbRec.Code)
+	}
+
+	delRec := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(delRec, httptest.NewRequest(http.MethodDelete, "/api/v1/workers/old-1", nil))
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("delete worker failed: %d %s", delRec.Code, delRec.Body.String())
+	}
+	var delResp struct {
+		Success              bool     `json:"success"`
+		DeletedInboundIDs    []string `json:"deletedInboundIds"`
+		DeletedInboundsCount int      `json:"deletedInboundsCount"`
+	}
+	if err := json.Unmarshal(delRec.Body.Bytes(), &delResp); err != nil {
+		t.Fatalf("decode delete response: %v", err)
+	}
+	if !delResp.Success || delResp.DeletedInboundsCount != 1 || len(delResp.DeletedInboundIDs) != 1 || delResp.DeletedInboundIDs[0] != createResp.Inbound.ID {
+		t.Fatalf("unexpected delete response: %+v", delResp)
+	}
+
+	if _, exists := srv.state.Workers["old-1"]; exists {
+		t.Fatalf("expected worker old-1 deleted from state")
+	}
+	if _, exists := srv.state.Inbounds[createResp.Inbound.ID]; exists {
+		t.Fatalf("expected inbound deleted from state")
+	}
+	if _, exists := srv.state.Outbounds["old-1"]; exists {
+		t.Fatalf("expected outbounds deleted from state")
+	}
+	if _, exists := srv.state.Rules["old-1"]; exists {
+		t.Fatalf("expected rules deleted from state")
+	}
+	if _, exists := srv.state.Versions["old-1"]; exists {
+		t.Fatalf("expected versions deleted from state")
+	}
+	if _, exists := srv.workerLogs["old-1"]; exists {
+		t.Fatalf("expected workerLogs deleted")
+	}
+	if _, exists := srv.pendingCommands["old-1"]; exists {
+		t.Fatalf("expected pendingCommands deleted")
+	}
+
+	// Reload from disk to verify persistence
+	srvReloaded, err := NewMasterServer("admin-tok", "worker-tok", "", dir)
+	if err != nil {
+		t.Fatalf("NewMasterServer reload: %v", err)
+	}
+	if len(srvReloaded.state.Workers) != 0 || len(srvReloaded.state.Inbounds) != 0 {
+		t.Fatalf("expected persisted cleanup after reload, got workers=%d inbounds=%d", len(srvReloaded.state.Workers), len(srvReloaded.state.Inbounds))
+	}
+
+	// Second delete returns 404
+	delAgainRec := httptest.NewRecorder()
+	srv.handleWorkerSubroutes(delAgainRec, httptest.NewRequest(http.MethodDelete, "/api/v1/workers/old-1", nil))
+	if delAgainRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on deleting missing worker, got %d", delAgainRec.Code)
+	}
+}
+
+func TestCloudflareConfigIsolationAndCertPush(t *testing.T) {
+	const cfToken = "cf-super-secret-token-123"
+	cfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+cfToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "errors": []map[string]any{{"message": "bad token"}}})
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/user/tokens/verify":
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]string{"id": "t1", "status": "active"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/zones":
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": []map[string]string{{"id": "z1", "name": "example.com", "status": "active"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer cfSrv.Close()
+
+	srv, err := NewMasterServer("admin-tok", "worker-tok", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMasterServer: %v", err)
+	}
+	srv.cfBaseURL = cfSrv.URL
+
+	// Save & verify CF token
+	cfgRec := httptest.NewRecorder()
+	srv.handleCloudflareConfig(cfgRec, httptest.NewRequest(http.MethodPost, "/api/v1/cloudflare/config", strings.NewReader(`{"token":"`+cfToken+`"}`)))
+	if cfgRec.Code != http.StatusOK || strings.Contains(cfgRec.Body.String(), cfToken) {
+		t.Fatalf("unexpected CF config save response (%d): %s", cfgRec.Code, cfgRec.Body.String())
+	}
+
+	// GET config never returns plaintext token
+	getCfgRec := httptest.NewRecorder()
+	srv.handleCloudflareConfig(getCfgRec, httptest.NewRequest(http.MethodGet, "/api/v1/cloudflare/config", nil))
+	if !strings.Contains(getCfgRec.Body.String(), `"hasToken":true`) || strings.Contains(getCfgRec.Body.String(), cfToken) {
+		t.Fatalf("CF config GET leaked or missed token flag: %s", getCfgRec.Body.String())
+	}
+
+	// Export state never leaks plaintext CF token
+	expRec := httptest.NewRecorder()
+	srv.handleStateExport(expRec, httptest.NewRequest(http.MethodGet, "/api/v1/state/export", nil))
+	if strings.Contains(expRec.Body.String(), cfToken) {
+		t.Fatalf("state export leaked CF token!")
+	}
+
+	// Zones endpoint works via Master proxy
+	zonesRec := httptest.NewRecorder()
+	srv.handleCloudflareZones(zonesRec, httptest.NewRequest(http.MethodGet, "/api/v1/cloudflare/zones", nil))
+	if zonesRec.Code != http.StatusOK || !strings.Contains(zonesRec.Body.String(), `"example.com"`) {
+		t.Fatalf("zones endpoint failed (%d): %s", zonesRec.Code, zonesRec.Body.String())
+	}
+
+	// Register an online worker
+	regBody, _ := json.Marshal(protocol.WorkerRegisterRequest{
+		ID:         "edge-1",
+		Name:       "Edge-1",
+		PublicHost: "198.51.100.2",
+	})
+	regRec := httptest.NewRecorder()
+	srv.handleWorkerRegister(regRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/register", bytes.NewReader(regBody)))
+	if regRec.Code != http.StatusOK {
+		t.Fatalf("register failed: %d", regRec.Code)
+	}
+
+	// Install wildcard cert on Master and push to all online workers
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(77),
+		Subject:      pkix.Name{CommonName: "*.example.com"},
+		DNSNames:     []string{"*.example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(80 * 24 * time.Hour),
+	}
+	der, _ := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	keyDER, _ := x509.MarshalECPrivateKey(key)
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	if _, err := srv.certMgr.InstallCertPEM("*.example.com", certPEM, keyPEM); err != nil {
+		t.Fatalf("InstallCertPEM: %v", err)
+	}
+
+	pushRec := httptest.NewRecorder()
+	srv.handleMasterCertSubroutes(pushRec, httptest.NewRequest(http.MethodPost, "/api/v1/certs/%2A.example.com/push", strings.NewReader(`{"all":true}`)))
+	if pushRec.Code != http.StatusOK {
+		t.Fatalf("push failed (%d): %s", pushRec.Code, pushRec.Body.String())
+	}
+
+	// Worker heartbeat receives sync_cert command without CF token
+	hbBody, _ := json.Marshal(protocol.WorkerHeartbeatRequest{ID: "edge-1"})
+	hbRec := httptest.NewRecorder()
+	srv.handleWorkerHeartbeat(hbRec, httptest.NewRequest(http.MethodPost, "/api/v1/worker/heartbeat", bytes.NewReader(hbBody)))
+	if strings.Contains(hbRec.Body.String(), cfToken) {
+		t.Fatalf("heartbeat response leaked CF token!")
+	}
+	var hbResp protocol.WorkerHeartbeatResponse
+	_ = json.Unmarshal(hbRec.Body.Bytes(), &hbResp)
+	if len(hbResp.Commands) != 1 || hbResp.Commands[0].Action != "sync_cert" || hbResp.Commands[0].Domain != "*.example.com" || hbResp.Commands[0].CertPEM == "" || hbResp.Commands[0].KeyPEM == "" {
+		t.Fatalf("expected sync_cert command in heartbeat, got %+v", hbResp.Commands)
 	}
 }

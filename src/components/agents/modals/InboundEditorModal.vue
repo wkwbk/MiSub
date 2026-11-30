@@ -16,6 +16,7 @@ import {
   SS_METHOD_OPTIONS,
   TUIC_CC_OPTIONS,
   XHTTP_MODE_OPTIONS,
+  formatPublicHost,
   fromDatetimeLocal,
   splitCommaList,
   toDatetimeLocal,
@@ -36,12 +37,14 @@ const props = defineProps<{
   workers: WorkerInfo[];
   defaultWorkerId: string;
   inboundsCount: number;
+  hideIp?: boolean;
 }>();
 
 const emit = defineEmits<{
   'update:show': [value: boolean];
   saved: [inboundId: string | undefined, message: string];
   'refresh-workers': [];
+  'open-cloudflare-certs': [];
   flash: [message: string, isError?: boolean];
 }>();
 
@@ -154,7 +157,10 @@ watch(
 );
 
 const workerOptions = computed(() =>
-  props.workers.map((wk) => ({ value: wk.id, label: `${wk.name} (${wk.publicHost})` })),
+  props.workers.map((wk) => ({
+    value: wk.id,
+    label: `${wk.name} (${formatPublicHost(wk.publicHost, Boolean(props.hideIp))})`,
+  })),
 );
 const formWorker = computed(() => props.workers.find((wk) => wk.id === form.workerId) || null);
 const formWorkerCertOptions = computed(() => [
@@ -170,7 +176,7 @@ const relayTargetOptions = computed(() => [
     .filter((wk) => wk.id !== form.workerId)
     .map((wk) => ({
       value: wk.id,
-      label: `转发至 ${wk.name} (${wk.online ? '在线' : '离线'} · ${wk.publicHost})`,
+      label: `转发至 ${wk.name} (${wk.online ? '在线' : '离线'} · ${formatPublicHost(wk.publicHost, Boolean(props.hideIp))})`,
     })),
 ]);
 
@@ -329,10 +335,20 @@ function handleTlsCertSelect(domain: string) {
   if (!domain) return;
   const cert = (formWorker.value?.certs || []).find((c) => c.domain === domain);
   if (!cert) return;
-  form.tlsServerName = cert.domain;
+  if (!cert.domain.startsWith('*.')) {
+    form.tlsServerName = cert.domain;
+  } else if (!form.tlsServerName.trim() || form.tlsServerName.trim() === 'bing.com') {
+    form.tlsServerName = cert.domain.slice(2);
+  }
   form.tlsCertFile = cert.certFile;
   form.tlsKeyFile = cert.keyFile;
-  emit('flash', `已填入 ${cert.domain} 的 Worker 证书路径`);
+  form.tlsAllowInsecure = false;
+  emit(
+    'flash',
+    cert.domain.startsWith('*.')
+      ? `已填入泛域名证书 ${cert.domain}，请确保下方 ServerName (SNI) 为匹配的具体子域名`
+      : `已填入 ${cert.domain} 的 Worker 证书路径`,
+  );
 }
 
 async function issueWorkerCert() {
@@ -1015,8 +1031,15 @@ async function submitInbound() {
               </div>
               <div class="space-y-1 flex flex-col justify-end">
                 <span class="text-[11px] text-fg-muted">
-                  {{ (formWorker?.certs?.length || 0) > 0 ? `该主机已有 ${formWorker?.certs?.length} 张托管证书` : '暂无托管证书，可在下方一键申请 Let\'s Encrypt 证书' }}
+                  {{ (formWorker?.certs?.length || 0) > 0 ? `该主机已有 ${formWorker?.certs?.length} 张托管证书` : '暂无托管证书，可在下方申请或通过 DNS-01 集中签发分发' }}
                 </span>
+                <button
+                  type="button"
+                  class="self-start text-[11px] text-sky-600 dark:text-sky-400 hover:underline"
+                  @click="emit('open-cloudflare-certs')"
+                >
+                  打开「域名与证书」进行 Cloudflare DNS-01 / 泛域名签发 →
+                </button>
               </div>
             </div>
 

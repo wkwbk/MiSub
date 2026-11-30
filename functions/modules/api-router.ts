@@ -60,6 +60,9 @@ import { handleAppStoreReleaseRequest, handleGithubReleaseRequest } from './hand
 import { handleParseSubscription } from './handlers/parse-subscription-handler.js';
 import { handleShortLinkCreate, handleShortLinkTest } from './handlers/shortlink-handler.js';
 import {
+  handleAgentCloudflareConfig,
+  handleAgentCloudflareDns,
+  handleAgentCloudflareZones,
   handleAgentConfigGet,
   handleAgentConfigSave,
   handleAgentHealth,
@@ -69,6 +72,8 @@ import {
   handleAgentInboundsList,
   handleAgentInboundToggle,
   handleAgentInboundUpdate,
+  handleAgentMasterCertPush,
+  handleAgentMasterCerts,
   handleAgentProbe,
   handleAgentRealityKeyPair,
   handleAgentResetTraffic,
@@ -78,6 +83,7 @@ import {
   handleAgentWorkerCertIssue,
   handleAgentWorkerCommand,
   handleAgentWorkerConfigPreview,
+  handleAgentWorkerDelete,
   handleAgentWorkerLogs,
   handleAgentWorkerOutbounds,
   handleAgentWorkerRouting,
@@ -463,6 +469,9 @@ function createApiRouter() {
   apiApp.post('/agent/config', (c) => handleAgentConfigSave(c.req.raw, c.env));
   apiApp.all('/agent/health', (c) => handleAgentHealth(c.req.raw, c.env));
   apiApp.get('/agent/workers', (c) => handleAgentWorkers(c.env));
+  apiApp.delete('/agent/workers/:workerId', (c) =>
+    handleAgentWorkerDelete(c.env, c.req.param('workerId'), getBoundContext(c.req.raw, c.env)),
+  );
   apiApp.post('/agent/workers/:workerId/command', (c) =>
     handleAgentWorkerCommand(c.req.raw, c.env, c.req.param('workerId')),
   );
@@ -550,6 +559,26 @@ function createApiRouter() {
   apiApp.post('/agent/probe', (c) => handleAgentProbe(c.req.raw, c.env));
   apiApp.get('/agent/state/export', (c) => handleAgentStateExport(c.env));
   apiApp.post('/agent/state/import', (c) => handleAgentStateImport(c.req.raw, c.env));
+  apiApp.get('/agent/cloudflare/config', (c) => handleAgentCloudflareConfig(c.req.raw, c.env));
+  apiApp.post('/agent/cloudflare/config', (c) => handleAgentCloudflareConfig(c.req.raw, c.env));
+  apiApp.get('/agent/cloudflare/zones', (c) => handleAgentCloudflareZones(c.env));
+  apiApp.get('/agent/cloudflare/zones/:zoneId/dns', (c) =>
+    handleAgentCloudflareDns(c.req.raw, c.env, c.req.param('zoneId')),
+  );
+  apiApp.post('/agent/cloudflare/zones/:zoneId/dns', (c) =>
+    handleAgentCloudflareDns(c.req.raw, c.env, c.req.param('zoneId')),
+  );
+  apiApp.put('/agent/cloudflare/zones/:zoneId/dns/:recordId', (c) =>
+    handleAgentCloudflareDns(c.req.raw, c.env, c.req.param('zoneId'), c.req.param('recordId')),
+  );
+  apiApp.delete('/agent/cloudflare/zones/:zoneId/dns/:recordId', (c) =>
+    handleAgentCloudflareDns(c.req.raw, c.env, c.req.param('zoneId'), c.req.param('recordId')),
+  );
+  apiApp.get('/agent/certs', (c) => handleAgentMasterCerts(c.req.raw, c.env));
+  apiApp.post('/agent/certs', (c) => handleAgentMasterCerts(c.req.raw, c.env));
+  apiApp.post('/agent/certs/:domain/push', (c) =>
+    handleAgentMasterCertPush(c.req.raw, c.env, c.req.param('domain')),
+  );
 
   apiApp.get('/logs', async (c) => {
     const { LogService } = await import('../services/log-service.js');

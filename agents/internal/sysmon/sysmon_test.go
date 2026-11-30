@@ -57,6 +57,47 @@ Cached:           150 kB
 	}
 }
 
+func TestParseProcSwapinfo(t *testing.T) {
+	raw := `MemTotal:        2048000 kB
+SwapTotal:       1024000 kB
+SwapFree:         256000 kB
+`
+	used, total := ParseProcSwapinfo(raw)
+	if total != 1024000*1024 || used != 768000*1024 {
+		t.Fatalf("swap mismatch: used=%d total=%d", used, total)
+	}
+
+	if u, tot := ParseProcSwapinfo("SwapTotal: 0 kB\nSwapFree: 0 kB\n"); u != 0 || tot != 0 {
+		t.Fatalf("expected 0/0 for zero swap, got %d/%d", u, tot)
+	}
+
+	if u, tot := ParseProcSwapinfo("SwapTotal: 100 kB\nSwapFree: 150 kB\n"); u != 0 || tot != 100*1024 {
+		t.Fatalf("expected clamped used=0 total=%d, got %d/%d", 100*1024, u, tot)
+	}
+}
+
+func TestCountProcNetEntries(t *testing.T) {
+	raw := "  sl  local_address rem_address   st tx_queue rx_queue\n" +
+		"   0: 00000000:0016 00000000:0000 0A 00000000:00000000\n" +
+		"   1: 0100007F:2765 00000000:0000 0A 00000000:00000000\n\n"
+	if got := CountProcNetEntries(raw); got != 2 {
+		t.Fatalf("expected 2 connections, got %d", got)
+	}
+	if got := CountProcNetEntries("  sl  local_address\n"); got != 0 {
+		t.Fatalf("expected 0 for header-only, got %d", got)
+	}
+	if got := CountProcNetEntries(""); got != 0 {
+		t.Fatalf("expected 0 for empty, got %d", got)
+	}
+}
+
+func TestSamplerFallbackNoError(t *testing.T) {
+	m := NewSampler().Sample()
+	if m == nil {
+		t.Fatalf("expected non-nil HostMetrics")
+	}
+}
+
 func TestParseProcNetDev(t *testing.T) {
 	raw := `Inter-|   Receive                                                |  Transmit
  face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed

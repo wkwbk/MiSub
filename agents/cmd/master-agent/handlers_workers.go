@@ -69,9 +69,63 @@ func (s *MasterServer) handleWorkers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "workers": list})
 }
 
+func (s *MasterServer) handleWorkerDelete(w http.ResponseWriter, _ *http.Request, workerID string) {
+	s.mu.Lock()
+	wk, exists := s.state.Workers[workerID]
+	if !exists {
+		s.mu.Unlock()
+		writeError(w, http.StatusNotFound, "worker not found")
+		return
+	}
+
+	deletedInboundIDs := make([]string, 0)
+	for id, ib := range s.state.Inbounds {
+		if ib.WorkerID == workerID {
+			deletedInboundIDs = append(deletedInboundIDs, id)
+			delete(s.state.Inbounds, id)
+			continue
+		}
+		if ib.RelayTargetWorkerID == workerID {
+			ib.RelayTargetWorkerID = ""
+			s.removeRelayRuleLocked(ib.WorkerID, ib.ID)
+			s.state.Versions[ib.WorkerID]++
+		}
+	}
+	sort.Strings(deletedInboundIDs)
+
+	delete(s.state.Workers, workerID)
+	delete(s.state.Outbounds, workerID)
+	delete(s.state.Rules, workerID)
+	delete(s.state.Versions, workerID)
+	delete(s.activeSnapshot, workerID)
+	delete(s.workerLogs, workerID)
+	delete(s.pendingCommands, workerID)
+
+	s.saveStateLocked()
+	workerName := wk.Name
+	s.mu.Unlock()
+
+	log.Printf("[master] deleted worker %s (%s) and %d inbound(s)", workerID, workerName, len(deletedInboundIDs))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":              true,
+		"workerId":             workerID,
+		"workerName":           workerName,
+		"deletedInboundIds":    deletedInboundIDs,
+		"deletedInboundsCount": len(deletedInboundIDs),
+	})
+}
+
 func (s *MasterServer) handleWorkerSubroutes(w http.ResponseWriter, r *http.Request) {
 	rel := strings.TrimPrefix(r.URL.Path, "/api/v1/workers/")
 	parts := strings.Split(strings.Trim(rel, "/"), "/")
+	if len(parts) == 1 && parts[0] != "" {
+		if r.Method == http.MethodDelete {
+			s.handleWorkerDelete(w, r, parts[0])
+			return
+		}
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	if len(parts) < 2 || parts[0] == "" {
 		writeError(w, http.StatusBadRequest, "invalid worker subroute")
 		return

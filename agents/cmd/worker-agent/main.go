@@ -20,7 +20,7 @@ import (
 	"github.com/misub/agents/internal/sysmon"
 )
 
-const workerVersion = "0.3.0-mvp"
+const workerVersion = "0.3.0-beta.2"
 
 func envOrDefault(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -207,6 +207,24 @@ func main() {
 						}
 						res.OK = true
 						res.Message = fmt.Sprintf("issued %s (%s)", info.Domain, info.CertFile)
+					}
+				case "sync_cert":
+					info, err := certMgr.InstallCertPEM(c.Domain, []byte(c.CertPEM), []byte(c.KeyPEM))
+					if err != nil {
+						res.OK = false
+						res.Message = err.Error()
+						ringLog.AppendLine("[worker] sync_cert failed: " + err.Error())
+					} else {
+						if err := supervisor.Restart(); err != nil {
+							ringLog.AppendLine("[certmgr] synced cert; xray reload skipped/deferred: " + err.Error())
+						} else {
+							ringLog.AppendLine("[certmgr] reloaded xray with synced cert for " + info.Domain)
+						}
+						if err := sbSupervisor.Restart(); err != nil {
+							ringLog.AppendLine("[certmgr] synced cert; sing-box reload note: " + err.Error())
+						}
+						res.OK = true
+						res.Message = fmt.Sprintf("synced %s (%s)", info.Domain, info.CertFile)
 					}
 				default:
 					res.OK = false

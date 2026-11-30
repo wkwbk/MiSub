@@ -2,6 +2,8 @@ import { formatBytes } from '@misub/core/utils/format-utils.js';
 import type { ClientSpec, ProtocolCapability, ProtocolName, WorkerMetrics } from './types.js';
 
 export const BYTES_PER_GB = 1024 * 1024 * 1024;
+export const MASKED_IP_TEXT = '•••.•••.•••.•••';
+export const HIDE_IP_STORAGE_KEY = 'misub_agent_hide_ip';
 
 export const SS_METHODS = [
   '2022-blake3-aes-128-gcm',
@@ -171,6 +173,33 @@ export function formatRate(bytesPerSec?: number): string {
 export function getMemPercent(m?: WorkerMetrics): number {
   if (!m || !m.memTotalBytes || m.memTotalBytes <= 0) return 0;
   return Math.min(100, Math.round((m.memUsedBytes / m.memTotalBytes) * 100));
+}
+
+export function getSwapPercent(m?: WorkerMetrics): number {
+  if (!m || !m.swapTotalBytes || m.swapTotalBytes <= 0) return 0;
+  return Math.min(100, Math.round(((m.swapUsedBytes || 0) / m.swapTotalBytes) * 100));
+}
+
+export function getDiskPercent(m?: WorkerMetrics): number {
+  if (!m || !m.diskTotalBytes || m.diskTotalBytes <= 0) return 0;
+  return Math.min(100, Math.round(((m.diskUsedBytes || 0) / m.diskTotalBytes) * 100));
+}
+
+export function formatPublicHost(host: string | undefined, hideIp: boolean): string {
+  const trimmed = (host || '').trim();
+  if (!trimmed) return '-';
+  return hideIp ? MASKED_IP_TEXT : trimmed;
+}
+
+export function formatCoreVersion(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const firstLine = trimmed.split(/\r?\n/)[0]?.trim() || trimmed;
+  const match = firstLine.match(/\bv?(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?)\b/i);
+  if (match?.[1]) {
+    return `v${match[1]}`;
+  }
+  return firstLine;
 }
 
 export function isQuotaExceeded(c: ClientSpec): boolean {
